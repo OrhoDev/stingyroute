@@ -165,6 +165,7 @@ async function cmdStart(args) {
   const server = await listenProxy(config);
   console.log(`StingyRoute listening on http://${config.runtime.host}:${config.runtime.port}`);
   console.log(`Dashboard: http://${config.runtime.host}:${config.runtime.port}/`);
+  console.log(config.runtime.envFile ? `Env: ${config.runtime.envFile}` : "Env: none. Copy .env.example to .env and set OPENROUTER_API_KEY.");
   let tunnel = null;
   if (args.tunnel) {
     tunnel = await startTunnel(config.runtime.port);

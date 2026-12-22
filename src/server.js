@@ -108,6 +108,8 @@ function healthPayload(config) {
   }
   snap.budgetUsd = config.runtime.dailyBudgetDefault;
   snap.tunnel = Boolean(config.runtime.tunnel);
+  snap.envFile = config.runtime.envFile || null;
+  snap.openRouterKey = Boolean(process.env.OPENROUTER_API_KEY);
   return snap;
 }
 

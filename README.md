@@ -37,7 +37,7 @@ Config lookup order:
 1. `./providers.json` then `~/.stingyroute/providers.json`
 2. `./.env` then `~/.stingyroute/.env`
 
-Copy `providers.json.example` and `.env.example` if you prefer to edit by hand. Never commit real keys.
+Copy `providers.json.example` and `.env.example` if you prefer to edit by hand. `.env` is hidden and gitignored, so it will not show up beside `.env.example`. `stingyroute start` prints the env file it loaded. Never commit real keys.
 
 ### CLI
 
