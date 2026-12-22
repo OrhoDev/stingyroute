@@ -373,6 +373,10 @@ export async function routeChat({ config, body, headers, log }) {
       shadowUsd,
       agent,
       profile: profileName,
+      provider: provider.id,
+      model: provider.model,
+      promptTokens: usage.prompt,
+      completionTokens: usage.completion,
     });
     if (log) {
       log({
@@ -447,6 +451,10 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     shadowUsd,
     agent: result.agent,
     profile: result.profileName,
+    provider: result.provider.id,
+    model: result.provider.model,
+    promptTokens: parsed.prompt,
+    completionTokens: parsed.completion,
   });
   if (log) {
     log({

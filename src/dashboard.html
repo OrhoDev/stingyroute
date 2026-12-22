@@ -5,74 +5,162 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>StingyRoute</title>
   <style>
-    :root { color-scheme: dark; --bg:#0f1419; --muted:#93a1b0; --ok:#3dd68c; --warn:#f5c542; --bad:#ff8d8d; --line:#2a3644; --text:#e8eef4; --track:#314152; }
+    :root {
+      color-scheme: dark;
+      --bg: #0b0d10;
+      --surface: #111419;
+      --surface-hover: #171b22;
+      --border: #1f252e;
+      --border-strong: #2c3542;
+      --text: #e6edf3;
+      --text-muted: #8b949e;
+      --text-dim: #5c6570;
+      --green: #3fb950;
+      --green-bg: #12261a;
+      --amber: #d29922;
+      --amber-bg: #271f0e;
+      --red: #f85149;
+      --red-bg: #2a1416;
+      --blue: #58a6ff;
+    }
     * { box-sizing: border-box; }
-    body { margin:0; font: 15px/1.4 ui-sans-serif, system-ui, sans-serif; background:var(--bg); color:var(--text); }
-    main { max-width: 520px; margin: 0 auto; padding: 28px 20px; }
-    header { display:flex; justify-content:space-between; align-items:center; gap:12px; }
-    h1 { margin:0; font-size: 1.2rem; font-weight: 650; }
-    button { background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:8px; padding:6px 10px; cursor:pointer; }
-    .stats { display:grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 28px 0 8px; }
-    .stats span { display:block; color:var(--muted); font-size:12px; }
-    .stats b { display:block; margin-top:4px; font-size:1.4rem; font-weight:650; }
-    .stats div:first-child b { color: var(--ok); }
-    ul { list-style:none; margin: 22px 0 0; padding:0; }
-    li { padding: 9px 0; border-top: 1px solid var(--line); }
-    .row { display:flex; justify-content:space-between; gap:12px; }
-    .bar { height: 5px; background: var(--track); border-radius: 99px; overflow: hidden; margin-top: 7px; }
-    .bar > i { display:block; height:100%; background: var(--ok); }
-    .bar.hot > i { background: var(--warn); }
-    .ok { color: var(--ok); }
-    .wait { color: var(--warn); }
-    .bad { color: var(--bad); }
-    .muted { color: var(--muted); }
-    #note { min-height: 1.2em; margin: 14px 0 0; color: var(--muted); font-size: 13px; }
-    #note.err { color: var(--bad); }
-    @media (max-width: 420px) {
-      main { padding: 20px 14px; }
-      .stats { grid-template-columns: repeat(2, 1fr); }
-      .stats b { font-size: 1.3rem; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); }
+    body {
+      font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
+    }
+    main { max-width: 1180px; margin: 0 auto; padding: 16px; }
+    header {
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      padding-bottom: 12px; border-bottom: 1px solid var(--border);
+    }
+    h1 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; }
+    .meta, .num, td.num, th.num, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; font-size: 12px; }
+    .meta { color: var(--text-muted); }
+    .actions { display: flex; gap: 8px; }
+    button {
+      background: var(--surface); color: var(--text); border: 1px solid var(--border);
+      border-radius: 6px; padding: 5px 9px; cursor: pointer; font: inherit;
+    }
+    button:hover { background: var(--surface-hover); }
+    button.danger { border-color: var(--red); color: var(--red); background: var(--red-bg); }
+    button.danger:hover { background: var(--surface-hover); }
+    .kpis {
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 14px 0;
+    }
+    .kpi {
+      background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 10px;
+    }
+    .kpi span { display: block; color: var(--text-muted); font-size: 12px; }
+    .kpi b { display: block; margin-top: 4px; font-size: 18px; font-weight: 600; }
+    .kpi.saved b { color: var(--green); }
+    .kpi.warn b { color: var(--amber); }
+    .kpi.bad b { color: var(--red); }
+    section { margin-top: 14px; }
+    h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
+    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .scroll { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; }
+    th, td { text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
+    th { color: var(--text-dim); font-weight: 500; font-size: 12px; }
+    .waterfall th, .waterfall td { padding: 7px 10px; }
+    .feed th, .feed td { padding: 6px 10px; }
+    tbody tr:last-child td { border-bottom: 0; }
+    tbody tr.data { cursor: pointer; }
+    tbody tr.data:hover { background: var(--surface-hover); }
+    .tag {
+      display: inline-block; border: 1px solid var(--border); border-radius: 4px;
+      padding: 0 5px; font-size: 11px; line-height: 18px; color: var(--text-muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .tag.ok { color: var(--green); background: var(--green-bg); border-color: #1d3b28; }
+    .tag.warn { color: var(--amber); background: var(--amber-bg); border-color: #3d3114; }
+    .tag.bad { color: var(--red); background: var(--red-bg); border-color: #4a2226; }
+    .bar { height: 5px; background: #1f252e; border-radius: 0; overflow: hidden; min-width: 72px; }
+    .bar > i { display: block; height: 100%; background: var(--green); }
+    .bar.mid > i { background: var(--amber); }
+    .bar.hot > i { background: var(--red); }
+    .receipt td { background: var(--bg); border-left: 2px solid var(--border-strong); padding: 8px 10px 10px 12px; white-space: normal; }
+    .receipt dl { display: grid; grid-template-columns: 92px 1fr; gap: 3px 10px; margin: 0; }
+    .receipt dt { color: var(--text-dim); }
+    .receipt dd { margin: 0; }
+    .empty { padding: 10px; color: var(--text-dim); }
+    #note { min-height: 1.2em; margin: 10px 0 0; color: var(--text-muted); }
+    #note.err { color: var(--red); }
+    a { color: var(--blue); }
+    @media (max-width: 767px) {
+      main { padding: 12px; }
+      .kpis { grid-template-columns: repeat(2, 1fr); }
+      .kpis .kpi:nth-child(5) { grid-column: 1 / -1; }
     }
   </style>
 </head>
 <body>
   <main>
     <header>
-      <h1>StingyRoute</h1>
-      <button id="copy">Copy</button>
+      <div>
+        <h1>StingyRoute</h1>
+        <div class="meta" id="clock">—</div>
+      </div>
+      <div class="actions">
+        <button id="copy" type="button">Copy</button>
+        <button id="reset" class="danger" type="button">Reset Cooldowns</button>
+      </div>
     </header>
-    <div class="stats" id="stats"></div>
-    <ul id="providers"></ul>
-    <ul id="agents" hidden></ul>
+    <div class="kpis" id="kpis"></div>
+    <section>
+      <h2>Waterfall</h2>
+      <div class="panel scroll">
+        <table class="waterfall">
+          <thead>
+            <tr>
+              <th>Provider</th><th>Status</th><th>Model</th><th>Caps</th><th>RPM</th><th>Limit</th>
+            </tr>
+          </thead>
+          <tbody id="waterfall"></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
+      <h2>Requests</h2>
+      <div class="panel scroll">
+        <table class="feed">
+          <thead>
+            <tr>
+              <th>Time</th><th>Route</th><th class="num">In</th><th class="num">Out</th><th class="num">Cost</th>
+            </tr>
+          </thead>
+          <tbody id="feed"></tbody>
+        </table>
+      </div>
+    </section>
     <p id="note"></p>
   </main>
   <script>
-    const stats = document.getElementById("stats");
-    const providers = document.getElementById("providers");
-    const agents = document.getElementById("agents");
+    const kpis = document.getElementById("kpis");
+    const waterfall = document.getElementById("waterfall");
+    const feed = document.getElementById("feed");
     const note = document.getElementById("note");
+    const clock = document.getElementById("clock");
     let latest = null;
+    let openId = null;
 
     function pct(n, d) { return d ? Math.round((n / d) * 100) : 0; }
     function money(n) {
       const v = Number(n || 0);
-      if (!v) return "$0";
-      return "$" + (Math.abs(v) < 0.01 ? v.toFixed(4) : v.toFixed(2));
+      if (!v) return "$0.0000";
+      return "$" + v.toFixed(4);
     }
     function tokens(n) {
-      const v = Number(n || 0);
-      if (v >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
-      if (v >= 1e3) return (v / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
-      return String(v);
+      return Number(n || 0).toLocaleString("en-US");
     }
     function esc(value) {
       return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
     }
-    function statusOf(q) {
-      if (q.cooldownUntil > Date.now()) return ["wait", "wait"];
-      if (!q.hasKey) return ["no key", "bad"];
-      if (q.rpm) return [String(q.rpm), "muted"];
-      return ["ready", "ok"];
+    function authHeaders() {
+      const headers = { "content-type": "application/json" };
+      const key = localStorage.getItem("stingyroute.key");
+      if (key) headers.authorization = "Bearer " + key;
+      return headers;
     }
     function pressure(q) {
       const ratios = [];
@@ -83,37 +171,97 @@
       if (!ratios.length) return null;
       return Math.max(0, Math.min(1, Math.max(...ratios)));
     }
+    function barClass(ratio) {
+      if (ratio > 0.9) return "hot";
+      if (ratio >= 0.7) return "mid";
+      return "";
+    }
+    function statusOf(q) {
+      if (q.cooldownUntil > Date.now()) return ["cooldown", "bad"];
+      const used = pressure(q);
+      if (used != null && used >= 1) return ["cap", "bad"];
+      if (!q.hasKey) return ["no key", "bad"];
+      if (used != null && used >= 0.7) return ["hot", "warn"];
+      return ["ready", "ok"];
+    }
+    function limitLabel(q) {
+      if (q.rpmLimit) return (q.rpm || 0) + "/" + q.rpmLimit;
+      if (q.rpdLimit) return (q.rpd || 0) + "/" + q.rpdLimit;
+      if (q.tpdLimit) return tokens(q.tpd) + "/" + tokens(q.tpdLimit);
+      return "—";
+    }
 
     function render(data) {
       latest = data;
       const t = data.totals || {};
       const today = data.today || {};
-      stats.innerHTML = [
-        ["Saved", money((t.shadowBillUsd || 0) - (t.paidSpendUsd || 0))],
-        ["Paid", money(today.paidSpendUsd)],
-        ["Tokens", tokens(t.forwardedTokens)],
-        ["Free", pct(t.freeHits, t.requests) + "%"]
-      ].map(([label, value]) => `<div><span>${label}</span><b>${value}</b></div>`).join("");
+      const saved = (t.shadowBillUsd || 0) - (t.paidSpendUsd || 0);
+      const budget = Number(data.budgetUsd || 0);
+      const paid = Number(today.paidSpendUsd || 0);
+      const budgetHot = budget > 0 && paid / budget >= 0.75;
+      kpis.innerHTML = [
+        ["Saved", money(saved), "saved"],
+        ["Paid", money(paid), budgetHot ? "warn" : ""],
+        ["Tokens", tokens(t.forwardedTokens), ""],
+        ["Free", pct(t.freeHits, t.requests) + "%", ""],
+        ["Cache", pct(t.cacheHits, t.requests) + "%", ""]
+      ].map(([label, value, tone]) => `<div class="kpi ${tone}"><span>${label}</span><b class="num">${value}</b></div>`).join("");
 
       const rows = Object.entries(data.quotas || {}).filter(([, q]) => q.enabled !== false);
-      providers.innerHTML = rows.map(([id, q]) => {
+      waterfall.innerHTML = rows.length ? rows.map(([id, q]) => {
         const [label, tone] = statusOf(q);
         const used = pressure(q);
-        const bar = used == null ? "" : `<div class="bar${used >= 0.8 ? " hot" : ""}"><i style="width:${Math.round(used * 100)}%"></i></div>`;
-        return `<li><div class="row"><span>${esc(id)}</span><span class="${tone}">${esc(label)}</span></div>${bar}</li>`;
-      }).join("");
+        const width = used == null ? 0 : Math.round(used * 100);
+        const bar = used == null ? "—" : `<div class="bar ${barClass(used)}"><i style="width:${width}%"></i></div>`;
+        const caps = [
+          q.isFree ? "free" : "paid",
+          q.supportsTools ? "tools" : "",
+          q.supportsVision ? "vision" : ""
+        ].filter(Boolean).map((cap) => `<span class="tag">${cap}</span>`).join(" ");
+        return `<tr>
+          <td class="mono">${esc(id)}</td>
+          <td><span class="tag ${tone}">${esc(label)}</span></td>
+          <td class="mono">${esc(q.model || "—")}</td>
+          <td>${caps}</td>
+          <td class="num">${bar}</td>
+          <td class="num">${esc(limitLabel(q))}</td>
+        </tr>`;
+      }).join("") : `<tr><td class="empty" colspan="6">No providers</td></tr>`;
 
-      const byAgent = Object.entries(today.byAgent || {}).filter(([, usd]) => Number(usd) > 0);
-      agents.hidden = byAgent.length === 0;
-      agents.innerHTML = byAgent.map(([name, usd]) => `<li><div class="row"><span>${esc(name)}</span><span>${money(usd)}</span></div></li>`).join("");
+      const recent = data.recent || [];
+      if (!recent.length) {
+        feed.innerHTML = `<tr><td class="empty" colspan="5">No requests</td></tr>`;
+      } else {
+        feed.innerHTML = recent.map((row, index) => {
+          const id = row.at + "-" + index;
+          const time = new Date(row.at).toLocaleTimeString();
+          const route = `${row.agent}/${row.profile} · ${row.provider}`;
+          const main = `<tr class="data" data-id="${esc(id)}">
+            <td class="mono">${esc(time)}</td>
+            <td class="mono">${esc(route)}</td>
+            <td class="num">${tokens(row.prompt)}${row.cached ? " · " + tokens(row.cached) : ""}</td>
+            <td class="num">${tokens(row.completion)}</td>
+            <td class="num">${money(row.costUsd)}</td>
+          </tr>`;
+          if (openId !== id) return main;
+          const stripped = Math.max(0, (row.rawTokens || 0) - (row.forwardedTokens || 0));
+          return main + `<tr class="receipt"><td colspan="5"><dl>
+            <dt>Model</dt><dd class="mono">${esc(row.model || "—")}</dd>
+            <dt>Cached</dt><dd class="mono">${tokens(row.cached)}</dd>
+            <dt>Raw</dt><dd class="mono">${tokens(row.rawTokens)}</dd>
+            <dt>Sent</dt><dd class="mono">${tokens(row.forwardedTokens)}</dd>
+            <dt>Stripped</dt><dd class="mono">${tokens(stripped)}</dd>
+            <dt>Shadow</dt><dd class="mono">${money(row.shadowUsd)}</dd>
+            <dt>Tier</dt><dd>${row.isFree ? "free" : "paid"}</dd>
+          </dl></td></tr>`;
+        }).join("");
+      }
+      clock.textContent = new Date().toLocaleTimeString();
     }
 
     async function tick() {
       try {
-        const headers = {};
-        const key = localStorage.getItem("stingyroute.key");
-        if (key) headers.authorization = "Bearer " + key;
-        const res = await fetch("/health", { headers });
+        const res = await fetch("/health", { headers: authHeaders() });
         if (res.status === 401) {
           const entered = prompt("Key");
           if (entered) localStorage.setItem("stingyroute.key", entered);
@@ -131,18 +279,43 @@
       }
     }
 
+    feed.addEventListener("click", (event) => {
+      const row = event.target.closest("tr.data");
+      if (!row) return;
+      openId = openId === row.dataset.id ? null : row.dataset.id;
+      if (latest) render(latest);
+    });
+
     document.getElementById("copy").onclick = async () => {
       if (!latest) return;
       const t = latest.totals || {};
       await navigator.clipboard.writeText([
         `Saved ${money((t.shadowBillUsd || 0) - (t.paidSpendUsd || 0))}`,
-        `Paid ${money(t.paidSpendUsd)}`,
+        `Paid ${money((latest.today || {}).paidSpendUsd)}`,
         `Tokens ${t.forwardedTokens || 0}`,
-        `Stripped ${t.tokensStripped || 0}`,
         `Free ${pct(t.freeHits, t.requests)}%`,
-        `Requests ${t.requests || 0}`
+        `Cache ${pct(t.cacheHits, t.requests)}%`
       ].join("\n"));
       note.textContent = "Copied";
+      note.className = "";
+    };
+
+    document.getElementById("reset").onclick = async () => {
+      const res = await fetch("/dashboard/cooldowns/reset", { method: "POST", headers: authHeaders(), body: "{}" });
+      if (res.status === 401) {
+        const entered = prompt("Key");
+        if (entered) localStorage.setItem("stingyroute.key", entered);
+        note.textContent = "Key required";
+        note.className = "err";
+        return;
+      }
+      if (!res.ok) {
+        note.textContent = "Reset failed";
+        note.className = "err";
+        return;
+      }
+      render(await res.json());
+      note.textContent = "";
       note.className = "";
     };
 
