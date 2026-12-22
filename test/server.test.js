@@ -327,6 +327,36 @@ describe("server", () => {
     await close(second.server);
   });
 
+  it("records a request in the health feed and clears cooldowns", async () => {
+    const first = await startMock((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "1", choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 4, completion_tokens: 2 } }));
+    });
+    const second = await startMock((req, res) => res.end("{}"));
+    const proxy = createProxyServer(makeConfig(first.port, second.port, { blobDir, waterfall: ["first"] }));
+    const port = await listen(proxy);
+    const chat = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+    });
+    assert.equal(chat.status, 200);
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.equal(health.recent.length >= 1, true);
+    assert.equal(health.recent[0].provider, "first");
+    const reset = await fetch(`http://127.0.0.1:${port}/dashboard/cooldowns/reset`, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+    assert.equal(reset.status, 200);
+    const blocked = await fetch(`http://127.0.0.1:${port}/dashboard/cooldowns/reset`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "sec-fetch-site": "cross-site" },
+      body: "{}",
+    });
+    assert.equal(blocked.status, 403);
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+  });
+
   it("persists state.json atomically across reload", async () => {
     const first = await startMock((req, res) => {
       res.writeHead(200, { "content-type": "application/json" });

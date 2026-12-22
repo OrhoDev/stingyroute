@@ -17,6 +17,7 @@ const EMPTY = () => ({
   days: {},
   quotas: {},
   calibration: {},
+  recent: [],
 });
 
 let memory = null;
@@ -165,6 +166,11 @@ export function setCooldown(state, quotaKey, until, resetUtcHour, now = Date.now
   scheduleSave();
 }
 
+export function clearCooldowns(state) {
+  for (const bucket of Object.values(state.quotas || {})) bucket.cooldownUntil = 0;
+  scheduleSave();
+}
+
 export function paidSpendToday(state, agent, profile, now = new Date()) {
   const day = dayBucket(state, now);
   const agentSpend = day.byAgent[agent] || 0;
@@ -188,6 +194,23 @@ export function recordCompletion(state, entry, now = new Date()) {
   day.shadowBillUsd += entry.shadowUsd || 0;
   day.byAgent[entry.agent] = (day.byAgent[entry.agent] || 0) + (entry.costUsd || 0);
   day.byProfile[entry.profile] = (day.byProfile[entry.profile] || 0) + (entry.costUsd || 0);
+  if (!Array.isArray(state.recent)) state.recent = [];
+  state.recent.unshift({
+    at: now.toISOString(),
+    agent: entry.agent || "default",
+    profile: entry.profile || "auto",
+    provider: entry.provider || "",
+    model: entry.model || "",
+    prompt: entry.promptTokens || 0,
+    cached: entry.cachedTokens || 0,
+    completion: entry.completionTokens || 0,
+    rawTokens: entry.rawTokens || 0,
+    forwardedTokens: entry.forwardedTokens || 0,
+    costUsd: entry.costUsd || 0,
+    shadowUsd: entry.shadowUsd || 0,
+    isFree: Boolean(entry.isFree),
+  });
+  state.recent = state.recent.slice(0, 40);
   scheduleSave();
 }
 
@@ -213,6 +236,7 @@ export function snapshotHealth(state, config, now = Date.now()) {
     today: day,
     quotas,
     calibration: state.calibration,
+    recent: Array.isArray(state.recent) ? state.recent : [],
   };
 }
 

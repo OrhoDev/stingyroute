@@ -3,7 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { loadState, snapshotHealth } from "./state.js";
+import { loadState, snapshotHealth, clearCooldowns, flushStateSync } from "./state.js";
 import { apiKeyFor } from "./config.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
@@ -102,8 +102,18 @@ function healthPayload(config) {
     quota.tpmLimit = provider.tpmLimit ?? null;
     quota.rpdLimit = provider.rpdLimit ?? null;
     quota.tpdLimit = provider.tpdLimit ?? null;
+    quota.supportsTools = Boolean(provider.supportsTools);
+    quota.supportsVision = Boolean(provider.supportsVision);
+    quota.mayLogOrTrain = Boolean(provider.mayLogOrTrain);
   }
+  snap.budgetUsd = config.runtime.dailyBudgetDefault;
+  snap.tunnel = Boolean(config.runtime.tunnel);
   return snap;
+}
+
+function crossSiteWrite(req) {
+  const site = req.headers["sec-fetch-site"];
+  return Boolean(site) && site !== "same-origin" && site !== "none";
 }
 
 function modelsPayload(config) {
@@ -240,6 +250,15 @@ export function createProxyServer(config) {
       }
 
       if (req.method === "GET" && pathname === "/health") {
+        return json(res, 200, healthPayload(config));
+      }
+      if (req.method === "POST" && pathname === "/dashboard/cooldowns/reset") {
+        if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
+        if (config.runtime.proxyApiKey && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
+          return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
+        }
+        clearCooldowns(loadState());
+        flushStateSync();
         return json(res, 200, healthPayload(config));
       }
       if (req.method === "GET" && pathname === "/v1/models") {
