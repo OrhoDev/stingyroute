@@ -6,90 +6,63 @@
   <title>StingyRoute</title>
   <style>
     :root {
-      color-scheme: dark;
-      --bg: #0b0d10;
-      --surface: #111419;
-      --surface-hover: #171b22;
-      --border: #1f252e;
-      --border-strong: #2c3542;
-      --text: #e6edf3;
-      --text-muted: #8b949e;
-      --text-dim: #5c6570;
-      --green: #3fb950;
-      --green-bg: #12261a;
-      --amber: #d29922;
-      --amber-bg: #271f0e;
-      --red: #f85149;
-      --red-bg: #2a1416;
-      --blue: #58a6ff;
+      color-scheme: light;
+      --bg: #f7f7f5;
+      --surface: #ffffff;
+      --surface-hover: #f1f1ee;
+      --border: #e4e4df;
+      --border-strong: #cfcfc8;
+      --text: #1c1c1a;
+      --text-muted: #6b6b66;
+      --text-dim: #8a8a84;
     }
     * { box-sizing: border-box; }
     html, body { margin: 0; background: var(--bg); color: var(--text); }
-    body {
-      font: 13px/1.4 system-ui, -apple-system, "Segoe UI", sans-serif;
-    }
-    main { max-width: 1180px; margin: 0 auto; padding: 16px; }
+    body { font: 15px/1.45 system-ui, sans-serif; }
+    main { max-width: 920px; margin: 0 auto; padding: 28px 20px 40px; }
     header {
-      display: flex; justify-content: space-between; align-items: center; gap: 12px;
-      padding-bottom: 12px; border-bottom: 1px solid var(--border);
+      display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
     }
-    h1 { margin: 0; font-size: 13px; font-weight: 600; letter-spacing: 0.01em; }
-    .meta, .num, td.num, th.num, .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; font-size: 12px; }
-    .meta { color: var(--text-muted); }
+    h1 { margin: 0; font-size: 22px; font-weight: 400; }
+    .meta { color: var(--text-muted); font-size: 13px; margin-top: 2px; }
     .actions { display: flex; gap: 8px; }
     button {
-      background: var(--surface); color: var(--text); border: 1px solid var(--border);
-      border-radius: 6px; padding: 5px 9px; cursor: pointer; font: inherit;
+      background: var(--surface); color: var(--text); border: 1px solid var(--border-strong);
+      border-radius: 4px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 13px;
     }
     button:hover { background: var(--surface-hover); }
-    button.danger { border-color: var(--red); color: var(--red); background: var(--red-bg); }
-    button.danger:hover { background: var(--surface-hover); }
     .kpis {
-      display: grid; grid-template-columns: repeat(5, 1fr); gap: 8px; margin: 14px 0;
+      display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin: 28px 0 8px;
     }
-    .kpi {
-      background: var(--surface); border: 1px solid var(--border); border-radius: 6px; padding: 10px;
-    }
-    .kpi span { display: block; color: var(--text-muted); font-size: 12px; }
-    .kpi b { display: block; margin-top: 4px; font-size: 18px; font-weight: 600; }
-    .kpi.saved b { color: var(--green); }
-    .kpi.warn b { color: var(--amber); }
-    .kpi.bad b { color: var(--red); }
-    section { margin-top: 14px; }
-    h2 { margin: 0 0 8px; font-size: 12px; font-weight: 600; color: var(--text-muted); }
-    .panel { background: var(--surface); border: 1px solid var(--border); border-radius: 6px; overflow: hidden; }
+    .kpi span { display: block; color: var(--text-muted); font-size: 13px; }
+    .kpi b { display: block; margin-top: 2px; font-size: 22px; font-weight: 400; }
+    section { margin-top: 28px; }
+    h2 { margin: 0 0 8px; font-size: 15px; font-weight: 400; color: var(--text-muted); }
+    .panel { background: var(--surface); border: 1px solid var(--border); overflow: hidden; }
     .scroll { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; }
     th, td { text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
-    th { color: var(--text-dim); font-weight: 500; font-size: 12px; }
-    .waterfall th, .waterfall td { padding: 7px 10px; }
-    .feed th, .feed td { padding: 6px 10px; }
+    th { color: var(--text-dim); font-weight: 400; font-size: 13px; }
+    td { font-size: 14px; }
+    .waterfall th, .waterfall td { padding: 8px 10px; }
+    .feed th, .feed td { padding: 7px 10px; }
     tbody tr:last-child td { border-bottom: 0; }
     tbody tr.data { cursor: pointer; }
     tbody tr.data:hover { background: var(--surface-hover); }
-    .tag {
-      display: inline-block; border: 1px solid var(--border); border-radius: 4px;
-      padding: 0 5px; font-size: 11px; line-height: 18px; color: var(--text-muted);
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-    }
-    .tag.ok { color: var(--green); background: var(--green-bg); border-color: #1d3b28; }
-    .tag.warn { color: var(--amber); background: var(--amber-bg); border-color: #3d3114; }
-    .tag.bad { color: var(--red); background: var(--red-bg); border-color: #4a2226; }
-    .bar { height: 5px; background: #1f252e; border-radius: 0; overflow: hidden; min-width: 72px; }
-    .bar > i { display: block; height: 100%; background: var(--green); }
-    .bar.mid > i { background: var(--amber); }
-    .bar.hot > i { background: var(--red); }
-    .receipt td { background: var(--bg); border-left: 2px solid var(--border-strong); padding: 8px 10px 10px 12px; white-space: normal; }
-    .receipt dl { display: grid; grid-template-columns: 92px 1fr; gap: 3px 10px; margin: 0; }
+    .tag { color: var(--text-muted); }
+    .bar { height: 4px; background: var(--border); overflow: hidden; min-width: 72px; }
+    .bar > i { display: block; height: 100%; background: var(--text); }
+    .receipt td { background: var(--bg); border-left: 2px solid var(--border-strong); padding: 10px 10px 12px 12px; white-space: normal; }
+    .receipt dl { display: grid; grid-template-columns: 92px 1fr; gap: 4px 10px; margin: 0; }
     .receipt dt { color: var(--text-dim); }
     .receipt dd { margin: 0; }
     .empty { padding: 10px; color: var(--text-dim); }
-    #note { min-height: 1.2em; margin: 10px 0 0; color: var(--text-muted); }
-    #note.err { color: var(--red); }
-    a { color: var(--blue); }
+    #note { min-height: 1.2em; margin: 12px 0 0; color: var(--text-muted); font-size: 13px; }
+    a { color: var(--text); }
     @media (max-width: 767px) {
-      main { padding: 12px; }
-      .kpis { grid-template-columns: repeat(2, 1fr); }
+      main { padding: 20px 14px 32px; }
+      header { align-items: flex-start; }
+      .kpis { grid-template-columns: repeat(2, 1fr); gap: 14px 12px; }
       .kpis .kpi:nth-child(5) { grid-column: 1 / -1; }
     }
   </style>
@@ -103,7 +76,7 @@
       </div>
       <div class="actions">
         <button id="copy" type="button">Copy</button>
-        <button id="reset" class="danger" type="button">Reset Cooldowns</button>
+        <button id="reset" type="button">Reset Cooldowns</button>
       </div>
     </header>
     <div class="kpis" id="kpis"></div>
@@ -171,18 +144,13 @@
       if (!ratios.length) return null;
       return Math.max(0, Math.min(1, Math.max(...ratios)));
     }
-    function barClass(ratio) {
-      if (ratio > 0.9) return "hot";
-      if (ratio >= 0.7) return "mid";
-      return "";
-    }
     function statusOf(q) {
-      if (q.cooldownUntil > Date.now()) return ["cooldown", "bad"];
+      if (q.cooldownUntil > Date.now()) return "cooldown";
       const used = pressure(q);
-      if (used != null && used >= 1) return ["cap", "bad"];
-      if (!q.hasKey) return ["no key", "bad"];
-      if (used != null && used >= 0.7) return ["hot", "warn"];
-      return ["ready", "ok"];
+      if (used != null && used >= 1) return "cap";
+      if (!q.hasKey) return "no key";
+      if (used != null && used >= 0.7) return "hot";
+      return "ready";
     }
     function limitLabel(q) {
       if (q.rpmLimit) return (q.rpm || 0) + "/" + q.rpmLimit;
@@ -196,35 +164,33 @@
       const t = data.totals || {};
       const today = data.today || {};
       const saved = (t.shadowBillUsd || 0) - (t.paidSpendUsd || 0);
-      const budget = Number(data.budgetUsd || 0);
       const paid = Number(today.paidSpendUsd || 0);
-      const budgetHot = budget > 0 && paid / budget >= 0.75;
       kpis.innerHTML = [
-        ["Saved", money(saved), "saved"],
-        ["Paid", money(paid), budgetHot ? "warn" : ""],
-        ["Tokens", tokens(t.forwardedTokens), ""],
-        ["Free", pct(t.freeHits, t.requests) + "%", ""],
-        ["Cache", pct(t.cacheHits, t.requests) + "%", ""]
-      ].map(([label, value, tone]) => `<div class="kpi ${tone}"><span>${label}</span><b class="num">${value}</b></div>`).join("");
+        ["Saved", money(saved)],
+        ["Paid", money(paid)],
+        ["Tokens", tokens(t.forwardedTokens)],
+        ["Free", pct(t.freeHits, t.requests) + "%"],
+        ["Cache", pct(t.cacheHits, t.requests) + "%"]
+      ].map(([label, value]) => `<div class="kpi"><span>${label}</span><b>${value}</b></div>`).join("");
 
       const rows = Object.entries(data.quotas || {}).filter(([, q]) => q.enabled !== false);
       waterfall.innerHTML = rows.length ? rows.map(([id, q]) => {
-        const [label, tone] = statusOf(q);
+        const label = statusOf(q);
         const used = pressure(q);
         const width = used == null ? 0 : Math.round(used * 100);
-        const bar = used == null ? "—" : `<div class="bar ${barClass(used)}"><i style="width:${width}%"></i></div>`;
+        const bar = used == null ? "—" : `<div class="bar"><i style="width:${width}%"></i></div>`;
         const caps = [
           q.isFree ? "free" : "paid",
           q.supportsTools ? "tools" : "",
           q.supportsVision ? "vision" : ""
-        ].filter(Boolean).map((cap) => `<span class="tag">${cap}</span>`).join(" ");
+        ].filter(Boolean).join(" · ");
         return `<tr>
-          <td class="mono">${esc(id)}</td>
-          <td><span class="tag ${tone}">${esc(label)}</span></td>
-          <td class="mono">${esc(q.model || "—")}</td>
-          <td>${caps}</td>
-          <td class="num">${bar}</td>
-          <td class="num">${esc(limitLabel(q))}</td>
+          <td>${esc(id)}</td>
+          <td>${esc(label)}</td>
+          <td>${esc(q.model || "—")}</td>
+          <td class="tag">${esc(caps)}</td>
+          <td>${bar}</td>
+          <td>${esc(limitLabel(q))}</td>
         </tr>`;
       }).join("") : `<tr><td class="empty" colspan="6">No providers</td></tr>`;
 
@@ -237,21 +203,21 @@
           const time = new Date(row.at).toLocaleTimeString();
           const route = `${row.agent}/${row.profile} · ${row.provider}`;
           const main = `<tr class="data" data-id="${esc(id)}">
-            <td class="mono">${esc(time)}</td>
-            <td class="mono">${esc(route)}</td>
-            <td class="num">${tokens(row.prompt)}${row.cached ? " · " + tokens(row.cached) : ""}</td>
-            <td class="num">${tokens(row.completion)}</td>
-            <td class="num">${money(row.costUsd)}</td>
+            <td>${esc(time)}</td>
+            <td>${esc(route)}</td>
+            <td>${tokens(row.prompt)}${row.cached ? " · " + tokens(row.cached) : ""}</td>
+            <td>${tokens(row.completion)}</td>
+            <td>${money(row.costUsd)}</td>
           </tr>`;
           if (openId !== id) return main;
           const stripped = Math.max(0, (row.rawTokens || 0) - (row.forwardedTokens || 0));
           return main + `<tr class="receipt"><td colspan="5"><dl>
-            <dt>Model</dt><dd class="mono">${esc(row.model || "—")}</dd>
-            <dt>Cached</dt><dd class="mono">${tokens(row.cached)}</dd>
-            <dt>Raw</dt><dd class="mono">${tokens(row.rawTokens)}</dd>
-            <dt>Sent</dt><dd class="mono">${tokens(row.forwardedTokens)}</dd>
-            <dt>Stripped</dt><dd class="mono">${tokens(stripped)}</dd>
-            <dt>Shadow</dt><dd class="mono">${money(row.shadowUsd)}</dd>
+            <dt>Model</dt><dd>${esc(row.model || "—")}</dd>
+            <dt>Cached</dt><dd>${tokens(row.cached)}</dd>
+            <dt>Raw</dt><dd>${tokens(row.rawTokens)}</dd>
+            <dt>Sent</dt><dd>${tokens(row.forwardedTokens)}</dd>
+            <dt>Stripped</dt><dd>${tokens(stripped)}</dd>
+            <dt>Shadow</dt><dd>${money(row.shadowUsd)}</dd>
             <dt>Tier</dt><dd>${row.isFree ? "free" : "paid"}</dd>
           </dl></td></tr>`;
         }).join("");
@@ -275,7 +241,7 @@
         }
       } catch (err) {
         note.textContent = err.message;
-        note.className = "err";
+        note.className = "";
       }
     }
 
@@ -306,12 +272,12 @@
         const entered = prompt("Key");
         if (entered) localStorage.setItem("stingyroute.key", entered);
         note.textContent = "Key required";
-        note.className = "err";
+        note.className = "";
         return;
       }
       if (!res.ok) {
         note.textContent = "Reset failed";
-        note.className = "err";
+        note.className = "";
         return;
       }
       render(await res.json());
