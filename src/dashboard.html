@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StingyRoute</title>
+  <style>
+    :root { color-scheme: dark; --bg:#0f1419; --card:#1a222c; --muted:#93a1b0; --ok:#3dd68c; --warn:#f5c542; --line:#2a3644; --text:#e8eef4; }
+    * { box-sizing: border-box; }
+    body { margin:0; font: 15px/1.45 ui-sans-serif, system-ui, sans-serif; background:var(--bg); color:var(--text); }
+    header, main { max-width: 980px; margin: 0 auto; padding: 20px; }
+    h1 { margin: 0 0 6px; font-size: 1.6rem; }
+    p.lead { color: var(--muted); margin-top: 0; }
+    .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; }
+    .card { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
+    .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    .value { font-size: 1.35rem; margin-top: 4px; }
+    .bar { height: 8px; background: #10161d; border-radius: 99px; overflow: hidden; margin-top: 8px; }
+    .bar > span { display:block; height:100%; background: var(--ok); }
+    table { width:100%; border-collapse: collapse; margin-top: 8px; }
+    th, td { text-align:left; padding: 8px 6px; border-bottom: 1px solid var(--line); font-size: 13px; }
+    button { background:#243140; color:var(--text); border:1px solid var(--line); border-radius: 8px; padding: 8px 12px; cursor:pointer; }
+    .err { color: #ff8d8d; }
+    @media (max-width: 640px) { header, main { padding: 14px; } }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>StingyRoute</h1>
+    <p class="lead">Live local proxy stats. Polls <code>/health</code> every 3 seconds.</p>
+    <button id="copy">Copy Stats</button>
+    <span id="status" class="lead"></span>
+  </header>
+  <main>
+    <div class="grid" id="cards"></div>
+    <div class="card" style="margin-top:12px">
+      <div class="label">Provider waterfall</div>
+      <div id="providers"></div>
+    </div>
+    <div class="card" style="margin-top:12px">
+      <div class="label">Spend by agent</div>
+      <table><thead><tr><th>Agent</th><th>USD today</th></tr></thead><tbody id="agents"></tbody></table>
+    </div>
+  </main>
+  <script>
+    const cards = document.getElementById("cards");
+    const providers = document.getElementById("providers");
+    const agents = document.getElementById("agents");
+    const status = document.getElementById("status");
+    let latest = null;
+
+    function pct(n, d) { return d ? Math.round((n / d) * 100) : 0; }
+    function money(n) { return "$" + Number(n || 0).toFixed(4); }
+
+    function render(data) {
+      latest = data;
+      const t = data.totals || {};
+      const today = data.today || {};
+      const items = [
+        ["Requests", t.requests || 0],
+        ["Free-tier hit", pct(t.freeHits, t.requests) + "%"],
+        ["Cache hit", pct(t.cacheHits, t.requests) + "%"],
+        ["Tokens stripped", t.tokensStripped || 0],
+        ["Actual paid", money(t.paidSpendUsd)],
+        ["Shadow bill", money(t.shadowBillUsd)],
+        ["USD saved", money((t.shadowBillUsd || 0) - (t.paidSpendUsd || 0))],
+        ["Uptime", (data.uptimeSec || 0) + "s"]
+      ];
+      cards.innerHTML = items.map(([label, value]) => `<div class="card"><div class="label">${label}</div><div class="value">${value}</div></div>`).join("");
+      const quotas = data.quotas || {};
+      providers.innerHTML = Object.entries(quotas).map(([id, q]) => {
+        const width = Math.min(100, (q.rpm || 0) * 8);
+        const cool = q.cooldownUntil > Date.now() ? " cooling down" : "";
+        return `<div style="margin-top:10px"><strong>${id}</strong> · rpm ${q.rpm} · tpm ${q.tpm} · rpd ${q.rpd} · tpd ${q.tpd}${cool}<div class="bar"><span style="width:${width}%"></span></div></div>`;
+      }).join("") || "<p class='lead'>No provider traffic yet.</p>";
+      const byAgent = today.byAgent || {};
+      agents.innerHTML = Object.entries(byAgent).map(([name, usd]) => `<tr><td>${name}</td><td>${money(usd)}</td></tr>`).join("") || "<tr><td colspan='2'>No paid spend today.</td></tr>";
+    }
+
+    async function tick() {
+      try {
+        const headers = {};
+        const key = localStorage.getItem("stingyroute.key");
+        if (key) headers.authorization = "Bearer " + key;
+        const res = await fetch("/health", { headers });
+        if (res.status === 401) {
+          const entered = prompt("PROXY_API_KEY required");
+          if (entered) localStorage.setItem("stingyroute.key", entered);
+          throw new Error("auth required");
+        }
+        if (!res.ok) throw new Error("health " + res.status);
+        render(await res.json());
+        status.textContent = "Updated " + new Date().toLocaleTimeString();
+        status.className = "lead";
+      } catch (err) {
+        status.textContent = err.message;
+        status.className = "err";
+      }
+    }
+
+    document.getElementById("copy").onclick = async () => {
+      if (!latest) return;
+      const t = latest.totals || {};
+      const md = [
+        "## StingyRoute stats",
+        `- Requests: ${t.requests || 0}`,
+        `- Free-tier hit: ${pct(t.freeHits, t.requests)}%`,
+        `- Cache hit: ${pct(t.cacheHits, t.requests)}%`,
+        `- Tokens stripped: ${t.tokensStripped || 0}`,
+        `- Actual paid: ${money(t.paidSpendUsd)}`,
+        `- Shadow bill: ${money(t.shadowBillUsd)}`,
+        `- USD saved: ${money((t.shadowBillUsd || 0) - (t.paidSpendUsd || 0))}`
+      ].join("\n");
+      await navigator.clipboard.writeText(md);
+      status.textContent = "Copied stats markdown";
+      status.className = "lead";
+    };
+
+    tick();
+    setInterval(tick, 3000);
+  </script>
+</body>
+</html>

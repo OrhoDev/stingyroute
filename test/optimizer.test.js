@@ -1,0 +1,191 @@
+import { describe, it, before, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { alignTools, optimizeRequest, relocateVolatileSystem, redactSecrets } from "../src/optimizer.js";
+
+const settings = {
+  redactSecretsOnFreeTiers: true,
+  historyTruncation: "free-only",
+  keepRecentToolMessages: 2,
+  olderToolMaxChars: 40,
+  singleToolMaxChars: 80,
+  safeTrailingRuntimeNote: false,
+};
+
+describe("optimizer", () => {
+  let blobDir;
+
+  before(() => {
+    blobDir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-blobs-"));
+  });
+
+  after(() => {
+    fs.rmSync(blobDir, { recursive: true, force: true });
+  });
+
+  it("sorts tools by name and object keys without reordering enum/required arrays", () => {
+    const tools = [
+      {
+        type: "function",
+        function: {
+          name: "zeta",
+          parameters: {
+            type: "object",
+            required: ["b", "a"],
+            properties: { b: { type: "string", enum: ["z", "a"] }, a: { type: "number" } },
+          },
+        },
+      },
+      {
+        type: "function",
+        function: {
+          name: "alpha",
+          parameters: { properties: { q: { type: "string" } }, type: "object", required: ["q"] },
+        },
+      },
+    ];
+    const sorted = alignTools(tools);
+    assert.equal(sorted[0].function.name, "alpha");
+    assert.equal(sorted[1].function.name, "zeta");
+    assert.deepEqual(Object.keys(sorted[1].function.parameters), ["properties", "required", "type"]);
+    assert.deepEqual(sorted[1].function.parameters.required, ["b", "a"]);
+    assert.deepEqual(sorted[1].function.parameters.properties.b.enum, ["z", "a"]);
+  });
+
+  it("relocates only explicit volatile system lines and leaves static dates/UUIDs", () => {
+    const messages = [
+      {
+        role: "system",
+        content: "Policy date: 2024-01-01\nTicket 550e8400-e29b-41d4-a716-446655440000\nCurrent time: 12:01\nKeep this rule.",
+      },
+      { role: "user", content: "hello" },
+    ];
+    const next = relocateVolatileSystem(messages, settings);
+    assert.match(next[0].content, /Policy date: 2024-01-01/);
+    assert.match(next[0].content, /550e8400-e29b-41d4-a716-446655440000/);
+    assert.doesNotMatch(next[0].content, /Current time: 12:01/);
+    assert.match(next[1].content, /\[Runtime Context\]/);
+    assert.match(next[1].content, /Current time: 12:01/);
+  });
+
+  it("does not mutate a historical user message during a tool loop", () => {
+    const messages = [
+      { role: "system", content: "Current time: 12:01\nStay stable." },
+      { role: "user", content: "original user turn" },
+      { role: "assistant", content: null, tool_calls: [{ id: "1", type: "function", function: { name: "lookup", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "1", content: "result" },
+    ];
+    const next = relocateVolatileSystem(messages, settings);
+    assert.equal(next[1].content, "original user turn");
+    assert.match(next[0].content, /Current time: 12:01/);
+  });
+
+  it("redacts common leaked secrets", () => {
+    const sample = [
+      "sk-abcdefghijklmnopqrstuvwxyz",
+      "sk-ant-abcdefghijklmnopqrstuvwxyz",
+      "sk-or-v1-abcdefghijklmnopqrstuvwxyz",
+      "AIzaSyA-abcdefghijklmnopqrstuvwxyz1234",
+      "vaaya_sk_abcdefghijkl",
+      "ghp_abcdefghijklmnopqrstuvwx",
+      "AKIAIOSFODNN7EXAMPLE",
+      "Authorization: Bearer abcdefghijklmnopqrstuvwxyz",
+    ].join("\n");
+    const redacted = redactSecrets(sample);
+    assert.equal((redacted.match(/\[REDACTED_SECRET\]/g) || []).length >= 8, true);
+    assert.doesNotMatch(redacted, /sk-abcdefghijklmnop/);
+    assert.doesNotMatch(redacted, /AIzaSyA/);
+    assert.doesNotMatch(redacted, /vaaya_sk_/);
+    assert.doesNotMatch(redacted, /ghp_/);
+    assert.doesNotMatch(redacted, /AKIAIOSFODNN7EXAMPLE/);
+  });
+
+  it("strips DOM noise and minifies JSON while leaving primitives, null, and empty arrays", () => {
+    const html = `<html><style>x{}</style><script>alert(1)</script><svg><rect /></svg><!-- hide --><p>Hi</p>\n\n\n\nend  \ndata:image/png;base64,abcd1234==</html>`;
+    const json = JSON.stringify({ keep: null, empty: [], n: 1, nested: { b: 2, a: 1 } }, null, 2);
+    const free = { isFree: true, mayLogOrTrain: false, explicitCacheControl: false };
+    const profile = { compression: "aggressive" };
+    const htmlOut = optimizeRequest(
+      { messages: [{ role: "user", content: "go" }, { role: "tool", content: html }] },
+      free,
+      { ...settings, singleToolMaxChars: 12000, olderToolMaxChars: 600, keepRecentToolMessages: 5 },
+      profile,
+      { blobSpilloverDir: blobDir },
+    );
+    const toolHtml = htmlOut.body.messages[1].content;
+    assert.doesNotMatch(toolHtml, /<script/);
+    assert.doesNotMatch(toolHtml, /<style/);
+    assert.doesNotMatch(toolHtml, /<svg/);
+    assert.doesNotMatch(toolHtml, /<!--/);
+    assert.match(toolHtml, /\[image-data-removed\]/);
+
+    const jsonOut = optimizeRequest(
+      { messages: [{ role: "tool", content: json }] },
+      free,
+      { ...settings, singleToolMaxChars: 12000 },
+      profile,
+      { blobSpilloverDir: blobDir },
+    );
+    assert.equal(jsonOut.body.messages[0].content, JSON.stringify({ keep: null, empty: [], n: 1, nested: { b: 2, a: 1 } }));
+
+    const primitive = optimizeRequest(
+      { messages: [{ role: "tool", content: "42" }] },
+      free,
+      settings,
+      profile,
+      { blobSpilloverDir: blobDir },
+    );
+    assert.equal(primitive.body.messages[0].content, "42");
+  });
+
+  it("truncates older tool output on free tiers, saves a blob, and keeps paid history immutable", () => {
+    const long = "x".repeat(200);
+    const messages = [
+      { role: "tool", content: long },
+      { role: "tool", content: "recent-one" },
+      { role: "tool", content: "recent-two" },
+    ];
+    const free = optimizeRequest(
+      { messages },
+      { isFree: true, mayLogOrTrain: false, explicitCacheControl: false },
+      settings,
+      { compression: "aggressive" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.match(free.body.messages[0].content, /truncated/);
+    const paid = optimizeRequest(
+      { messages },
+      { isFree: false, mayLogOrTrain: false, explicitCacheControl: false },
+      settings,
+      { compression: "aggressive" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.equal(paid.body.messages[0].content.includes("truncated older tool output"), false);
+
+    const huge = "y".repeat(120);
+    const spilled = optimizeRequest(
+      { messages: [{ role: "tool", content: huge }] },
+      { isFree: true, mayLogOrTrain: false, explicitCacheControl: false },
+      settings,
+      { compression: "aggressive" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.match(spilled.body.messages[0].content, /blob:[0-9a-f]+/);
+    const files = fs.readdirSync(blobDir);
+    assert.equal(files.length > 0, true);
+  });
+
+  it("leaves code indentation untouched under light compression", () => {
+    const code = "function demo() {\n    return 1;\n}\n";
+    const out = optimizeRequest(
+      { messages: [{ role: "tool", content: code }] },
+      { isFree: false, mayLogOrTrain: false, explicitCacheControl: false },
+      settings,
+      { compression: "light" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.equal(out.body.messages[0].content, code);
+  });
+});
