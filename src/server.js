@@ -4,6 +4,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { loadState, snapshotHealth } from "./state.js";
+import { apiKeyFor } from "./config.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse, openaiChunkToAnthropicEvents, formatAnthropicSse } from "./adapters/anthropic-front.js";
@@ -86,6 +87,23 @@ async function collectUpstreamText(stream) {
   const chunks = [];
   for await (const piece of stream) chunks.push(piece);
   return Buffer.concat(chunks).toString("utf8");
+}
+
+function healthPayload(config) {
+  const snap = snapshotHealth(loadState(), config);
+  for (const provider of config.providers) {
+    const quota = snap.quotas[provider.id];
+    if (!quota) continue;
+    quota.enabled = provider.enabled !== false;
+    quota.isFree = Boolean(provider.isFree);
+    quota.model = provider.model;
+    quota.hasKey = Boolean(apiKeyFor(provider)) || provider.id === "ollama-local";
+    quota.rpmLimit = provider.rpmLimit ?? null;
+    quota.tpmLimit = provider.tpmLimit ?? null;
+    quota.rpdLimit = provider.rpdLimit ?? null;
+    quota.tpdLimit = provider.tpdLimit ?? null;
+  }
+  return snap;
 }
 
 function modelsPayload(config) {
@@ -222,7 +240,7 @@ export function createProxyServer(config) {
       }
 
       if (req.method === "GET" && pathname === "/health") {
-        return json(res, 200, snapshotHealth(loadState(), config));
+        return json(res, 200, healthPayload(config));
       }
       if (req.method === "GET" && pathname === "/v1/models") {
         return json(res, 200, modelsPayload(config));
