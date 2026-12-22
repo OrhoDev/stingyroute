@@ -5,19 +5,23 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>StingyRoute</title>
   <style>
-    :root { color-scheme: dark; --bg:#0f1419; --muted:#93a1b0; --ok:#3dd68c; --warn:#f5c542; --bad:#ff8d8d; --line:#2a3644; --text:#e8eef4; }
+    :root { color-scheme: dark; --bg:#0f1419; --muted:#93a1b0; --ok:#3dd68c; --warn:#f5c542; --bad:#ff8d8d; --line:#2a3644; --text:#e8eef4; --track:#1a222c; }
     * { box-sizing: border-box; }
     body { margin:0; font: 15px/1.4 ui-sans-serif, system-ui, sans-serif; background:var(--bg); color:var(--text); }
     main { max-width: 520px; margin: 0 auto; padding: 28px 20px; }
     header { display:flex; justify-content:space-between; align-items:center; gap:12px; }
     h1 { margin:0; font-size: 1.2rem; font-weight: 650; }
     button { background:transparent; color:var(--muted); border:1px solid var(--line); border-radius:8px; padding:6px 10px; cursor:pointer; }
-    .stats { display:grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin: 28px 0 8px; }
+    .stats { display:grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 28px 0 8px; }
     .stats span { display:block; color:var(--muted); font-size:12px; }
-    .stats b { display:block; margin-top:4px; font-size:1.55rem; font-weight:650; }
+    .stats b { display:block; margin-top:4px; font-size:1.4rem; font-weight:650; }
     .stats div:first-child b { color: var(--ok); }
     ul { list-style:none; margin: 22px 0 0; padding:0; }
-    li { display:flex; justify-content:space-between; gap:12px; padding: 9px 0; border-top: 1px solid var(--line); }
+    li { padding: 9px 0; border-top: 1px solid var(--line); }
+    .row { display:flex; justify-content:space-between; gap:12px; }
+    .bar { height: 4px; background: var(--track); border-radius: 99px; overflow: hidden; margin-top: 7px; }
+    .bar > i { display:block; height:100%; background: var(--ok); }
+    .bar.hot > i { background: var(--warn); }
     .ok { color: var(--ok); }
     .wait { color: var(--warn); }
     .bad { color: var(--bad); }
@@ -26,6 +30,7 @@
     #note.err { color: var(--bad); }
     @media (max-width: 420px) {
       main { padding: 20px 14px; }
+      .stats { grid-template-columns: repeat(2, 1fr); }
       .stats b { font-size: 1.3rem; }
     }
   </style>
@@ -54,6 +59,12 @@
       if (!v) return "$0";
       return "$" + (Math.abs(v) < 0.01 ? v.toFixed(4) : v.toFixed(2));
     }
+    function tokens(n) {
+      const v = Number(n || 0);
+      if (v >= 1e6) return (v / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+      if (v >= 1e3) return (v / 1e3).toFixed(1).replace(/\.0$/, "") + "k";
+      return String(v);
+    }
     function esc(value) {
       return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
     }
@@ -63,6 +74,15 @@
       if (q.rpm) return [String(q.rpm), "muted"];
       return ["ready", "ok"];
     }
+    function pressure(q) {
+      const ratios = [];
+      if (q.rpmLimit) ratios.push((q.rpm || 0) / q.rpmLimit);
+      if (q.tpmLimit) ratios.push((q.tpm || 0) / q.tpmLimit);
+      if (q.rpdLimit) ratios.push((q.rpd || 0) / q.rpdLimit);
+      if (q.tpdLimit) ratios.push((q.tpd || 0) / q.tpdLimit);
+      if (!ratios.length) return null;
+      return Math.max(0, Math.min(1, Math.max(...ratios)));
+    }
 
     function render(data) {
       latest = data;
@@ -71,18 +91,21 @@
       stats.innerHTML = [
         ["Saved", money((t.shadowBillUsd || 0) - (t.paidSpendUsd || 0))],
         ["Paid", money(today.paidSpendUsd)],
+        ["Tokens", tokens(t.forwardedTokens)],
         ["Free", pct(t.freeHits, t.requests) + "%"]
       ].map(([label, value]) => `<div><span>${label}</span><b>${value}</b></div>`).join("");
 
       const rows = Object.entries(data.quotas || {}).filter(([, q]) => q.enabled !== false);
       providers.innerHTML = rows.map(([id, q]) => {
         const [label, tone] = statusOf(q);
-        return `<li><span>${esc(id)}</span><span class="${tone}">${esc(label)}</span></li>`;
+        const used = pressure(q);
+        const bar = used == null ? "" : `<div class="bar${used >= 0.8 ? " hot" : ""}"><i style="width:${Math.round(used * 100)}%"></i></div>`;
+        return `<li><div class="row"><span>${esc(id)}</span><span class="${tone}">${esc(label)}</span></div>${bar}</li>`;
       }).join("");
 
       const byAgent = Object.entries(today.byAgent || {}).filter(([, usd]) => Number(usd) > 0);
       agents.hidden = byAgent.length === 0;
-      agents.innerHTML = byAgent.map(([name, usd]) => `<li><span>${esc(name)}</span><span>${money(usd)}</span></li>`).join("");
+      agents.innerHTML = byAgent.map(([name, usd]) => `<li><div class="row"><span>${esc(name)}</span><span>${money(usd)}</span></div></li>`).join("");
     }
 
     async function tick() {
@@ -114,6 +137,8 @@
       await navigator.clipboard.writeText([
         `Saved ${money((t.shadowBillUsd || 0) - (t.paidSpendUsd || 0))}`,
         `Paid ${money(t.paidSpendUsd)}`,
+        `Tokens ${t.forwardedTokens || 0}`,
+        `Stripped ${t.tokensStripped || 0}`,
         `Free ${pct(t.freeHits, t.requests)}%`,
         `Requests ${t.requests || 0}`
       ].join("\n"));
