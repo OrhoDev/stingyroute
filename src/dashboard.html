@@ -80,7 +80,6 @@
         <button id="reset" type="button">Reset Cooldowns</button>
       </div>
     </header>
-    <p class="meta" id="keys"></p>
     <div class="kpis" id="kpis"></div>
     <section>
       <h2>Waterfall</h2>
@@ -116,7 +115,6 @@
     const feed = document.getElementById("feed");
     const note = document.getElementById("note");
     const clock = document.getElementById("clock");
-    const keys = document.getElementById("keys");
     let latest = null;
     let openId = null;
 
@@ -226,10 +224,6 @@
         }).join("");
       }
       clock.textContent = new Date().toLocaleTimeString();
-      const where = data.envFile || "no .env loaded";
-      keys.textContent = data.openRouterKey
-        ? "OpenRouter key loaded from " + where
-        : "OpenRouter key missing. Put OPENROUTER_API_KEY in " + where;
     }
 
     async function tick() {
