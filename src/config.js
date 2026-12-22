@@ -121,7 +121,7 @@ export function validateConfig(raw) {
 
 export function loadConfig(options = {}) {
   const cwd = options.cwd || process.cwd();
-  loadDotEnv(cwd);
+  const env = loadDotEnv(cwd);
   const file = options.providersPath || firstExisting(providersCandidates(cwd)) || (fs.existsSync(defaultExamplePath()) ? defaultExamplePath() : null);
   if (!file) throw new Error("No providers.json found. Run stingyroute init.");
   const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
@@ -137,6 +137,7 @@ export function loadConfig(options = {}) {
     tunnel: Boolean(options.tunnel),
     maxBodyBytes: options.maxBodyBytes || 15 * 1024 * 1024,
     providersPath: file,
+    envFile: env.file,
   };
   return { ...validated, runtime, cwd };
 }
