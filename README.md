@@ -17,7 +17,7 @@ Requires Node.js 20 or newer. There are no npm dependencies.
 - Cache-safe request cleanup: stable tool order, narrow volatile-line relocation, secret redaction on logging free tiers
 - Tier-aware compression: aggressive DOM/JSON slimming on cheap profiles, light JSON minify on coding profiles
 - Loop circuit-breaker for repeated identical tool calls
-- Live dashboard at `http://127.0.0.1:8787/`: savings, paid spend, and which enabled providers are ready, missing a key, or cooling down. `stingyroute stats` prints the same ledger in the terminal.
+- Live dashboard at `http://127.0.0.1:8787/`: saved, paid, free-tier share, and each enabled provider’s status. `stingyroute stats` prints the same ledger in the terminal.
 
 StingyRoute does **not** invent free quota. Provider limits change by account, region, and date. Treat the numbers in `providers.json.example` as conservative starting points and confirm them in each provider console.
 
