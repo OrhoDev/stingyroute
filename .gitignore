@@ -1,0 +1,13 @@
+.env
+.env.*
+!.env.example
+providers.json
+!providers.json.example
+state.json
+stats.json
+blobs/
+*.tmp
+*.log
+node_modules/
+.DS_Store
+Thumbs.db

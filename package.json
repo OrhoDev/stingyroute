@@ -1,0 +1,37 @@
+{
+  "name": "stingyroute",
+  "version": "0.1.0",
+  "description": "Zero-dependency local LLM cost-saving proxy: free-tier TPM/TPD waterfall, cache-safe prefix alignment, DOM slimming, and loop breaker.",
+  "type": "module",
+  "bin": {
+    "stingyroute": "./bin/stingyroute.js"
+  },
+  "scripts": {
+    "test": "node --test",
+    "start": "node ./bin/stingyroute.js start"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "license": "MIT",
+  "files": [
+    "bin",
+    "src",
+    "LICENSE",
+    "README.md",
+    "providers.json.example",
+    ".env.example"
+  ],
+  "keywords": [
+    "llm",
+    "proxy",
+    "openai",
+    "anthropic",
+    "gemini",
+    "openrouter",
+    "cost-saving",
+    "cli"
+  ],
+  "dependencies": {},
+  "devDependencies": {}
+}
