@@ -1,4 +1,5 @@
 import { writeBlob } from "./blobs.js";
+import { protectedToolIndexes } from "./optimizer.js";
 
 function estimateTokensFromText(text) {
   return Math.ceil(String(text || "").length / 3);
@@ -125,11 +126,7 @@ export function isFailedToolOutput(msg) {
 }
 
 function recentToolIndexes(messages, keep) {
-  const indexes = [];
-  messages.forEach((msg, index) => {
-    if (msg?.role === "tool") indexes.push(index);
-  });
-  return new Set(indexes.slice(-Math.max(0, keep)));
+  return protectedToolIndexes(messages, keep);
 }
 
 function isProtectedIndex(messages, index, protectedTools) {

@@ -347,4 +347,23 @@ describe("optimizer", () => {
     );
     assert.deepEqual(out.body.messages[1].content, parts);
   });
+
+  it("keeps every parallel tool result from the latest assistant turn", () => {
+    const calls = [1, 2, 3, 4].map((n) => ({ id: "p" + n, type: "function", function: { name: "shell", arguments: JSON.stringify({ n }) } }));
+    const messages = [
+      { role: "user", content: "run four" },
+      { role: "assistant", content: null, tool_calls: calls },
+      ...calls.map((call, i) => ({ role: "tool", tool_call_id: call.id, content: `result-${i}-` + "z".repeat(80) })),
+    ];
+    const out = optimizeRequest(
+      { messages },
+      { isFree: true, mayLogOrTrain: false, explicitCacheControl: false },
+      { ...settings, historyTruncation: "free-only", olderToolMaxChars: 40, keepRecentToolMessages: 2, singleToolMaxChars: 12000 },
+      { compression: "off" },
+      { blobSpilloverDir: blobDir },
+    );
+    const tools = out.body.messages.filter((msg) => msg.role === "tool");
+    assert.equal(tools.length, 4);
+    for (const msg of tools) assert.doesNotMatch(msg.content, /truncated/);
+  });
 });

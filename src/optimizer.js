@@ -232,6 +232,20 @@ function toolNameForMessage(messages, index) {
   return "";
 }
 
+export function protectedToolIndexes(messages, keep) {
+  const toolIndexes = [];
+  let lastCall = -1;
+  (messages || []).forEach((msg, index) => {
+    if (msg?.role === "tool") toolIndexes.push(index);
+    if (msg?.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length) lastCall = index;
+  });
+  const protectedSet = new Set(toolIndexes.slice(-Math.max(0, keep)));
+  if (lastCall >= 0) {
+    for (const index of toolIndexes) if (index > lastCall) protectedSet.add(index);
+  }
+  return protectedSet;
+}
+
 function toolCompressionKind(name) {
   if (FILE_TOOL.test(name)) return "file";
   if (WEB_TOOL.test(name)) return "web";
@@ -623,11 +637,8 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
   }
 
   if (Array.isArray(body.messages)) {
-    const toolIndexes = [];
-    body.messages.forEach((msg, i) => {
-      if (msg.role === "tool") toolIndexes.push(i);
-    });
     const keep = settings.keepRecentToolMessages ?? 2;
+    const protectedTools = protectedToolIndexes(body.messages, keep);
     const truncationMode = settings.historyTruncation || "free-only";
     const allowOlderTruncation =
       truncationMode === "always" || (truncationMode === "free-only" && provider?.isFree);
@@ -637,8 +648,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
       if (referenced.has(index)) return msg;
       const original = contentToText(msg.content);
       let text = original;
-      const toolPos = toolIndexes.indexOf(index);
-      const isOlder = toolPos >= 0 && toolPos < toolIndexes.length - keep;
+      const isOlder = !protectedTools.has(index);
       if (allowOlderTruncation && isOlder && text.length > (settings.olderToolMaxChars ?? 600)) {
         const id = spillBlob(original, blobDir);
         text = `${text.slice(0, settings.olderToolMaxChars ?? 600)}\n[truncated older tool output; full raw output saved: blob:${id}]`;
