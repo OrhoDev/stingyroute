@@ -1,0 +1,491 @@
+import fs from "node:fs";
+import path from "node:path";
+import http from "node:http";
+import https from "node:https";
+import dns from "node:dns";
+import { stdin, stdout, stderr } from "node:process";
+import { loadConfig, stingyHome } from "./config.js";
+import { detectClipKind, optimizeText, redactSecrets } from "./optimizer.js";
+import { writeBlob } from "./blobs.js";
+import { lookupCachedImage, storeCachedImage, sha256Hex } from "./image-cache.js";
+
+const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const MAX_FETCH_BYTES = 5 * 1024 * 1024;
+const FETCH_TIMEOUT_MS = 15000;
+
+function log(message) {
+  stderr.write(`${message}\n`);
+}
+
+function loadMcpConfig() {
+  try {
+    return loadConfig();
+  } catch {
+    return {
+      settings: { singleToolMaxChars: 12000, imageCacheMaxEntries: 500 },
+      runtime: { port: 8787, proxyApiKey: "", blobSpilloverDir: path.join(stingyHome(), "blobs") },
+    };
+  }
+}
+
+function toolResult(text, isError = false) {
+  return { content: [{ type: "text", text: String(text) }], isError };
+}
+
+function ipv4ToInt(ip) {
+  return ip.split(".").reduce((sum, part) => (sum << 8) + Number(part), 0) >>> 0;
+}
+
+function ipv4In(ip, start, bits) {
+  const n = ipv4ToInt(ip);
+  const base = ipv4ToInt(start);
+  const mask = bits === 0 ? 0 : (~0 << (32 - bits)) >>> 0;
+  return (n & mask) === (base & mask);
+}
+
+function isPrivateIpv4(ip) {
+  if (!/^\d+\.\d+\.\d+\.\d+$/.test(ip)) return true;
+  return (
+    ipv4In(ip, "0.0.0.0", 8) ||
+    ipv4In(ip, "10.0.0.0", 8) ||
+    ipv4In(ip, "100.64.0.0", 10) ||
+    ipv4In(ip, "127.0.0.0", 8) ||
+    ipv4In(ip, "169.254.0.0", 16) ||
+    ipv4In(ip, "172.16.0.0", 12) ||
+    ipv4In(ip, "192.0.0.0", 24) ||
+    ipv4In(ip, "192.0.2.0", 24) ||
+    ipv4In(ip, "192.168.0.0", 16) ||
+    ipv4In(ip, "198.18.0.0", 15) ||
+    ipv4In(ip, "198.51.100.0", 24) ||
+    ipv4In(ip, "203.0.113.0", 24) ||
+    ipv4In(ip, "224.0.0.0", 4) ||
+    ipv4In(ip, "240.0.0.0", 4)
+  );
+}
+
+function expandIpv6(address) {
+  const raw = String(address || "").toLowerCase();
+  if (!raw.includes(":")) return null;
+  const [head, tail] = raw.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  if (raw.includes("::")) {
+    const missing = 8 - left.length - right.length;
+    if (missing < 0) return null;
+    return [...left, ...Array(missing).fill("0"), ...right].map((part) => part.padStart(4, "0"));
+  }
+  const parts = raw.split(":");
+  if (parts.length !== 8) return null;
+  return parts.map((part) => part.padStart(4, "0"));
+}
+
+function ipv6Bytes(parts) {
+  const bytes = [];
+  for (const part of parts) {
+    const value = Number.parseInt(part, 16);
+    bytes.push((value >> 8) & 0xff, value & 0xff);
+  }
+  return bytes;
+}
+
+function mappedIpv4(parts) {
+  if (parts.slice(0, 5).every((part) => part === "0000") && parts[5] === "ffff") {
+    const hi = Number.parseInt(parts[6], 16);
+    const lo = Number.parseInt(parts[7], 16);
+    return `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`;
+  }
+  return "";
+}
+
+export function isPrivateAddress(address) {
+  const value = String(address || "").toLowerCase().replace(/^\[|\]$/g, "");
+  if (!value) return true;
+  if (value.includes(".")) {
+    if (value.startsWith("::ffff:")) return isPrivateAddress(value.slice(7));
+    return isPrivateIpv4(value);
+  }
+  const parts = expandIpv6(value);
+  if (!parts) return true;
+  const mapped = mappedIpv4(parts);
+  if (mapped) return isPrivateIpv4(mapped);
+  const bytes = ipv6Bytes(parts);
+  const prefix = (bitCount, expected) => {
+    for (let i = 0; i < bitCount; i += 1) {
+      const bit = (bytes[Math.floor(i / 8)] >> (7 - (i % 8))) & 1;
+      const want = (expected[Math.floor(i / 8)] >> (7 - (i % 8))) & 1;
+      if (bit !== want) return false;
+    }
+    return true;
+  };
+  if (bytes.every((byte) => byte === 0)) return true;
+  if (bytes.slice(0, 15).every((byte) => byte === 0) && bytes[15] === 1) return true;
+  if (prefix(96, [0x00, 0x64, 0xff, 0x9b, 0, 0, 0, 0, 0, 0, 0, 0])) return true;
+  if (prefix(48, [0x00, 0x64, 0xff, 0x9b, 0x00, 0x01])) return true;
+  if (prefix(64, [0x01, 0x00, 0, 0, 0, 0, 0, 0])) return true;
+  if (prefix(32, [0x20, 0x01, 0x0d, 0xb8])) return true;
+  if (prefix(16, [0x20, 0x02])) return true;
+  if (prefix(7, [0xfc])) return true;
+  if (prefix(10, [0xfe, 0x80])) return true;
+  if (prefix(8, [0xff])) return true;
+  return false;
+}
+
+function hostnameBlocked(hostname) {
+  const host = String(hostname || "").replace(/^\[|\]$/g, "").toLowerCase();
+  if (!host) return true;
+  if (host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return true;
+  if (host === "metadata.google.internal") return true;
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(host) || host.includes(":")) return isPrivateAddress(host);
+  return false;
+}
+
+let lookupForTests = null;
+
+export function setLookupForTests(fn) {
+  lookupForTests = fn;
+}
+
+function lookupPublic(hostname, options, callback) {
+  const done = typeof options === "function" ? options : callback;
+  const opts = typeof options === "function" ? {} : options || {};
+  const finish = (err, address, family) => {
+    if (err) return done(err);
+    if (opts.all) {
+      const list = Array.isArray(address) ? address : [{ address, family }];
+      if (!list.length || list.some((entry) => isPrivateAddress(entry.address))) {
+        return done(new Error("fetch_clean blocked a private or local address"));
+      }
+      return done(null, list);
+    }
+    if (isPrivateAddress(address)) return done(new Error("fetch_clean blocked a private or local address"));
+    return done(null, address, family);
+  };
+  if (lookupForTests) return lookupForTests(hostname, opts, finish);
+  return dns.lookup(hostname, { ...opts, verbatim: true }, finish);
+}
+
+export async function assertPublicHttpUrl(raw) {
+  let url;
+  try {
+    url = new URL(String(raw || ""));
+  } catch {
+    throw new Error("fetch_clean requires an http or https URL");
+  }
+  if (url.protocol !== "http:" && url.protocol !== "https:") throw new Error("fetch_clean allows only http and https");
+  if (hostnameBlocked(url.hostname)) throw new Error("fetch_clean blocked a private or local address");
+  await new Promise((resolve, reject) => {
+    lookupPublic(url.hostname, { all: true }, (err) => (err ? reject(err) : resolve()));
+  });
+  return url;
+}
+
+function requestPinned(url) {
+  return new Promise((resolve, reject) => {
+    const lib = url.protocol === "https:" ? https : http;
+    const req = lib.request(
+      url,
+      {
+        method: "GET",
+        lookup: lookupPublic,
+        timeout: FETCH_TIMEOUT_MS,
+        headers: { accept: "text/html,application/json,text/plain;q=0.9,*/*;q=0.1" },
+      },
+      (res) => resolve(res),
+    );
+    req.on("timeout", () => {
+      req.destroy(new Error("fetch_clean timed out"));
+    });
+    req.on("error", reject);
+    req.end();
+  });
+}
+
+async function readNodeBody(res, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of res) {
+    size += chunk.length;
+    if (size > limit) {
+      res.destroy();
+      throw new Error("fetch_clean response exceeded 5 MB");
+    }
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export async function fetchClean(url, { maxChars = 10000, config = loadMcpConfig() } = {}) {
+  let current = await assertPublicHttpUrl(url);
+  let hops = 0;
+  while (hops <= 3) {
+    const res = await requestPinned(current);
+    if (res.statusCode >= 300 && res.statusCode < 400) {
+      const location = res.headers.location;
+      res.resume();
+      if (!location) throw new Error("fetch_clean redirect missing Location");
+      hops += 1;
+      if (hops > 3) throw new Error("fetch_clean exceeded 3 redirects");
+      current = await assertPublicHttpUrl(new URL(location, current).href);
+      continue;
+    }
+    if (res.statusCode < 200 || res.statusCode >= 300) {
+      res.resume();
+      throw new Error(`fetch_clean upstream HTTP ${res.statusCode}`);
+    }
+    const raw = await readNodeBody(res, MAX_FETCH_BYTES);
+    const cap = Math.min(24000, Math.max(1, Number(maxChars) || 10000));
+    const optimized = optimizeText(raw, {
+      contentKind: "dom",
+      compression: "aggressive",
+      redact: true,
+      maxChars: cap,
+      blobDir: config.runtime.blobSpilloverDir,
+    });
+    const blobId = optimized.blobId || writeBlob(raw, config.runtime.blobSpilloverDir);
+    return `${optimized.text}\n[stingyroute: ${optimized.rawChars}->${optimized.text.length} chars] [blob:${blobId}]`;
+  }
+  throw new Error("fetch_clean exceeded 3 redirects");
+}
+
+function localHeaders(config, extra = {}) {
+  const headers = { "content-type": "application/json", "x-stingy-agent": "mcp-delegate", ...extra };
+  if (config.runtime.proxyApiKey) headers.authorization = `Bearer ${config.runtime.proxyApiKey}`;
+  return headers;
+}
+
+async function callLocalChat(config, body, { allowPaid = false, profile } = {}) {
+  const headers = localHeaders(config, allowPaid === true ? {} : { "x-stingy-free-only": "1" });
+  if (profile) headers["x-stingy-profile"] = profile;
+  const res = await fetch(`http://127.0.0.1:${config.runtime.port || 8787}/v1/chat/completions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(config.settings?.requestTimeoutMs || 60000),
+  });
+  const json = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const message = json?.error?.message || `local proxy HTTP ${res.status}`;
+    throw new Error(message);
+  }
+  return { json, headers: res.headers };
+}
+
+function slimDelegateInput(input) {
+  const text = String(input || "");
+  const detected = detectClipKind(text);
+  const contentKind = detected === "dom" || detected === "log" ? detected : "generic";
+  return optimizeText(text, { contentKind, compression: "aggressive", redact: true });
+}
+
+export async function delegateCheap({ task, input, profile = "auto", allowPaid = false }, config = loadMcpConfig()) {
+  const slim = slimDelegateInput(input);
+  const { json } = await callLocalChat(
+    config,
+    {
+      model: profile || "auto",
+      messages: [
+        { role: "system", content: "Answer concisely." },
+        { role: "user", content: `${task || "Complete the task."}\n\n${slim.text}` },
+      ],
+    },
+    { allowPaid: allowPaid === true, profile: profile || "auto" },
+  );
+  const text = json?.choices?.[0]?.message?.content || "";
+  const provider = json?.stingyroute?.provider || json?.model || "local";
+  const model = json?.model || "";
+  const cost = Number(json?.stingyroute?.costUsd);
+  const costLabel = Number.isFinite(cost) ? `$${cost.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}` : "$0.00";
+  return `${text}\n[stingyroute: ${provider}/${model} | ${costLabel} | ${slim.rawChars}->${slim.text.length}]`;
+}
+
+function imageMagicOk(bytes, ext) {
+  if (ext === ".png") return bytes.length >= 8 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+  if (ext === ".jpg" || ext === ".jpeg") return bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+  if (ext === ".gif") return bytes.length >= 6 && bytes.subarray(0, 4).toString("ascii") === "GIF8";
+  if (ext === ".webp") return bytes.length >= 12 && bytes.subarray(0, 4).toString("ascii") === "RIFF" && bytes.subarray(8, 12).toString("ascii") === "WEBP";
+  return false;
+}
+
+function assertLocalImage(filePath) {
+  const raw = String(filePath || "");
+  if (/^https?:\/\//i.test(raw)) throw new Error("read_image_cached accepts local files only");
+  if (raw.startsWith("\\\\") || raw.startsWith("//") || raw.startsWith("\\\\?\\") || raw.startsWith("\\\\.\\")) {
+    throw new Error("read_image_cached rejects UNC and device paths");
+  }
+  const resolved = path.resolve(raw);
+  if (resolved.startsWith("\\\\") || resolved.startsWith("//")) throw new Error("read_image_cached rejects UNC and device paths");
+  const ext = path.extname(resolved).toLowerCase();
+  if (!IMAGE_EXT.has(ext)) throw new Error("read_image_cached supports .png .jpg .jpeg .webp .gif only");
+  const link = fs.lstatSync(resolved);
+  if (link.isSymbolicLink()) throw new Error("read_image_cached rejects symlinks");
+  if (!link.isFile()) throw new Error("read_image_cached path is not a file");
+  if (link.size > MAX_IMAGE_BYTES) throw new Error("read_image_cached file exceeds 10 MB");
+  const bytes = fs.readFileSync(resolved);
+  if (!imageMagicOk(bytes, ext)) throw new Error("read_image_cached file is not a recognized image");
+  return { resolved, bytes, size: link.size, ext };
+}
+
+export async function readImageCached({ path: filePath, allowPaid = false }, config = loadMcpConfig()) {
+  const image = assertLocalImage(filePath);
+  const key = sha256Hex(image.bytes);
+  const cached = lookupCachedImage(key, config.settings?.imageCacheMaxEntries || 500);
+  if (cached?.description) return `${cached.description}\n[cache HIT]`;
+  const mime = image.ext === ".jpg" ? "image/jpeg" : `image/${image.ext.slice(1)}`;
+  const dataUrl = `data:${mime};base64,${image.bytes.toString("base64")}`;
+  const { json } = await callLocalChat(
+    config,
+    {
+      model: "cheap-vision",
+      messages: [
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "Describe this image tersely and factually." },
+            { type: "image_url", image_url: { url: dataUrl } },
+          ],
+        },
+      ],
+    },
+    { allowPaid: allowPaid === true, profile: "cheap-vision" },
+  );
+  const description = redactSecrets(String(json?.choices?.[0]?.message?.content || "").trim());
+  storeCachedImage(key, { description, sidecarModel: json?.model || "cheap-vision", bytes: image.size }, config.settings?.imageCacheMaxEntries || 500);
+  return `${description}\n[cache MISS]`;
+}
+
+export function readBlobSlice({ id, offset = 0, limit = 4000 }, config = loadMcpConfig()) {
+  if (!/^[0-9a-f]{16}$/.test(String(id || ""))) throw new Error("read_blob id must be 16 hex characters");
+  const blobDir = path.resolve(config.runtime.blobSpilloverDir || path.join(stingyHome(), "blobs"));
+  const file = path.resolve(blobDir, `${id}.txt`);
+  const relative = path.relative(blobDir, file);
+  if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("read_blob path rejected");
+  const text = fs.readFileSync(file, "utf8");
+  const start = Math.max(0, Number(offset) || 0);
+  const size = Math.min(20000, Math.max(1, Number(limit) || 4000));
+  const slice = text.slice(start, start + size);
+  return `${slice}\n[showing ${start}..${start + slice.length} of ${text.length} chars]`;
+}
+
+const TOOLS = [
+  {
+    name: "delegate_cheap",
+    description: "Slim input and run it through the local StingyRoute proxy. Paid providers stay off unless allowPaid is true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        task: { type: "string" },
+        input: { type: "string" },
+        profile: { type: "string" },
+        allowPaid: { type: "boolean" },
+      },
+      required: ["task", "input"],
+    },
+  },
+  {
+    name: "read_image_cached",
+    description: "Describe a local image, reusing the StingyRoute image cache on hit.",
+    inputSchema: {
+      type: "object",
+      properties: { path: { type: "string" }, allowPaid: { type: "boolean" } },
+      required: ["path"],
+    },
+  },
+  {
+    name: "fetch_clean",
+    description: "Fetch a public http(s) URL, strip page noise, and return cleaned text.",
+    inputSchema: {
+      type: "object",
+      properties: { url: { type: "string" }, maxChars: { type: "number" } },
+      required: ["url"],
+    },
+  },
+  {
+    name: "read_blob",
+    description: "Read a slice of a spilled StingyRoute blob by id.",
+    inputSchema: {
+      type: "object",
+      properties: { id: { type: "string" }, offset: { type: "number" }, limit: { type: "number" } },
+      required: ["id"],
+    },
+  },
+];
+
+export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
+  if (name === "delegate_cheap") return toolResult(await delegateCheap(args, config));
+  if (name === "read_image_cached") return toolResult(await readImageCached(args, config));
+  if (name === "fetch_clean") return toolResult(await fetchClean(args.url, { maxChars: args.maxChars, config }));
+  if (name === "read_blob") return toolResult(readBlobSlice(args, config));
+  throw new Error(`Unknown tool: ${name}`);
+}
+
+export async function handleMcpMessage(message, config = loadMcpConfig()) {
+  if (!message || message.jsonrpc !== "2.0") return null;
+  if (message.method === "notifications/initialized" || message.method?.startsWith("notifications/")) return null;
+  if (message.method === "initialize") {
+    return {
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        protocolVersion: message.params?.protocolVersion || "2025-03-26",
+        capabilities: { tools: {} },
+        serverInfo: { name: "stingyroute", version: "0.1.0" },
+      },
+    };
+  }
+  if (message.method === "ping") return { jsonrpc: "2.0", id: message.id, result: {} };
+  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: TOOLS } };
+  if (message.method === "tools/call") {
+    try {
+      const result = await callMcpTool(message.params?.name, message.params?.arguments || {}, config);
+      return { jsonrpc: "2.0", id: message.id, result };
+    } catch (err) {
+      return { jsonrpc: "2.0", id: message.id, result: toolResult(err.message || String(err), true) };
+    }
+  }
+  return { jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "Method not found" } };
+}
+
+export function printMcpConfig() {
+  return `Use an absolute path to the stingyroute binary for GUI apps such as Claude Desktop.
+
+Claude Desktop (claude_desktop_config.json):
+{
+  "mcpServers": {
+    "stingyroute": { "command": "stingyroute", "args": ["mcp"] }
+  }
+}
+
+Claude Code, Copilot, Cursor, Codex, Antigravity agy stdio, and Gemini CLI:
+command: stingyroute
+args: ["mcp"]
+
+No API keys are printed here. The MCP server reads ~/.stingyroute/.env itself.
+`;
+}
+
+export async function runMcpCli(args) {
+  if (args.printConfig) {
+    stdout.write(printMcpConfig());
+    return 0;
+  }
+  let buffer = "";
+  stdin.setEncoding("utf8");
+  for await (const chunk of stdin) {
+    buffer += chunk;
+    let index;
+    while ((index = buffer.indexOf("\n")) >= 0) {
+      const line = buffer.slice(0, index).trim();
+      buffer = buffer.slice(index + 1);
+      if (!line) continue;
+      try {
+        const message = JSON.parse(line);
+        const response = await handleMcpMessage(message);
+        if (response) stdout.write(`${JSON.stringify(response)}\n`);
+      } catch (err) {
+        log(err.message || err);
+      }
+    }
+  }
+  return 0;
+}

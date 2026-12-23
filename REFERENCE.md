@@ -1,0 +1,153 @@
+# StingyRoute — Official Provider, Protocol & Harness Reference (Dec 2026)
+
+Every adapter, billing path, MCP RPC, and hook contract MUST follow these verified specs.
+
+When updating code, check the linked official doc or `llms.txt` first—do not guess schemas.
+
+---
+
+## AI-Agent Doc Indexes `llms.txt`)
+
+- Google AI Studio / Gemini: [https://aistudio.google.com/llms.txt](https://aistudio.google.com/llms.txt) (full: [https://aistudio.google.com/llms-full.txt](https://aistudio.google.com/llms-full.txt))
+
+- Gemini Docs MCP: [https://gemini-api-docs-mcp.dev](https://gemini-api-docs-mcp.dev)
+
+- Model Context Protocol (MCP): [https://modelcontextprotocol.io/llms.txt](https://modelcontextprotocol.io/llms.txt)
+
+---
+
+## 1. LLM Providers
+
+### OpenRouter
+
+- Docs: [https://openrouter.ai/docs](https://openrouter.ai/docs) | Prompt caching: [https://openrouter.ai/docs/features/prompt-caching](https://openrouter.ai/docs/features/prompt-caching)
+
+- Base URL: `https://openrouter.ai/api/v1` | Catalog: `GET /api/v1/models` | Free router: `openrouter/free`
+
+- **Free limits:** 50 RPD default, **1,000 RPD** after buying 10 credits.
+
+- **Sticky routing (Dec 22, 2026):** Send `session_id` (body, takes precedence) or `x-session-id` (header, max 256 chars) for Turn-1 sticky routing.
+
+- **Response caching:** `X-OpenRouter-Cache: true` caches identical 200 OK responses (streaming + tool calls) at `$0`.
+
+- **Usage & billing:** `usage.cost` (exact USD) + cached + reasoning tokens are ALWAYS returned automatically `stream_options: { include_usage: true }` and `usage: { include: true }` are deprecated). Do NOT add `usage.cost_details.`* on top of `usage.cost`.
+
+  - Fallback when `usage.cost` missing: `GET /api/v1/generation?id=<gen-id>` `data.total_cost`, check `is_byok`).
+
+  - Balance: `GET /api/v1/credits` `total_credits - total_usage`). Do NOT use `GET /api/v1/key` as a per-request meter (it lags).
+
+  - Do NOT force `provider.sort: "price"` (default router optimizes effective price including measured cache hits).
+
+### Google AI Studio / Gemini API
+
+- Docs: [https://aistudio.google.com/docs](https://aistudio.google.com/docs) `ai.google.dev/gemini-api/docs` redirects here)
+
+- OpenAI-compat: `https://generativelanguage.googleapis.com/v1beta/openai`
+
+- Native: `https://generativelanguage.googleapis.com/v1beta` `x-goog-api-key`)
+
+- **Free limits & privacy:** Per Google Cloud project (shown in AI Studio), resets **midnight Pacific** `resetUtcHour: 8` PST / `7` PDT). Free tier **may train on prompts** `mayLogOrTrain: true`).
+
+- **Gemini 3.x `thought_signature` quirk:**
+
+  - Single call: echoes `tool_calls[].extra_content.google.thought_signature`.
+
+  - Parallel calls: ONLY the **first** `functionCall` carries a signature; leave siblings unsigned, and **NEVER interleave** `FC1, FR1, FC2, FR2` (must group `FC1+sig, FC2, FR1, FR2`, else HTTP 400).
+
+  - Missing/cross-provider history: use `"skip_thought_signature_validator"` `""` and `{"google":{}}` return 400).
+
+  - OpenAI-compat quirk: can emit whole tool call in one chunk and `finish_reason` in the next (or `"stop"` after `tool_calls` -> normalize to `"tool_calls"`).
+
+### Vaaya
+
+- Docs: [https://vaaya.ai/free-llm-api](https://vaaya.ai/free-llm-api)
+
+- Base URL: `https://vaaya.ai/api/llm/v1` (NOT `api.vaaya.ai`)
+
+- **Free limits:** **200,000 TPD / 30 RPM** shared across free models, resets **midnight IST `resetUtcHour: 18.5`)**, **512 KB** max body, **8,192** max output tokens. Requires 90-day-old GitHub account (or $1/₹99 deposit).
+
+- **Privacy:** Prompts are **NEVER** used for training or retained `mayLogOrTrain: false`).
+
+- **Free models (Dec 2026):** `deepseek/deepseek-v4.1-flash:free` (1M ctx; default alias `vaaya/free`; old `v4-flash:free` aliases to V4.1), `openai/gpt-oss-120b:free` (131K), `google/gemma-4-26b-a4b-it:free` (262K, **vision**), `openai/gpt-oss-20b:free` (131K).
+
+### Groq
+
+- OpenAI compat: [https://console.groq.com/docs/openai](https://console.groq.com/docs/openai) | Rate limits: [https://console.groq.com/docs/rate-limits](https://console.groq.com/docs/rate-limits)
+
+- Base URL: `https://api.groq.com/openai/v1`
+
+- **Free limits `openai/gpt-oss-120b` & `openai/gpt-oss-20b`):** *`10 RPM`, `100 RPD`, `8K TPM`, `200K TPD`** (org-level; cached tokens don't count toward limits).
+
+- **HTTP 400 triggers:** `logprobs`, `logit_bias`, `top_logprobs`, `messages[].name`, or `n !== 1`.
+
+- **Quirk:** `temperature: 0` is converted internally to `1e-8`.
+
+### DeepSeek
+
+- Docs: [https://api-docs.deepseek.com](https://api-docs.deepseek.com) | Base URL: `https://api.deepseek.com`
+
+- Models: `deepseek-flash`, `deepseek-v4-pro`.
+
+- **Usage fields:** `prompt_cache_hit_tokens` (equals `prompt_tokens_details.cached_tokens`), `prompt_cache_miss_tokens`, `reasoning_content` (nullable, thinking mode).
+
+- **Quirk:** In JSON Output mode, unrecognizable non-JSON output is replaced with spaces `U+0020`) even on `finish_reason: "stop"`.
+
+### Anthropic Messages API
+
+- Docs: [https://platform.claude.com/docs/en/api/overview](https://platform.claude.com/docs/en/api/overview) | [https://platform.claude.com/docs/en/api/messages/create](https://platform.claude.com/docs/en/api/messages/create)
+
+- Base URL: `https://api.anthropic.com` `x-api-key`, `anthropic-version: 2023-06-01`).
+
+- **Billing quirk:** `input_tokens` = **ONLY tokens AFTER the last breakpoint** (excludes both `cache_creation_input_tokens` and `cache_read_input_tokens`).
+
+- **Prompt caching multipliers & traps:** 5m write `1.25×`, 1h write `2×`, read `0.1×` (some models `0.025×`). Below model minimum -> silently skipped `0` write, `0` read, no error). Max **4 explicit block breakpoints** (4 + top-level auto = **400**). Mismatched TTL on last block = **400**. Reading a 5m entry refreshes its 5m TTL even if request sends `"ttl": "1h"`.
+
+- **Claude Code API mode:** Requires BOTH `ANTHROPIC_BASE_URL` (no `/v1` suffix) AND `ANTHROPIC_AUTH_TOKEN`.
+
+### OpenAI `Sign in with ChatGPT` (SIWC — v2.0 Roadmap Only)
+
+- Official single-user OAuth route uses **public** `https://api.openai.com/v1/responses` (dynamic client registration + PKCE loopback) — NEVER `chatgpt.com/backend-api/codex` and NEVER `~/.codex/auth.json`.
+
+- Requires `store: false`, `stream: true`, `developer` role (no `system` role), strips `temperature`, `max_output_tokens`, `max_tool_calls`, `metadata`, `user`, `background`, `conversation`, `moderation`, `multi_agent`, `prompt`, `prompt_cache_retention`, `safety_identifier`. (WebSocket `wss://api.openai.com/v1/responses` gives strongest cache hits.)
+
+---
+
+## 2. Model Context Protocol (MCP)
+
+- Spec `2026-07-28` (latest): [https://modelcontextprotocol.io/specification/2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28)
+
+- Previous stable: [https://modelcontextprotocol.io/specification/2025-11-25](https://modelcontextprotocol.io/specification/2025-11-25) (next target: **2027-03-30**).
+
+- **Breaking changes in `2026-07-28`:**
+
+  - Stateless: **removed** `initialize`, `notifications/initialized`, `Mcp-Session-Id`, and `ping`.
+
+  - **Mandatory `server/discover`** RPC (returns `supportedVersions`, `capabilities`, `_meta.io.modelcontextprotocol/serverInfo`).
+
+  - Per-request `_meta`: `io.modelcontextprotocol/protocolVersion`, `clientInfo`, `clientCapabilities`.
+
+  - Unsupported version -> JSON-RPC error *`-32022`** `UnsupportedProtocolVersionError`).
+
+  - **Best practice for `StingyMCP`:** implement **dual-era** `server/discover` AND legacy `initialize` / `notifications/initialized` / `ping`).
+
+- Stdio: newline-delimited JSON-RPC 2.0 on stdin/stdout; **ALL logs strictly to stderr**. Remote uses Streamable HTTP (legacy HTTP+SSE deprecated).
+
+---
+
+## 3. Harness Hook Contracts
+
+| Harness | Config Paths | Post-Tool Rewrite? | Pre-Tool Deny | Critical Traps |
+
+|---|---|---|---|---|
+
+| **Claude Code** | `~/.claude/settings.json`, `.claude/settings.json` `hooks`) | **YES:** `hookSpecificOutput.updatedToolOutput` *(v2.1.121+, built-in + MCP)* | Exit `0` + `hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason }` | **Preserve exact object shape** `Bash`: `stdout`, `stderr`, `interrupted`, `isImage`) or silently ignored! On **Windows without Git Bash**, tool is `PowerShell` (match `Bash|PowerShell`). Run `.exenode`, NOT `.cmd.bat`. `WebFetch` pre-summarizes before `PostToolUse`. Docs: [https://code.claude.com/docs/en/hooks](https://code.claude.com/docs/en/hooks) |
+
+| **GitHub Copilot** | `~/.copilot/hooks/*.json`, `.github/hooks/*.json`, or `hooks` in `~/.copilot/settings.json` *(NOT* `config.json`*!)* | **YES:** `{ modifiedResult: { resultType: "success", textResultForLlm } }` *(incl.* `run_program`*)* | Exit `0` + `permissionDecision: "deny"` `preToolUse` command is **fail-closed** on non-zero exit/exit 2; timeouts & HTTP are fail-open!) | `additionalContext` capped at 10 KB. Matcher regex is `^(?:PATTERN)$`. Docs: [https://docs.github.com/en/copilot/reference/hooks-configuration](https://docs.github.com/en/copilot/reference/hooks-configuration) |
+
+| **Cursor / Grok Build** | `~/.cursor/hooks.json` | **Local MCP only:** `{ updated_mcp_tool_output: ... }` *(cloud HTTP MCP sends* `{"redacted": true}`*)* | Exit `0` + `{ permission: "deny", agent_message }` or exit `2` | Permission hooks are **fail-closed** on invalid JSON / schema mismatch! Windows desktop runs hooks via PowerShell. Docs: [https://cursor.com/docs/agent/hooks](https://cursor.com/docs/agent/hooks) · [https://docs.grok.com](https://docs.grok.com) |
+
+| **OpenAI Codex** | `~/.codex/hooks.json` `%USERPROFILE%\.codex\hooks.json`), `.codex/hooks.json` | **NO** `additionalProperties: false` — rejects `updatedToolOutput`!) | `{ decision: "block", reason }` (or `permissionDecision: "deny"` + non-empty `permissionDecisionReason`; trust via `/hooks`) | One unknown key marks hook `Failed` and proceeds! Hook output capped ~2,500 tokens. Known Windows enforce gap `openai/codex#27833`). Docs: [https://learn.chatgpt.com/docs/hooks](https://learn.chatgpt.com/docs/hooks) |
+
+| **Antigravity CLI `agy`)** | `.agents/hooks.json` or `~/.gemini/config/hooks.json` *(NOT* `antigravity-cli/settings.json`*!)* | **NO** `PostToolUse` has no output payload rewrite) | **Exit `0` + `{ "decision": "deny", "reason": "..." }`** | Non-zero exit / invalid JSON **fails open**! Env vars are sanitized. Remote MCP needs **Streamable HTTP** (no legacy SSE). ACP `overwrite` ignored. Docs: `antigravity.google` Hooks & Migration pages |
+
+| **Gemini CLI** *(Enterprise/legacy)* | `~/.gemini/settings.json` `BeforeTool` / `AfterTool`) | No clean rewrite | Exit `2` (reason on `stderr`) | Strict stdout silence (any plain text breaks JSON parsing -> default Allow). MCP tools named `mcp_<server>_<tool>`. Docs: [https://geminicli.com/docs/tools/mcp-server/](https://geminicli.com/docs/tools/mcp-server/) |

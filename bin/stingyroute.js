@@ -13,7 +13,8 @@ import {
   defaultExamplePath,
   atomicWriteJson,
 } from "../src/config.js";
-import { loadState, flushStateSync, cacheMetrics } from "../src/state.js";
+import os from "node:os";
+import { loadState, flushStateSync, cacheMetrics, setStatePath } from "../src/state.js";
 import { listenProxy } from "../src/server.js";
 import { findCloudflared, startTunnel, stopTunnel, cloudflaredInstallHelp } from "../src/tunnel.js";
 import { runDoctor } from "../src/doctor.js";
@@ -21,6 +22,9 @@ import { runSync } from "../src/sync.js";
 import { runAddWizard, runModelsCommand } from "../src/add-provider.js";
 import { runCleanMemory } from "../src/clean-memory.js";
 import { routeChat } from "../src/router.js";
+import { runHookCli } from "../src/hook.js";
+import { runMcpCli } from "../src/mcp.js";
+import { runClipCli } from "../src/clip.js";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -45,6 +49,18 @@ function parseArgs(argv) {
     else if (token.startsWith("--stale-days=")) args.staleDays = Number(token.slice(13));
     else if (token === "--profile") args.profile = argv[++i];
     else if (token.startsWith("--profile=")) args.profile = token.slice(10);
+    else if (token === "--target") args.target = argv[++i];
+    else if (token.startsWith("--target=")) args.target = token.slice(9);
+    else if (token === "--print-config") args.printConfig = true;
+    else if (token === "--stdin") args.stdin = true;
+    else if (token === "--stdout") args.stdout = true;
+    else if (token === "--mode") args.mode = argv[++i];
+    else if (token.startsWith("--mode=")) args.mode = token.slice(7);
+    else if (token === "--kind") args.kind = argv[++i];
+    else if (token.startsWith("--kind=")) args.kind = token.slice(7);
+    else if (token === "--no-redact") args.noRedact = true;
+    else if (token === "--max-chars") args.maxChars = Number(argv[++i]);
+    else if (token.startsWith("--max-chars=")) args.maxChars = Number(token.slice(12));
     else args._.push(token);
   }
   return args;
@@ -62,6 +78,9 @@ Usage:
   stingyroute add
   stingyroute models <providerId-or-baseUrl> [--search <term>] [--dialect openai|gemini|anthropic]
   stingyroute clean-memory <file> [--dry-run] [--apply] [--merge] [--allow-paid] [--stale-days 30] [--profile auto] [--yes]
+  stingyroute hook --target <claude|copilot|cursor|codex|antigravity|gemini-cli> [pre-tool|post-tool] [--print-config]
+  stingyroute mcp [--print-config]
+  stingyroute clip [--mode aggressive|light] [--kind auto|dom|log|file|json] [--no-redact] [--dry-run] [--stdin] [--stdout] [--max-chars N]
 `);
 }
 
@@ -87,7 +106,6 @@ async function cmdInit() {
     keys[envName] = await ask(rl, `${label}: `);
   }
   const enableOllama = (await ask(rl, "Enable local Ollama at http://127.0.0.1:11434/v1? [y/N]: ")).toLowerCase() === "y";
-  rl.close();
 
   const envPath = path.join(stingyHome(), ".env");
   const providersPath = path.join(stingyHome(), "providers.json");
@@ -99,6 +117,7 @@ async function cmdInit() {
       return;
     }
   }
+  rl.close();
 
   const proxyKey = generateProxyApiKey();
   const envLines = [
@@ -166,7 +185,7 @@ function cmdStats(args) {
   } catch {
     // Stats can still print the ledger if providers.json is missing.
   }
-  const state = loadState({ reload: true });
+  const state = loadState({ reload: true, persist: false });
   const t = state.totals;
   const cache = cacheMetrics(t);
   const today = state.days[new Date().toISOString().slice(0, 10)] || { paidSpendUsd: 0, shadowBillUsd: 0, byAgent: {}, byProfile: {} };
@@ -185,6 +204,8 @@ function cmdStats(args) {
   console.log(`${pad("Tokens Stripped", 28)} ${t.tokensStripped}`);
   console.log(`${pad("Today Paid Spend", 28)} ${formatUsd(today.paidSpendUsd)}`);
   console.log(`${pad("Actual Paid", 28)} ${formatUsd(t.paidSpendUsd)}`);
+  console.log(`${pad("Reported Cost", 28)} ${formatUsd(t.reportedCostUsd)}`);
+  console.log(`${pad("Estimated Cost", 28)} ${formatUsd(t.estimatedCostUsd)}`);
   console.log(`${pad("Shadow Bill", 28)} ${formatUsd(t.shadowBillUsd)}`);
   console.log(`${pad("USD Saved", 28)} ${formatUsd(saved)} vs $${Number(shadowIn).toFixed(2)}/$${Number(shadowOut).toFixed(2)} per 1M`);
   console.log(`${pad("Log Noise Tokens", 28)} ${t.logNoiseStrippedTokens || 0}`);
@@ -195,6 +216,16 @@ function cmdStats(args) {
   console.log(`${pad("Image Cache Misses", 28)} ${t.imageCacheMisses || 0}`);
   console.log(`${pad("Image Tokens Saved", 28)} ${t.imageTokensSavedEst || 0}`);
   console.log(`${pad("Memory Sweep Tokens", 28)} ${t.memorySweepTokensSaved || 0}`);
+  console.log(`${pad("Schema Tokens Saved", 28)} ${t.schemaTokensSaved || 0}`);
+  console.log(`${pad("Tools Pruned", 28)} ${t.toolsPrunedCount || 0}`);
+  if (state.prefixAnatomy) {
+    const prefix = state.prefixAnatomy;
+    console.log("Prefix Anatomy");
+    console.log(`  system ${prefix.systemTokens || 0} | tools ${prefix.toolsTokens || 0} | messages ${prefix.messagesTokens || 0}`);
+    console.log(`  tools ${prefix.toolsCount || 0} | prefix ${prefix.totalPrefixTokens || 0}`);
+    console.log(`  groups ${(prefix.groups || []).slice(0, 3).map((group) => group.prefix + ":" + group.tokens).join(", ") || "none"}`);
+    console.log(`  top ${(prefix.topTools || []).slice(0, 3).map((tool) => tool.name + ":" + tool.tokens).join(", ") || "none"}`);
+  }
   console.log("---------------------------------------------");
   console.log("Today by agent");
   for (const [agent, usd] of Object.entries(today.byAgent || {})) console.log(`  ${agent}: ${formatUsd(usd)}`);
@@ -270,10 +301,43 @@ async function mergeMemoryChunk(config, chunk, options) {
   const waterfall = (profile.waterfall || []).filter((id) => {
     const provider = config.providers.find((item) => item.id === id);
     if (!provider || provider.enabled === false) return false;
-    if (!options.allowPaid && provider.isFree === false) return false;
+    if (!options.allowPaid && provider.isFree !== true) return false;
     return true;
   });
   if (!waterfall.length) throw new Error("clean-memory --merge needs a free provider unless --allow-paid is set");
+  const headers = {
+    "content-type": "application/json",
+    "x-stingy-profile": profileName,
+    "x-stingy-agent": "clean-memory",
+  };
+  if (!options.allowPaid) headers["x-stingy-free-only"] = "1";
+  if (config.runtime.proxyApiKey) headers.authorization = `Bearer ${config.runtime.proxyApiKey}`;
+  try {
+    const res = await fetch(`http://127.0.0.1:${config.runtime.port || 8787}/v1/chat/completions`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({
+        model: profileName,
+        max_tokens: 1200,
+        stream: false,
+        messages: [
+          { role: "system", content: "Tighten and merge overlapping bullets. Do not invent facts. Do not drop unique entries. Return only the rewritten text." },
+          { role: "user", content: chunk },
+        ],
+      }),
+    });
+    if (res.ok) {
+      const json = await res.json();
+      if (json?.choices?.[0]?.finish_reason === "length") throw new Error("clean-memory merge was truncated");
+      const content = json?.choices?.[0]?.message?.content;
+      const text = typeof content === "string" ? content : "";
+      if (!text.trim()) throw new Error("clean-memory merge returned empty text");
+      return text.trim();
+    }
+  } catch (err) {
+    if (/truncated|empty text/.test(String(err.message || ""))) throw err;
+  }
+  setStatePath(path.join(os.tmpdir(), `stingyroute-clean-memory-${process.pid}.json`));
   const result = await routeChat({
     config: { ...config, profiles: { ...config.profiles, [profileName]: { ...profile, waterfall } } },
     body: {
@@ -335,6 +399,9 @@ try {
   else if (command === "add") await cmdAdd(args);
   else if (command === "models") await cmdModels(args);
   else if (command === "clean-memory") await cmdCleanMemory(args);
+  else if (command === "hook") process.exit(await runHookCli(args));
+  else if (command === "mcp") process.exit(await runMcpCli(args));
+  else if (command === "clip") process.exit(await runClipCli(args));
   else printHelp();
 } catch (err) {
   console.error(err.message || err);

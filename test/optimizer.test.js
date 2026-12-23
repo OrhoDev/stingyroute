@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { alignTools, optimizeRequest, relocateVolatileSystem, redactSecrets, OUTPUT_STYLE_LINES } from "../src/optimizer.js";
+import { alignTools, optimizeRequest, relocateVolatileSystem, redactSecrets, OUTPUT_STYLE_LINES, classifyContentKind, optimizeText } from "../src/optimizer.js";
 import { prepareOpenAIBody } from "../src/adapters/openai.js";
 
 const settings = {
@@ -387,5 +387,14 @@ describe("optimizer", () => {
     );
     const tools = out.body.messages.filter((msg) => msg.role === "tool").map((msg) => msg.content);
     assert.equal(tools.some((text) => text === body), true);
+  });
+
+  it("classifies Read as file and leaves JSX and braces untouched", () => {
+    assert.equal(classifyContentKind("Read"), "file");
+    assert.equal(classifyContentKind("Bash"), "log");
+    assert.equal(classifyContentKind("WebFetch"), "dom");
+    const source = "export function Card() {\n  return <div className=\"x\">{ok}</div>;\n}\n";
+    const out = optimizeText(source, { contentKind: "file", blobDir });
+    assert.equal(out.text, source);
   });
 });

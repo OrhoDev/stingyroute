@@ -1,4 +1,5 @@
 import { resolveApiKey, providerById } from "./config.js";
+import { missingFilteredTool } from "./prefix-diet.js";
 import {
   loadState,
   quotaBucket,
@@ -12,7 +13,8 @@ import {
   recordBudgetCap,
 } from "./state.js";
 import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./optimizer.js";
-import { DESCRIBE_PROMPT } from "./image-cache.js";
+import { DESCRIBE_PROMPT, rawVisionRequested } from "./image-cache.js";
+import { maybeReconcileOpenRouterCost } from "./reconcile.js";
 import { callOpenAI, prepareOpenAIBody, parseUsage, captureThoughtSignaturesFromResponse, isThoughtSignatureError, normalizeOpenAIJson } from "./adapters/openai.js";
 import { callGemini, geminiToOpenAI, geminiChunkToOpenAI } from "./adapters/gemini.js";
 import { callAnthropic, anthropicToOpenAI, anthropicSseToOpenAIChunks } from "./adapters/anthropic-up.js";
@@ -76,7 +78,7 @@ export function worstCaseInputCost(provider, inputTokens) {
   return ((inputTokens || 0) * (provider.inputCostPer1M || 0) * cliff.input) / 1_000_000;
 }
 
-export function computeCost(provider, usage) {
+export function estimateTokenCost(provider, usage) {
   const parts = billedUsageParts(usage);
   const cliff = cliffMultipliers(provider, (usage.promptIncludesCached === false ? parts.uncached + parts.cached + parts.cacheWrite : usage.prompt) || 0);
   const inputRate = (provider.inputCostPer1M || 0) * cliff.input;
@@ -84,6 +86,19 @@ export function computeCost(provider, usage) {
   const writeRate = inputRate * (provider.cacheWriteMultiplier ?? 1.25);
   const outputRate = (provider.outputCostPer1M || 0) * cliff.output;
   return (parts.uncached * inputRate + parts.cached * cachedRate + parts.cacheWrite * writeRate + parts.completion * outputRate) / 1_000_000;
+}
+
+export function resolveCost(provider, usage = {}) {
+  const reported = usage?.cost;
+  const byok = usage?.is_byok === true || usage?.isByok === true;
+  if (!byok && typeof reported === "number" && Number.isFinite(reported) && reported >= 0) {
+    return { costUsd: reported, costSource: "reported" };
+  }
+  return { costUsd: estimateTokenCost(provider, usage), costSource: "estimated" };
+}
+
+export function computeCost(provider, usage) {
+  return resolveCost(provider, usage).costUsd;
 }
 
 export function computeShadow(runtime, rawTokens, outputTokens) {
@@ -94,11 +109,20 @@ function quotaKey(provider) {
   return provider.quotaGroup || provider.id;
 }
 
+function sidecarVisionPending(profile, headers = {}) {
+  return (profile?.visionOffload || "off") === "sidecar" && !rawVisionRequested(headers);
+}
+
+function bodyStillHasImages(body) {
+  return detectCapabilities(body).hasImages;
+}
+
 export function skipReason(provider, ctx) {
   if (!provider || provider.enabled === false) return "disabled";
   if (!resolveApiKey(provider)) return "missing-key";
+  if (ctx.freeOnly && provider.isFree !== true) return "paid";
   if (ctx.profile.requireVision && !provider.supportsVision) return "vision";
-  if (ctx.hasImages && !provider.supportsVision) return "vision";
+  if (ctx.hasImages && !provider.supportsVision && !sidecarVisionPending(ctx.profile, ctx.headers)) return "vision";
   if (ctx.hasTools && !provider.supportsTools) return "tools";
   if (ctx.profile.excludeTrainingFree && provider.isFree && provider.mayLogOrTrain) return "training";
   if (provider.maxBodyBytes && ctx.bodyBytes > provider.maxBodyBytes) return "max-body";
@@ -134,7 +158,7 @@ export function optimizedSizeFor(config, body, provider, profile) {
   };
 }
 
-export function selectCandidates(config, body, profile, profileName, agent, state, now = Date.now()) {
+export function selectCandidates(config, body, profile, profileName, agent, state, now = Date.now(), headers = {}) {
   const caps = detectCapabilities(body);
   const selected = [];
   const skipped = [];
@@ -152,8 +176,10 @@ export function selectCandidates(config, body, profile, profileName, agent, stat
       agent,
       state,
       now,
+      headers,
       estimatedTokens: sized.estimatedTokens,
       bodyBytes: sized.bodyBytes,
+      freeOnly: Boolean(config.runtime?.freeOnly),
       ...caps,
     };
     const reason = skipReason(provider, ctx);
@@ -399,6 +425,7 @@ async function describeImageWithSidecar(config, payload, parentHeaders = {}, sig
       "x-stingy-agent": "sidecar",
       "x-stingy-sidecar": "1",
       "x-stingy-raw-vision": "1",
+      ...(String(parentHeaders["x-stingy-free-only"] || "") === "1" ? { "x-stingy-free-only": "1" } : {}),
     },
     log: null,
     signal,
@@ -413,22 +440,27 @@ async function describeImageWithSidecar(config, payload, parentHeaders = {}, sig
 export async function routeChat({ config, body, headers, log, signal }) {
   const state = loadState();
   const sidecar = String(headers?.["x-stingy-sidecar"] || "") === "1";
+  const freeOnly = String(headers?.["x-stingy-free-only"] || "") === "1";
   const { name: profileName, profile } = resolveProfile(config, body, headers);
   const agent = resolveAgent(headers);
-  const { selected, skipped, estimatedTokens } = selectCandidates(config, body, profile, profileName, agent, state);
+  const routedConfig = freeOnly ? { ...config, runtime: { ...config.runtime, freeOnly: true } } : config;
+  const { selected, skipped, estimatedTokens } = selectCandidates(routedConfig, body, profile, profileName, agent, state, Date.now(), headers);
   if (!selected.length) {
     const budgetHit = skipped.some((s) => s.reason === "budget");
     const costHit = skipped.some((s) => s.reason === "max-request-cost");
+    const freeOnlyHit = freeOnly && skipped.some((s) => s.reason === "paid");
     const error = {
-      status: budgetHit || costHit ? 429 : 503,
+      status: budgetHit || costHit || freeOnlyHit ? 429 : 503,
       json: {
         error: {
           message: costHit
             ? "max_request_cost_exceeded: uncached worst-case input cost exceeds maxRequestCostUsd and no cheaper provider is available."
             : budgetHit
               ? "Daily paid budget exceeded and no free provider is available."
-              : "No eligible provider is available for this request.",
-          type: costHit ? "max_request_cost_exceeded" : budgetHit ? "budget_exceeded" : "no_provider",
+              : freeOnlyHit
+                ? "No free provider is available and paid providers are disabled for this request."
+                : "No eligible provider is available for this request.",
+          type: costHit ? "max_request_cost_exceeded" : budgetHit ? "budget_exceeded" : freeOnlyHit ? "free_only" : "no_provider",
           skipped,
         },
       },
@@ -446,13 +478,61 @@ export async function routeChat({ config, body, headers, log, signal }) {
   const failovers = [];
 
   for (const provider of selected) {
-    const optimized = await optimizeRequestAsync(body, provider, config.settings, profile, {
+    let optimized = await optimizeRequestAsync(body, provider, config.settings, profile, {
       ...config.runtime,
       headers,
       sidecar: sidecar,
       skipVisionOffload: sidecar,
       sidecarDescribe: sidecar ? null : (payload) => describeImageWithSidecar(config, payload, { ...headers, "x-stingy-profile": profileName }, signal),
     });
+    let pruneRetried = false;
+    const retryFullTools = async (calledNames = []) => {
+      const pruned = new Set(optimized.dynamicPrunedNames || []);
+      if (pruneRetried || !pruned.size) return false;
+      if (calledNames.length && !calledNames.some((name) => pruned.has(name))) return false;
+      pruneRetried = true;
+      optimized = await optimizeRequestAsync(body, provider, config.settings, profile, {
+        ...config.runtime,
+        headers,
+        sidecar: sidecar,
+        skipVisionOffload: sidecar,
+        skipDynamicPrune: true,
+        sidecarDescribe: sidecar ? null : (payload) => describeImageWithSidecar(config, payload, { ...headers, "x-stingy-profile": profileName }, signal),
+      });
+      return true;
+    };
+    const recordAttempt = (usage, openai) => {
+      const billed = billedUsageParts(usage);
+      if (billed.promptTokens) updateCalibration(state, provider.id, estimated, billed.promptTokens);
+      const resolved = resolveCost(provider, usage);
+      recordCompletion(state, {
+        isFree: provider.isFree,
+        cachedTokens: usage.cached,
+        rawTokens: optimized.rawTokens,
+        forwardedTokens: optimized.forwardedTokens,
+        costUsd: resolved.costUsd,
+        costSource: resolved.costSource,
+        generationId: usage.id || openai?.id || "",
+        shadowUsd: computeShadow(config.runtime, rawEstimate, usage.completion),
+        agent,
+        profile: profileName,
+        provider: provider.id,
+        model: provider.model,
+        promptTokens: billed.promptTokens,
+        completionTokens: usage.completion,
+        skipReasons: skipped,
+        failovers,
+        route: routePath(profile.waterfall, skipped, failovers, provider.id),
+        outputStyle: profile.outputStyle || "off",
+      });
+      maybeReconcileOpenRouterCost({ config, provider, usage, generationId: usage.id || openai?.id || "" });
+      return resolved;
+    };
+    if (bodyStillHasImages(optimized.body) && !provider.supportsVision) {
+      lastError = { status: 503, text: "vision sidecar fallback" };
+      failovers.push({ id: provider.id, reason: "vision_sidecar_fallback" });
+      continue;
+    }
     const preparedSize = Buffer.byteLength(JSON.stringify(optimized.body));
     if (provider.maxBodyBytes && preparedSize > provider.maxBodyBytes) {
       lastError = { status: 413, text: "maxBodyBytes exceeded" };
@@ -490,12 +570,32 @@ export async function routeChat({ config, body, headers, log, signal }) {
           continue;
         }
         if (result.status === 429) applyCooldown(state, provider, config.settings, result.status, result.headers, text);
-        if (shouldFailover(result.status, text)) {
-          lastError = { status: result.status, text };
-          failovers.push({ id: provider.id, reason: `http-${result.status}` });
-          continue;
+        if (result.status === 400 && /unknown tool|missing tool|tool .* not found|not available/i.test(text) && (await retryFullTools())) {
+          if (bodyStillHasImages(optimized.body) && !provider.supportsVision) {
+            lastError = { status: 503, text: "vision sidecar fallback" };
+            failovers.push({ id: provider.id, reason: "vision_sidecar_fallback" });
+            continue;
+          }
+          try {
+            result = await invokeProvider(provider, optimized.body, profile, config, stream, signal);
+            if (result.status < 200 || result.status >= 300) text = await readStream(result.stream);
+          } catch (err) {
+            if (signal?.aborted || err?.code === "ABORT_ERR") {
+              return { status: 499, json: { error: { message: "client closed request", type: "aborted" } } };
+            }
+            lastError = { status: 502, text: err.message };
+            failovers.push({ id: provider.id, reason: "error" });
+            continue;
+          }
         }
-        return { status: result.status, json: safeError(text) };
+        if (result.status < 200 || result.status >= 300) {
+          if (shouldFailover(result.status, text)) {
+            lastError = { status: result.status, text };
+            failovers.push({ id: provider.id, reason: `http-${result.status}` });
+            continue;
+          }
+          return { status: result.status, json: safeError(text) };
+        }
       }
       const contentType = String(result.headers["content-type"] || "");
       let peeked;
@@ -537,15 +637,66 @@ export async function routeChat({ config, body, headers, log, signal }) {
 
     if (result.status < 200 || result.status >= 300) {
       if (result.status === 429) applyCooldown(state, provider, config.settings, result.status, result.headers, result.text);
-      if (shouldFailover(result.status, result.text)) {
-        lastError = { status: result.status, text: result.text };
-        failovers.push({ id: provider.id, reason: `http-${result.status}` });
-        continue;
+      if (result.status === 400 && /unknown tool|missing tool|tool .* not found|not available/i.test(result.text) && (await retryFullTools())) {
+        if (bodyStillHasImages(optimized.body) && !provider.supportsVision) {
+          lastError = { status: 503, text: "vision sidecar fallback" };
+          failovers.push({ id: provider.id, reason: "vision_sidecar_fallback" });
+          continue;
+        }
+        try {
+          result = await invokeProvider(provider, optimized.body, profile, config, stream, signal);
+        } catch (err) {
+          if (signal?.aborted || err?.code === "ABORT_ERR") {
+            return { status: 499, json: { error: { message: "client closed request", type: "aborted" } } };
+          }
+          lastError = { status: 502, text: err.message };
+          failovers.push({ id: provider.id, reason: "error" });
+          continue;
+        }
       }
-      return { status: result.status, json: safeError(result.text) };
+      if (result.status < 200 || result.status >= 300) {
+        if (shouldFailover(result.status, result.text)) {
+          lastError = { status: result.status, text: result.text };
+          failovers.push({ id: provider.id, reason: `http-${result.status}` });
+          continue;
+        }
+        return { status: result.status, json: safeError(result.text) };
+      }
     }
 
-    const openai = normalizeSuccess(provider, result, provider.model);
+    if ((provider.dialect === "gemini" || provider.dialect === "anthropic") && (!result.json || typeof result.json !== "object")) {
+      lastError = { status: 502, text: "invalid json" };
+      failovers.push({ id: provider.id, reason: "invalid-json" });
+      continue;
+    }
+    let openai = normalizeSuccess(provider, result, provider.model);
+    const called = (openai?.choices?.[0]?.message?.tool_calls || []).map((call) => call?.function?.name || call?.name).filter(Boolean);
+    if (missingFilteredTool(optimized.originalTools, optimized.body.tools, called) && (await retryFullTools(called))) {
+      const firstUsage = parseUsage(openai?.usage || {});
+      if (openai?.id) firstUsage.id = openai.id;
+      recordAttempt(firstUsage, openai);
+      if (bodyStillHasImages(optimized.body) && !provider.supportsVision) {
+        lastError = { status: 503, text: "vision sidecar fallback" };
+        failovers.push({ id: provider.id, reason: "vision_sidecar_fallback" });
+        continue;
+      }
+      try {
+        result = await invokeProvider(provider, optimized.body, profile, config, false, signal);
+      } catch (err) {
+        if (signal?.aborted || err?.code === "ABORT_ERR") {
+          return { status: 499, json: { error: { message: "client closed request", type: "aborted" } } };
+        }
+        lastError = { status: 502, text: err.message };
+        failovers.push({ id: provider.id, reason: "error" });
+        continue;
+      }
+      if ((provider.dialect === "gemini" || provider.dialect === "anthropic") && (!result.json || typeof result.json !== "object")) {
+        lastError = { status: 502, text: "invalid json" };
+        failovers.push({ id: provider.id, reason: "invalid-json" });
+        continue;
+      }
+      openai = normalizeSuccess(provider, result, provider.model);
+    }
     if (openai?.error && !Array.isArray(openai.choices)) {
       lastError = { status: 502, text: openai.error.message || "upstream error" };
       failovers.push({ id: provider.id, reason: "upstream-error" });
@@ -558,9 +709,12 @@ export async function routeChat({ config, body, headers, log, signal }) {
     }
     captureThoughtSignaturesFromResponse(openai, provider);
     const usage = parseUsage(openai.usage || {});
+    if (openai.id) usage.id = openai.id;
     const billed = billedUsageParts(usage);
     if (billed.promptTokens) updateCalibration(state, provider.id, estimated, billed.promptTokens);
-    const costUsd = computeCost(provider, usage);
+    const resolved = resolveCost(provider, usage);
+    const costUsd = resolved.costUsd;
+    const costSource = resolved.costSource;
     const shadowUsd = computeShadow(config.runtime, rawEstimate, usage.completion);
     const roi = cacheRoi(provider, usage);
     const cliff = cliffMultipliers(provider, optimized.forwardedTokens);
@@ -581,6 +735,15 @@ export async function routeChat({ config, body, headers, log, signal }) {
       memorySupersededCount: optimized.cuts?.memorySupersededCount || 0,
       memoryErrorsCollapsedCount: optimized.cuts?.memoryErrorsCollapsedCount || 0,
       memorySweepTokensSaved: optimized.cuts?.memorySweepTokensSaved || 0,
+      schemaTokensSaved: optimized.cuts?.schemaTokensSaved || 0,
+      toolsPrunedCount: optimized.cuts?.toolsPrunedCount || 0,
+      toolsPrunedTokens: optimized.cuts?.toolsPrunedTokens || 0,
+      domDeepCleanedTokens: optimized.cuts?.domDeepCleanedTokens || 0,
+      botChallengesCollapsed: optimized.cuts?.botChallengesCollapsed || 0,
+      jsonTablePackedTokens: optimized.cuts?.jsonTablePackedTokens || 0,
+      systemDedupTokens: optimized.cuts?.systemDedupTokens || 0,
+      narrationTrimmedTokens: optimized.cuts?.narrationTrimmedTokens || 0,
+      prefixAnatomy: optimized.prefixAnatomy || null,
       cacheSkipReason: optimized.cacheSkipReason || "",
       cacheWriteTokens: usage.cacheWrite || 0,
       cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
@@ -588,6 +751,8 @@ export async function routeChat({ config, body, headers, log, signal }) {
       netCacheRoiUsd: roi.netCacheRoiUsd,
       nearCliff: cliff.nearCliff,
       costUsd,
+      costSource,
+      generationId: usage.id || openai.id || "",
       shadowUsd,
       agent,
       profile: profileName,
@@ -600,6 +765,7 @@ export async function routeChat({ config, body, headers, log, signal }) {
       route: routePath(profile.waterfall, skipped, failovers, provider.id),
       outputStyle: profile.outputStyle || "off",
     });
+    maybeReconcileOpenRouterCost({ config, provider, usage, generationId: usage.id || openai.id || "" });
     if (log) {
       log({
         agent,
@@ -620,6 +786,7 @@ export async function routeChat({ config, body, headers, log, signal }) {
       agent,
       usage,
       costUsd,
+      costSource,
       shadowUsd,
       optimized,
     };
@@ -631,8 +798,11 @@ export async function routeChat({ config, body, headers, log, signal }) {
       error: {
         message: lastError?.text || "All providers failed",
         type: "upstream_error",
+        skipped: [...skipped, ...failovers],
       },
     },
+    failovers,
+    skipReasons: skipped,
   };
 }
 
@@ -682,9 +852,12 @@ function safeError(text) {
 export function finalizeStreamAccounting({ config, result, usage, log }) {
   const state = loadState();
   const parsed = parseUsage(usage || {});
+  if (usage?.id) parsed.id = usage.id;
   const billed = billedUsageParts(parsed);
   if (billed.promptTokens) updateCalibration(state, result.provider.id, result.estimated, billed.promptTokens);
-  const costUsd = computeCost(result.provider, parsed);
+  const resolved = resolveCost(result.provider, parsed);
+  const costUsd = resolved.costUsd;
+  const costSource = resolved.costSource;
   const shadowUsd = computeShadow(config.runtime, result.rawEstimate, parsed.completion);
   const roi = cacheRoi(result.provider, parsed);
   const cliff = cliffMultipliers(result.provider, result.optimized.forwardedTokens);
@@ -705,6 +878,15 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     memorySupersededCount: result.optimized.cuts?.memorySupersededCount || 0,
     memoryErrorsCollapsedCount: result.optimized.cuts?.memoryErrorsCollapsedCount || 0,
     memorySweepTokensSaved: result.optimized.cuts?.memorySweepTokensSaved || 0,
+    schemaTokensSaved: result.optimized.cuts?.schemaTokensSaved || 0,
+    toolsPrunedCount: result.optimized.cuts?.toolsPrunedCount || 0,
+    toolsPrunedTokens: result.optimized.cuts?.toolsPrunedTokens || 0,
+    domDeepCleanedTokens: result.optimized.cuts?.domDeepCleanedTokens || 0,
+    botChallengesCollapsed: result.optimized.cuts?.botChallengesCollapsed || 0,
+    jsonTablePackedTokens: result.optimized.cuts?.jsonTablePackedTokens || 0,
+    systemDedupTokens: result.optimized.cuts?.systemDedupTokens || 0,
+    narrationTrimmedTokens: result.optimized.cuts?.narrationTrimmedTokens || 0,
+    prefixAnatomy: result.optimized.prefixAnatomy || null,
     cacheSkipReason: result.optimized.cacheSkipReason || "",
     cacheWriteTokens: parsed.cacheWrite || 0,
     cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
@@ -712,6 +894,8 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     netCacheRoiUsd: roi.netCacheRoiUsd,
     nearCliff: cliff.nearCliff,
     costUsd,
+    costSource,
+    generationId: parsed.id || "",
     shadowUsd,
     agent: result.agent,
     profile: result.profileName,
@@ -724,6 +908,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     route: result.route,
     outputStyle: result.outputStyle || "off",
   });
+  maybeReconcileOpenRouterCost({ config, provider: result.provider, usage: parsed, generationId: parsed.id || "" });
   if (log) {
     log({
       agent: result.agent,
@@ -736,7 +921,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
       route: result.route,
     });
   }
-  return { usage: parsed, costUsd, shadowUsd };
+  return { usage: parsed, costUsd, costSource, shadowUsd };
 }
 
 export { sseToOpenAIResponse, parseUsage };

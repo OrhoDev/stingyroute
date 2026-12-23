@@ -25,7 +25,7 @@ StingyRoute does **not** invent free quota. Provider limits change by account, r
 ## Quickstart
 
 ```bash
-git clone <repository-url> stingyroute
+git clone <your-stingyroute-clone-url> stingyroute
 cd stingyroute
 node ./bin/stingyroute.js init
 node ./bin/stingyroute.js start
@@ -52,6 +52,9 @@ Copy `providers.json.example` and `.env.example` if you prefer to edit by hand. 
 | `stingyroute add` | Interactive wizard for a custom provider endpoint |
 | `stingyroute models <providerId-or-baseUrl> [--search <term>] [--dialect openai\|gemini\|anthropic]` | List models from a configured provider or raw URL |
 | `stingyroute clean-memory <file> [--dry-run] [--apply] [--merge] [--stale-days 30]` | Audit a memory file; `--apply` writes only after a `.bak` backup |
+| `stingyroute hook --target <name> [pre-tool\|post-tool]` | Subscription-safe lifecycle hook for one harness |
+| `stingyroute mcp` | Local stdio MCP server for delegate, image cache, clean fetch, and blobs |
+| `stingyroute clip` | Slim clipboard or stdin text for web chats |
 
 Windows users can double-click `start-stingyroute.bat`.
 
@@ -65,9 +68,9 @@ stingyroute models groq-free --search llama
 stingyroute models https://api.cerebras.ai/v1 --dialect openai --search qwen
 ```
 
-`stingyroute models` reads a configured provider's key from `.env`, or `API_KEY` when you pass a raw URL. Restart `stingyroute start` after adding a new provider so the running proxy loads it. Key editing stays on the CLI; the dashboard never reads or writes raw keys, which keeps `--tunnel` safe.
+`stingyroute models` reads a configured provider's key from `.env`, or `API_KEY` when you pass a raw URL. Restart `stingyroute start` after adding a new provider so the running proxy loads it. The dashboard can set or clear a configured provider key on loopback only; it never reads a key back, and `POST /api/keys` is refused while `--tunnel` is active.
 
-The local dashboard **Config** drawer can edit profiles, waterfalls, provider enable/limits, and optimizer settings, then save and hot-reload them without a restart. `GET /api/config` returns only `apiKeyEnv` names and a `hasKey` boolean. `POST /api/config` is loopback-only and is refused while `--tunnel` is active.
+The local dashboard **Config** drawer can edit profiles, waterfalls, provider enable/limits, and optimizer settings, then save and hot-reload them without a restart. `GET /api/config` returns only `apiKeyEnv` names and a `hasKey` boolean. `POST /api/config` and `POST /api/keys` are loopback-only and are refused while `--tunnel` is active.
 
 ## Profiles and headers
 
@@ -144,8 +147,8 @@ Edit model ids before relying on them. Catalogs move.
 | Provider | Base URL | Notes |
 | --- | --- | --- |
 | Gemini AI Studio | `https://generativelanguage.googleapis.com/v1beta/openai` or native `.../v1beta` | Free-tier quotas vary by key and region. Native dialect strips `$schema` / `strict` / `additionalProperties` when `stripStrictSchema` is true and preserves `thoughtSignature` on tool calls. |
-| Vaaya | `https://vaaya.ai/api/llm/v1` | Not `api.vaaya.ai`. Example free models include `deepseek/deepseek-v4-flash:free`; live catalogs may list newer ids such as `deepseek/deepseek-v4.1-flash:free` or alias `vaaya/free`. Shared free pool, `resetUtcHour: 18.5` (midnight IST), `maxBodyBytes: 524288`, `maxOutputTokens: 8192`. `vaaya-vision-free` uses `quotaGroup: "vaaya-free"`. |
-| Groq | `https://api.groq.com/openai/v1` | HTTP 400 if `logprobs`, `logit_bias`, `top_logprobs`, or `messages[].name` are present, or if `n !== 1`. |
+| Vaaya | `https://vaaya.ai/api/llm/v1` | Not `api.vaaya.ai`. Default free model is `deepseek/deepseek-v4.1-flash:free`. The older `deepseek/deepseek-v4-flash:free` alias still works, as does `vaaya/free`. Shared free pool, `resetUtcHour: 18.5` (midnight IST), `maxBodyBytes: 524288`, `maxOutputTokens: 8192`. `vaaya-vision-free` uses `quotaGroup: "vaaya-free"`. Example `mayLogOrTrain` is false. |
+| Groq | `https://api.groq.com/openai/v1` | Example free limits for `openai/gpt-oss-120b`: `rpmLimit` 10, `rpdLimit` 100, `tpmLimit` 8000, `tpdLimit` 200000. HTTP 400 if `logprobs`, `logit_bias`, `top_logprobs`, or `messages[].name` are present, or if `n !== 1`. |
 | OpenRouter | `https://openrouter.ai/api/v1` | Prefer `openrouter/free` over a stale hardcoded `:free` slug. Sticky routing hashes the first system/developer message and the first non-system message. `explicitCacheControl` attaches `cache_control`. Privacy-sensitive profiles can set `extraBody.provider.zdr = true`. |
 | DeepSeek | `https://api.deepseek.com` | Automatic prefix cache; usage may report `prompt_cache_hit_tokens` or `prompt_tokens_details.cached_tokens`. |
 | Anthropic | `https://api.anthropic.com` | Upstream dialect uses `x-api-key` and `anthropic-version: 2023-06-01`. |
@@ -159,18 +162,18 @@ Free-tier providers marked `mayLogOrTrain: true` get secret redaction when `reda
 
 Each failover attempt clones the original request and optimizes for **that** provider. Aggressive free-tier mutations never leak into a later paid cached attempt.
 
-- `tools[]` are sorted by function name. Object keys inside schemas are sorted. Arrays such as `enum` and `required` stay in caller order. Tools are not pruned mid-conversation.
+- `tools[]` are sorted by function name. Object keys inside schemas are sorted. Arrays such as `enum` and `required` stay in caller order. `includeTools` and `excludeTools` stay locked for the session and still keep tools already named in earlier `tool_calls`. `dynamicToolPruning` defaults to `off`. Set it to `free-only` to drop unused tools on free providers only; a missing-tool error retries once with the dynamically pruned tools restored, and that retry does not undo `includeTools` or `excludeTools`.
 - Only explicit volatile system lines (`Current time:`, `Current date:`, `Local time:`, `Timestamp:`, `Session ID:`, `Request ID:`) move into a trailing `[Runtime Context]` block. Static dates and UUIDs in policies stay put.
 - If the last message is a tool result, volatile lines still leave the system prompt. `safeTrailingRuntimeNote` defaults to true and appends them as a trailing note instead of rewriting an older user turn.
 - `historyTruncation: "free-only"` (default) shortens older tool output only for `isFree: true` providers. Paid cached providers keep prior cleaned messages immutable.
-- File-read tool results are left byte-identical. Browser and fetch results can be slimmed. Other tool results only lose ANSI codes, progress-bar overwrites, and repeated log lines.
-- `compression: "light"` minifies JSON only for browser and fetch tool output.
+- File-read tool results keep code, HTML, JSX, braces, and indentation. They are truncated only after `singleToolMaxChars`, and the full text is archived as a blob. Browser and fetch results can be slimmed. Shell and other tool results only lose ANSI codes, progress-bar overwrites, and repeated log lines. They are not JSON-reserialized or table-packed.
+- `compression: "light"` minifies JSON for browser and fetch tool output. Deep DOM attribute stripping and tracking-parameter removal run only when compression is `aggressive`.
 - Light and aggressive modes fold runs of 3+ log lines that start with a timestamp or a log level. Source-code braces and indentation stay intact.
 - Newer duplicate tool outputs (>= 400 chars) and repeated inline images can be replaced with a hash stub. A stub never removes the only remaining full copy, and matches more than 16 messages back are left alone.
 - `explicitCacheControl` providers attach `cache_control` only when the static prefix meets `minCacheTokens` and the prefix is reused or the thread already has 4+ messages. Once enabled, the breakpoint stays sticky for the 10-minute TTL. Implicit-cache providers such as DeepSeek, OpenAI, and Gemini are left unchanged. StingyRoute does not set OpenRouter `provider.sort`.
 - Example `minCacheTokens` values in `providers.json.example`: Claude Sonnet `512`, Haiku 4.5 `4096`, OpenAI and Gemini Flash `1024`.
 - Optional `longContextThreshold` marks `nearCliff` and applies long-context multipliers. Example thresholds in `providers.json.example`: Haiku 4.5 `100000`, Gemini 3.1 Pro `200000`, OpenAI `272000`, and `null` for Sonnet. Optional `maxRequestCostUsd` skips a paid provider when the **uncached worst-case** input cost exceeds the cap. If nothing cheaper remains, the proxy returns HTTP 429 `max_request_cost_exceeded` and logs `CAPPED`. Do not set that cap too low on large cached threads: the check ignores cache discounts on purpose.
-- `visionOffload: "sidecar"` is opt-in per profile and runs only on paid providers. Cache hits reuse a stored description; misses call `visionSidecarProfile` (default `cheap-vision`). Send `X-Stingy-Raw-Vision: 1` to keep original pixels. Sidecar failures fall back to the raw image.
+- `visionOffload: "sidecar"` is opt-in per profile and runs only on paid providers. Cache hits reuse a stored description; misses call `visionSidecarProfile` (default `cheap-vision`). Send `X-Stingy-Raw-Vision: 1` to keep original pixels. If the sidecar fails and the image is still present, a provider with `supportsVision: false` is skipped instead of receiving the raw image.
 - `memorySweep` defaults to `free-only`. `milestone` also compact paid threads at `compactAtTokens` (default `80000`). System messages and the last `keepRecentToolMessages` stay untouched. Standing rules are never summarized.
 - `stingyroute clean-memory <file>` audits duplicates, stale dates, and oversized blocks. `--dry-run` is the default and overrides `--apply`. `--merge` uses a free tier unless `--allow-paid`. `--apply` writes a `.bak.<timestamp>` backup first. `<!-- immutable -->` blocks and `# Rules` / `## Security` / `SOUL` sections are never modified.
 
@@ -195,14 +198,40 @@ sudo apt install cloudflared
 - Binds to `127.0.0.1` unless you override `--host`
 - When `--tunnel` is off and the bind address is loopback, `Host` must be loopback (`127.0.0.1`, `localhost`, `[::1]`, or `::ffff:127.0.0.1`) or the proxy returns HTTP 403
 - A non-loopback `--host` requires `PROXY_API_KEY`
-- Browser `Origin` values other than localhost / `127.0.0.1` / `[::1]` get HTTP 403 on `/v1/*`, `/api/config`, and `/api/reset-cooldowns`
+- Browser `Origin` values other than localhost / `127.0.0.1` / `[::1]` get HTTP 403 on `/v1/*`, `/api/config`, `/api/keys`, and `/api/reset-cooldowns`
 - `--tunnel` requires `PROXY_API_KEY` and protects `/`, `/health`, and `/v1/*`
 - Request bodies larger than 15 MB return HTTP 413
 - API keys and Authorization headers are not written to request logs. `stingyroute start --tunnel` prints the proxy key once so you can paste it into the client.
 
+## Subscription Survival Kit (ToS-Safe)
+
+StingyRoute can save tokens for consumer and flat-rate subscriptions without proxying OAuth. Hooks, MCP, and clip never read, store, or forward Claude, Google, OpenAI, Cursor, or Copilot login tokens.
+
+| Surface | What works |
+| --- | --- |
+| Claude Code | `PostToolUse` output rewrite and `PreToolUse` loop deny |
+| Claude Desktop | MCP tools only |
+| GitHub Copilot AI Credits | camelCase `modifiedResult` rewrite and loop deny |
+| Cursor / Grok Build | MCP output rewrite only; built-in Shell and Read stay observe-only |
+| Codex CLI | `PreToolUse` loop deny only; Codex rejects `updatedToolOutput` |
+| Antigravity CLI `agy` | `PreToolUse` loop deny only; pair with `stingyroute mcp` |
+| Legacy Gemini CLI | `BeforeTool` loop deny only |
+| OpenCode | Use the stdio MCP server; do not point OpenCode at a subscription OAuth session |
+| Web chats | `stingyroute clip` for Claude.ai, ChatGPT, and Gemini |
+
+`stingyroute hook --target <name> --print-config` and `stingyroute mcp --print-config` print paste-ready snippets. Config still loads from `~/.stingyroute/` unless `--local` is passed. OpenAI single-user `Sign in with ChatGPT` and `/v1/responses` stay on the v2.0 roadmap.
+
 ## Comparisons
 
 StingyRoute is a local cost router, not a hosted gateway. LiteLLM and similar proxies can speak more provider dialects and often need a Python environment. OpenRouter already failovers across its own catalog; StingyRoute can still sit in front of OpenRouter and other free keys so a single local URL can spill from Gemini to Vaaya to Groq to OpenRouter. Direct provider SDKs are simpler if you only ever call one paid model.
+
+## v1.4
+
+Prefix anatomy is stored as section indexes and token counts, not prompt headings. Aggressive schema diet drops schema metadata and keeps user property names, `$defs`, and `default` values. Uniform JSON arrays from browser or fetch tools can be packed as `_table` / `_rows` when that rewrite is smaller and the JSON has no unsafe integers or `__proto__` keys. Deep `dom` cleanup strips tracking parameters and noisy attributes only in aggressive mode.
+
+## v1.3
+
+`stingyroute hook`, `stingyroute mcp`, and `stingyroute clip` slim tool output and clipboard text without proxying subscription logins. See `REFERENCE.md` for the harness hook contracts.
 
 ## v1.2
 
@@ -217,7 +246,7 @@ This release adds log-noise stripping, tail-only duplicate stubs, ROI-gated `cac
 Still not in this release:
 
 - Incoming `POST /v1/responses` for OpenAI Codex CLI `wire_api = "responses"`
-- Dynamic mid-conversation tool-array pruning, omitted on purpose because mutating top-level `tools[]` busts upstream KV prefix caches
+- Unconditional mid-conversation tool pruning. Optional `dynamicToolPruning: "free-only"` is off by default because changing `tools[]` can bust upstream KV prefix caches.
 
 ## Development
 

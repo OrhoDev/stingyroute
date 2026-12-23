@@ -1,23 +1,25 @@
 import path from "node:path";
 import crypto from "node:crypto";
+import { redactSecrets } from "./redact.js";
 import { touchStaticPrefix, markStaticPrefixEnabled } from "./state.js";
 import { applyVisionOffload } from "./image-cache.js";
 import { shouldRunMemorySweep, sweepWorkingMemory } from "./memory-sweep.js";
 import { writeBlob } from "./blobs.js";
+import {
+  applySchemaDiet,
+  buildPrefixAnatomy,
+  dedupeSystemText,
+  deepCleanDom,
+  filterToolsForProfile,
+  looksLikeBotChallenge,
+  packJsonTables,
+  pruneToolsDynamically,
+  trimOlderNarration,
+} from "./prefix-diet.js";
 
 const VOLATILE_LINE = /^(Current time:|Current date:|Local time:|Timestamp:|Session ID:|Request ID:)/;
 const THINK_BLOCK = /<think>[\s\S]*?<\/think>/gi;
-const SECRET_PATTERNS = [
-  /sk-ant-[A-Za-z0-9_-]{16,}/g,
-  /sk-or-v1-[A-Za-z0-9]{16,}/g,
-  /sk-[A-Za-z0-9_-]{16,}/g,
-  /gsk_[A-Za-z0-9]{16,}/g,
-  /AIza[0-9A-Za-z_-]{30,}/g,
-  /vaaya_sk_[A-Za-z0-9_-]{12,}/g,
-  /gh[pousr]_[A-Za-z0-9]{20,}/g,
-  /AKIA[0-9A-Z]{16}/g,
-  /Authorization:\s*Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
-];
+export { redactSecrets };
 
 export function cloneJson(value) {
   return JSON.parse(JSON.stringify(value));
@@ -155,15 +157,6 @@ export function relocateVolatileSystem(messages, settings = {}) {
   return next;
 }
 
-export function redactSecrets(text) {
-  let out = String(text);
-  for (const pattern of SECRET_PATTERNS) {
-    pattern.lastIndex = 0;
-    out = out.replace(pattern, "[REDACTED_SECRET]");
-  }
-  return out;
-}
-
 function minifyJsonIfPossible(text) {
   const trimmed = String(text).trim();
   if (!(trimmed.startsWith("{") || trimmed.startsWith("["))) return text;
@@ -189,6 +182,7 @@ function slimAggressive(text) {
   out = out.replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, "[image-data-removed]");
   out = out.replace(/[ \t]+$/gm, "");
   out = out.replace(/\n{3,}/g, "\n\n");
+  out = deepCleanDom(out);
   return minifyJsonIfPossible(out);
 }
 
@@ -217,6 +211,7 @@ function spillBlob(raw, blobDir, writeBlobs = true) {
 }
 
 const FILE_TOOL = /file|grep|glob|edit|write|patch|diff|^(read|cat|view)$/i;
+const LOG_TOOL = /^(bash|shell|terminal|powershell|cmd|test)$/i;
 const WEB_TOOL = /browser|web|fetch|scrape|crawl|page|snapshot|dom|html|navigate/i;
 
 function toolNameForMessage(messages, index) {
@@ -247,17 +242,86 @@ export function protectedToolIndexes(messages, keep) {
   return protectedSet;
 }
 
-function toolCompressionKind(name) {
+export function classifyContentKind(toolName) {
+  const name = String(toolName || "").trim();
+  if (!name) return "generic";
   if (FILE_TOOL.test(name)) return "file";
-  if (WEB_TOOL.test(name)) return "web";
+  if (LOG_TOOL.test(name) || /bash|shell|terminal/i.test(name)) return "log";
+  if (WEB_TOOL.test(name)) return "dom";
+  return "generic";
+}
+
+function toolCompressionKind(name) {
+  const kind = classifyContentKind(name);
+  if (kind === "dom") return "web";
+  if (kind === "file") return "file";
   return "other";
 }
 
 function compressToolText(text, compression, kind) {
   if (compression === "off" || kind === "file") return text;
-  if (kind !== "web") return text;
+  if (kind !== "web" && kind !== "dom") return text;
   if (compression === "light") return minifyJsonIfPossible(text);
   return slimAggressive(text);
+}
+
+export function detectClipKind(text) {
+  const value = String(text || "");
+  const trimmed = value.trim();
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) return "dom";
+  if (looksLikeJson(trimmed)) return "json";
+  const lines = value.split(/\r?\n/).filter((line) => line.trim());
+  const logLines = lines.filter((line) => ISO_TS.test(line) || CLOCK_TS.test(line) || /^(?:INFO|WARN|WARNING|ERROR|DEBUG|TRACE)\b/.test(line));
+  if (lines.length >= 3 && logLines.length >= Math.ceil(lines.length * 0.6)) return "log";
+  return "file";
+}
+
+export function optimizeText(text, options = {}) {
+  const original = String(text ?? "");
+  const contentKind = options.contentKind === "auto" ? detectClipKind(original) : options.contentKind || "generic";
+  const compression = options.compression || "aggressive";
+  let next = original;
+  let redacted = false;
+  if (options.redact !== false) {
+    const cleaned = redactSecrets(next);
+    redacted = cleaned !== next;
+    next = cleaned;
+  }
+  if (contentKind === "file" || compression === "off") {
+    // File and code pastes stay intact aside from optional redaction.
+  } else if (contentKind === "json") {
+    next = minifyJsonIfPossible(next);
+    next = packJsonTables(next).text;
+  } else if (contentKind === "dom") {
+    if (looksLikeBotChallenge(next)) {
+      const blobId = options.blobDir && options.writeBlobs !== false ? writeBlob(original, options.blobDir) : null;
+      next = blobId ? `[Blocked by bot challenge/CAPTCHA — retry or skip — blob:${blobId}]` : "[Blocked by bot challenge/CAPTCHA — retry or skip]";
+    } else {
+      next = compression === "light" ? minifyJsonIfPossible(next) : slimAggressive(next);
+      next = stripLogNoise(next, compression).text;
+      next = packJsonTables(next).text;
+    }
+  } else {
+    next = stripLogNoise(next, compression).text;
+  }
+  const maxChars = Number(options.maxChars || options.singleToolMaxChars || 0);
+  let blobId = null;
+  if (maxChars > 0 && next.length > maxChars) {
+    const blobDir = options.blobDir;
+    blobId = blobDir ? writeBlob(original, blobDir) : null;
+    const marker = blobId
+      ? `\n[truncated; blob:${blobId} — use read_blob to inspect]`
+      : "\n[truncated]";
+    next = `${next.slice(0, maxChars)}${marker}`;
+  }
+  return {
+    text: next,
+    contentKind,
+    redacted,
+    blobId,
+    rawChars: original.length,
+    savedChars: Math.max(0, original.length - next.length),
+  };
 }
 
 const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
@@ -595,11 +659,50 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
     memorySupersededCount: 0,
     memoryErrorsCollapsedCount: 0,
     memorySweepTokensSaved: 0,
+    schemaTokensSaved: 0,
+    toolsPrunedCount: 0,
+    toolsPrunedTokens: 0,
+    domDeepCleanedTokens: 0,
+    botChallengesCollapsed: 0,
+    jsonTablePackedTokens: 0,
+    systemDedupTokens: 0,
+    narrationTrimmedTokens: 0,
   };
   const cleanedText = {};
   const textHashes = {};
 
   if (Array.isArray(body.messages)) body.messages = stripThinking(body.messages);
+
+  if (Array.isArray(body.messages)) {
+    body.messages = body.messages.map((msg) => {
+      if (msg?.role !== "system" && msg?.role !== "developer") return msg;
+      if (typeof msg.content !== "string") return msg;
+      const deduped = dedupeSystemText(msg.content);
+      cuts.systemDedupTokens += deduped.saved;
+      return deduped.text === msg.content ? msg : { ...msg, content: deduped.text };
+    });
+  }
+
+  const originalTools = Array.isArray(body.tools) ? body.tools : null;
+  let dynamicPrunedNames = [];
+  if (Array.isArray(body.tools)) {
+    const diet = applySchemaDiet(body.tools, profile, settings);
+    body.tools = diet.tools;
+    cuts.schemaTokensSaved += diet.saved;
+    const locked = filterToolsForProfile(body.tools, profile, body.messages);
+    body.tools = locked.tools;
+    cuts.toolsPrunedCount += locked.pruned;
+    cuts.toolsPrunedTokens += locked.prunedTokens;
+    if (runtime.skipDynamicPrune !== true) {
+      const beforeDynamic = body.tools.map((tool) => tool?.function?.name || tool?.name || "");
+      const dynamic = pruneToolsDynamically(body.tools, profile, provider, body.messages);
+      const kept = new Set(dynamic.tools.map((tool) => tool?.function?.name || tool?.name || ""));
+      dynamicPrunedNames = beforeDynamic.filter((name) => name && !kept.has(name));
+      body.tools = dynamic.tools;
+      cuts.toolsPrunedCount += dynamic.pruned;
+      cuts.toolsPrunedTokens += dynamic.prunedTokens;
+    }
+  }
 
   if (Array.isArray(body.messages) && compression !== "off") {
     body.messages = body.messages.map((msg, index) => {
@@ -620,7 +723,24 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
         }
         const noise = stripLogNoise(next, compression);
         cuts.logNoiseStrippedTokens += noise.savedTokens;
-        return noise.text;
+        next = noise.text;
+        if ((kind === "web" || kind === "dom") && compression === "aggressive") {
+          const beforeDom = next;
+          if (looksLikeBotChallenge(piece)) {
+            cuts.botChallengesCollapsed += 1;
+            const id = runtime.writeBlobs === false ? null : writeBlob(piece, blobDir);
+            next = id ? `[Blocked by bot challenge/CAPTCHA — retry or skip — blob:${id}]` : "[Blocked by bot challenge/CAPTCHA — retry or skip]";
+          } else {
+            next = deepCleanDom(next);
+            cuts.domDeepCleanedTokens += Math.max(0, estimateTokensFromText(beforeDom) - estimateTokensFromText(next));
+          }
+        }
+        if (kind === "web" || kind === "dom") {
+          const packed = packJsonTables(next);
+          cuts.jsonTablePackedTokens += packed.saved;
+          return packed.text;
+        }
+        return next;
       };
       const content = transformToolParts(msg.content, cleanPiece);
       const text = contentToText(content);
@@ -673,6 +793,12 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
     });
   }
 
+  if (Array.isArray(body.messages)) {
+    const trimmed = trimOlderNarration(body.messages, provider, settings);
+    body.messages = trimmed.messages;
+    cuts.narrationTrimmedTokens = trimmed.saved;
+  }
+
   if (Array.isArray(body.messages) && shouldRunMemorySweep(provider, settings, promptTokenEstimate(body))) {
     const swept = sweepWorkingMemory(body.messages, {
       blobDir,
@@ -709,6 +835,9 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
     cuts,
     cacheSkipReason: cacheDecision.reason || "",
     cacheControlAttached: Boolean(cacheDecision.attach),
+    prefixAnatomy: buildPrefixAnatomy(body),
+    originalTools,
+    dynamicPrunedNames,
   };
 }
 

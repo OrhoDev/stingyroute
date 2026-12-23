@@ -319,7 +319,11 @@ export function parseUsage(usage = {}) {
   if (usage.promptIncludesCached === false || usage.anthropic_usage) promptIncludesCached = false;
   else if (usage.promptIncludesCached === true) promptIncludesCached = true;
   else if (usage.cache_read_input_tokens != null && usage.prompt_tokens == null && usage.input_tokens != null) promptIncludesCached = false;
-  return { prompt, completion, cached, cacheWrite, promptIncludesCached };
+  const parsed = { prompt, completion, cached, cacheWrite, promptIncludesCached };
+  if (typeof usage.cost === "number" && Number.isFinite(usage.cost)) parsed.cost = usage.cost;
+  if (usage.is_byok === true || usage.isByok === true) parsed.is_byok = true;
+  if (typeof usage.id === "string" && usage.id) parsed.id = usage.id;
+  return parsed;
 }
 
 export { sortKeysDeep };

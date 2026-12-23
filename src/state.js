@@ -19,6 +19,8 @@ const EMPTY = () => ({
     totalPaidCachedTokens: 0,
     cachedRequestCount: 0,
     paidSpendUsd: 0,
+    reportedCostUsd: 0,
+    estimatedCostUsd: 0,
     shadowBillUsd: 0,
     domCuts: 0,
     base64Cuts: 0,
@@ -37,12 +39,38 @@ const EMPTY = () => ({
     memorySupersededCount: 0,
     memoryErrorsCollapsedCount: 0,
     memorySweepTokensSaved: 0,
+    hookCallsCount: 0,
+    hookTokensSaved: 0,
+    schemaTokensSaved: 0,
+    toolsPrunedCount: 0,
+    toolsPrunedTokens: 0,
+    domDeepCleanedTokens: 0,
+    botChallengesCollapsed: 0,
+    jsonTablePackedTokens: 0,
+    systemDedupTokens: 0,
+    narrationTrimmedTokens: 0,
   },
+  prefixAnatomy: null,
   days: {},
   quotas: {},
   calibration: {},
   recent: [],
+  costLedger: {},
 });
+
+const LEDGER_MAX = 500;
+const LEDGER_TTL_MS = 24 * 60 * 60 * 1000;
+
+function pruneCostLedger(state, now = Date.now()) {
+  if (!state.costLedger || typeof state.costLedger !== "object") state.costLedger = {};
+  for (const [id, entry] of Object.entries(state.costLedger)) {
+    if (!entry || now - Number(entry.atMs || 0) > LEDGER_TTL_MS) delete state.costLedger[id];
+  }
+  const ids = Object.keys(state.costLedger);
+  if (ids.length <= LEDGER_MAX) return;
+  ids.sort((a, b) => Number(state.costLedger[a].atMs || 0) - Number(state.costLedger[b].atMs || 0));
+  for (const id of ids.slice(0, ids.length - LEDGER_MAX)) delete state.costLedger[id];
+}
 
 let memory = null;
 let dirty = false;
@@ -123,7 +151,9 @@ function readDisk() {
       days: parsed.days && typeof parsed.days === "object" ? parsed.days : {},
       quotas: parsed.quotas && typeof parsed.quotas === "object" ? parsed.quotas : {},
       calibration: parsed.calibration && typeof parsed.calibration === "object" ? parsed.calibration : {},
-      recent: Array.isArray(parsed.recent) ? parsed.recent : [],
+        recent: Array.isArray(parsed.recent) ? parsed.recent : [],
+      prefixAnatomy: parsed.prefixAnatomy && typeof parsed.prefixAnatomy === "object" ? parsed.prefixAnatomy : null,
+      costLedger: parsed.costLedger && typeof parsed.costLedger === "object" ? parsed.costLedger : {},
     }, parsed.totals || {});
   } catch {
     return EMPTY();
@@ -193,9 +223,9 @@ function migrateState(state, rawTotals = state.totals || {}) {
   return state;
 }
 
-export function loadState({ reload = false } = {}) {
+export function loadState({ reload = false, persist = true } = {}) {
   if (!memory || reload) memory = readDisk();
-  hookFlush();
+  if (persist) hookFlush();
   return memory;
 }
 
@@ -371,7 +401,21 @@ export function recordCompletion(state, entry, now = new Date()) {
   totals.memorySupersededCount = (totals.memorySupersededCount || 0) + (entry.memorySupersededCount || 0);
   totals.memoryErrorsCollapsedCount = (totals.memoryErrorsCollapsedCount || 0) + (entry.memoryErrorsCollapsedCount || 0);
   totals.memorySweepTokensSaved = (totals.memorySweepTokensSaved || 0) + (entry.memorySweepTokensSaved || 0);
+  totals.schemaTokensSaved = (totals.schemaTokensSaved || 0) + (entry.schemaTokensSaved || 0);
+  totals.toolsPrunedCount = (totals.toolsPrunedCount || 0) + (entry.toolsPrunedCount || 0);
+  totals.toolsPrunedTokens = (totals.toolsPrunedTokens || 0) + (entry.toolsPrunedTokens || 0);
+  totals.domDeepCleanedTokens = (totals.domDeepCleanedTokens || 0) + (entry.domDeepCleanedTokens || 0);
+  totals.botChallengesCollapsed = (totals.botChallengesCollapsed || 0) + (entry.botChallengesCollapsed || 0);
+  totals.jsonTablePackedTokens = (totals.jsonTablePackedTokens || 0) + (entry.jsonTablePackedTokens || 0);
+  totals.systemDedupTokens = (totals.systemDedupTokens || 0) + (entry.systemDedupTokens || 0);
+  totals.narrationTrimmedTokens = (totals.narrationTrimmedTokens || 0) + (entry.narrationTrimmedTokens || 0);
+  if (entry.prefixAnatomy) state.prefixAnatomy = entry.prefixAnatomy;
   totals.paidSpendUsd += entry.costUsd || 0;
+  if (entry.costSource === "reported" || entry.costSource === "reconciled") {
+    totals.reportedCostUsd = (totals.reportedCostUsd || 0) + (entry.costUsd || 0);
+  } else if (!entry.isFree) {
+    totals.estimatedCostUsd = (totals.estimatedCostUsd || 0) + (entry.costUsd || 0);
+  }
   totals.shadowBillUsd += entry.shadowUsd || 0;
 
   const day = dayBucket(state, now);
@@ -379,8 +423,9 @@ export function recordCompletion(state, entry, now = new Date()) {
   day.shadowBillUsd += entry.shadowUsd || 0;
   day.byAgent[entry.agent] = (day.byAgent[entry.agent] || 0) + (entry.costUsd || 0);
   day.byProfile[entry.profile] = (day.byProfile[entry.profile] || 0) + (entry.costUsd || 0);
+  const recentAt = now.toISOString();
   pushRecent(state, {
-    at: now.toISOString(),
+    at: recentAt,
     status: "ok",
     agent: entry.agent || "default",
     profile: entry.profile || "auto",
@@ -392,6 +437,8 @@ export function recordCompletion(state, entry, now = new Date()) {
     rawTokens: entry.rawTokens || 0,
     forwardedTokens: entry.forwardedTokens || 0,
     costUsd: entry.costUsd || 0,
+    costSource: entry.costSource || (entry.isFree ? "estimated" : "estimated"),
+    generationId: entry.generationId || "",
     shadowUsd: entry.shadowUsd || 0,
     isFree: Boolean(entry.isFree),
     skipReasons: Array.isArray(entry.skipReasons) ? entry.skipReasons : [],
@@ -414,7 +461,52 @@ export function recordCompletion(state, entry, now = new Date()) {
     memoryErrorsCollapsedCount: entry.memoryErrorsCollapsedCount || 0,
     memorySweepTokensSaved: entry.memorySweepTokensSaved || 0,
   });
+  if (entry.generationId && !entry.isFree && entry.costSource !== "reported") {
+    pruneCostLedger(state, now.getTime());
+    state.costLedger[entry.generationId] = {
+      dayKey: todayKey(now),
+      agent: entry.agent || "default",
+      profile: entry.profile || "auto",
+      providerId: entry.provider || "",
+      estimatedUsd: entry.costUsd || 0,
+      reconciled: false,
+      atMs: now.getTime(),
+    };
+  }
   scheduleSave();
+  return recentAt;
+}
+
+export function reconcileRecentCost(state, { generationId, actualCost, now = new Date() }) {
+  if (!generationId || typeof actualCost !== "number" || !Number.isFinite(actualCost) || actualCost < 0) return false;
+  pruneCostLedger(state, now.getTime());
+  const ledger = state.costLedger?.[generationId];
+  const row = (state.recent || []).find((item) => item.generationId === generationId && item.costSource !== "reconciled");
+  if (ledger?.reconciled) return false;
+  if (!ledger && !row) return false;
+  const previous = Number(ledger?.estimatedUsd ?? row?.costUsd ?? 0);
+  const delta = actualCost - previous;
+  if (row) {
+    row.costUsd = actualCost;
+    row.costSource = "reconciled";
+  }
+  state.totals.paidSpendUsd = (state.totals.paidSpendUsd || 0) + delta;
+  state.totals.estimatedCostUsd = Math.max(0, (state.totals.estimatedCostUsd || 0) - previous);
+  state.totals.reportedCostUsd = (state.totals.reportedCostUsd || 0) + actualCost;
+  const dayKey = ledger?.dayKey || (row?.at ? String(row.at).slice(0, 10) : todayKey(now));
+  if (!state.days[dayKey]) state.days[dayKey] = { paidSpendUsd: 0, shadowBillUsd: 0, byAgent: {}, byProfile: {} };
+  const day = state.days[dayKey];
+  day.paidSpendUsd = (day.paidSpendUsd || 0) + delta;
+  const agent = ledger?.agent || row?.agent;
+  const profile = ledger?.profile || row?.profile;
+  if (agent) day.byAgent[agent] = (day.byAgent[agent] || 0) + delta;
+  if (profile) day.byProfile[profile] = (day.byProfile[profile] || 0) + delta;
+  if (ledger) {
+    ledger.reconciled = true;
+    ledger.estimatedUsd = actualCost;
+  }
+  scheduleSave();
+  return true;
 }
 
 export function recordLoopBlock(state) {
@@ -472,6 +564,7 @@ export function snapshotHealth(state, config, now = Date.now()) {
     quotas,
     calibration: state.calibration,
     recent: Array.isArray(state.recent) ? state.recent : [],
+    prefixAnatomy: state.prefixAnatomy || null,
   };
 }
 
