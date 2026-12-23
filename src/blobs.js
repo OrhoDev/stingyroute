@@ -11,7 +11,7 @@ export function pruneBlobs(blobDir, now = Date.now()) {
   if (!blobDir || !fs.existsSync(blobDir)) return { files: 0, bytes: 0 };
   restrictDir(blobDir);
   const entries = fs.readdirSync(blobDir)
-    .filter((name) => name.endsWith(".txt"))
+    .filter((name) => /^[0-9a-f]{16}\.txt$/.test(name))
     .map((name) => {
       const file = path.join(blobDir, name);
       const stat = fs.statSync(file);
@@ -31,7 +31,7 @@ export function pruneBlobs(blobDir, now = Date.now()) {
 
   const remaining = fs.existsSync(blobDir)
     ? fs.readdirSync(blobDir)
-      .filter((name) => name.endsWith(".txt"))
+      .filter((name) => /^[0-9a-f]{16}\.txt$/.test(name))
       .map((name) => {
         const file = path.join(blobDir, name);
         const stat = fs.statSync(file);
