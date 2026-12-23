@@ -1,6 +1,17 @@
+<p align="center">
+  <img src="assets/logo.svg" width="64" height="64" alt="StingyRoute coin logo" />
+</p>
+
 # StingyRoute
 
-StingyRoute is a standalone, zero-dependency local proxy that sits between your coding agent and LLM providers. It waterfalls free-tier capacity first, keeps prompt prefixes cache-stable, slims bulky tool output, and stops identical tool-call loops before they burn quota.
+StingyRoute is a standalone, zero-dependency local proxy that sits between your coding agent and LLM providers. It keeps prompt prefixes cache-stable, slims bulky tool output, and stops identical tool-call loops before they burn quota.
+
+## Two Clear Modes
+
+1. **Free-First / Free-Only** — ride `$0` free tiers with a TPM/RPM/TPD/RPD waterfall. `free-first` uses free providers first and falls back to paid only when free capacity is gone. `free-only` is a hard `$0` lock: paid providers are skipped.
+2. **Paid-Only** — keep the same strong paid model and spend less on it. Free providers are skipped, so there are zero silent quality downgrades.
+
+`init` asks which mode you want. Profiles can also set `routingMode` to `free-first`, `free-only`, or `paid-only`.
 
 ```bash
 node ./bin/stingyroute.js init
@@ -9,10 +20,25 @@ node ./bin/stingyroute.js start
 
 Requires Node.js 20 or newer. There are no npm dependencies.
 
+## Measured Results
+
+These numbers are from live runs on this machine on 23 Dec 2026. They are not a guarantee for every model, prompt, or provider.
+
+Shadow Bill uses the configured baseline **`$0.50` input / `$2.00` output per 1M tokens**. That baseline is a comparison yardstick, not the paid model's own list price.
+
+| Run | Model | Baseline / cost source | Result |
+| --- | --- | --- | --- |
+| Paid A/B quality eval, `paid-only` | `openrouter-paid` / `deepseek/deepseek-v4-flash` | Real OpenRouter `usage.cost` (`costSource: reported`) | Control **6/6**, Treatment **6/6**. Forwarded tokens `15375` vs `8245` (**46.4%** fewer). Combined paidUsd delta **`$0.002197`**. |
+| Paid live verification | `openrouter-paid` / `deepseek/deepseek-v4-flash` | Shadow baseline `$0.50` / `$2.00` per 1M; paid spend from the ledger | Paid spend **`+$0.004842328`**. Shadow Bill **`+$0.3183245`**. Token-weighted paid cache **84.11%**. |
+
+The quality eval ran the same six exact-recall tasks twice on the same paid model. Control used `compression: off` and `outputStyle: off`. Treatment used `compression: aggressive` and `outputStyle: terse`. Treatment missed no fact that Control got right. Noisy HTML and ANSI logs shrank the most. File reads and some JSON stayed larger on Treatment because those paths preserve source text, and terse adds one system line.
+
+`scripts/eval-quality.js` and `scripts/live-e2e.js` are standalone live scripts in the git repository. They are not part of `npm test` and are not included in the npm package.
+
 ## What it does
 
 - OpenAI-compatible `POST /v1/chat/completions`, Anthropic-compatible `POST /v1/messages`, and stateless `POST /v1/responses`
-- Profile waterfalls such as `auto`, `auto-terse`, `browser`, `cheap-vision`, `cheap-smart`, `cheap-high`, and `coding`
+- Pick `auto`, `free`, or a real model name such as `claude-opus-5-5`, `deepseek/deepseek-v4-flash`, or `gemini-3.5-flash-lite`. Optional preset profiles such as `cheap-smart`, `cheap-high`, `browser`, `coding`, `auto-terse`, and `cheap-vision` still work as aliases.
 - Free-tier RPM/TPM/RPD/TPD sliding windows, shared `quotaGroup` pools, and `Retry-After` cooldowns
 - Cache-safe request cleanup: stable tool order, narrow volatile-line relocation, secret redaction on logging free tiers
 - Tier-aware compression: aggressive DOM/JSON slimming on cheap profiles, light JSON minify on coding profiles
@@ -25,7 +51,7 @@ StingyRoute does **not** invent free quota. Provider limits change by account, r
 ## Quickstart
 
 ```bash
-git clone <your-stingyroute-clone-url> stingyroute
+git clone https://origin.cursor.com/git/orho/stingyroute stingyroute
 cd stingyroute
 node ./bin/stingyroute.js init
 node ./bin/stingyroute.js start
@@ -72,11 +98,33 @@ stingyroute models https://api.cerebras.ai/v1 --dialect openai --search qwen
 
 The local dashboard **Config** drawer can edit profiles, waterfalls, provider enable/limits, and optimizer settings, then save and hot-reload them without a restart. `GET /api/config` returns only `apiKeyEnv` names and a `hasKey` boolean. `POST /api/config` and `POST /api/keys` are loopback-only and are refused while `--tunnel` is active.
 
-## Profiles and headers
+## Models, profiles, and headers
+
+The primary way to use StingyRoute is to send one of these `model` values:
+
+- `auto` — free-first waterfall, then paid fallback
+- `free` — hard `$0` lock (`routingMode: "free-only"`, terse output, `$0` daily paid budget)
+- a real model name — `claude-opus-5-5`, `deepseek/deepseek-v4-flash`, `gemini-3.5-flash-lite`, `anthropic/claude-opus-5-5`, and other enabled provider slugs
+
+`GET /v1/models` lists `auto`, `free`, enabled providers' real model slugs, any models from the last `stingyroute sync` cache, then the optional preset profile ids. Older `providers.json` files that omit `free` or `modelPrefixes` still get those defaults in memory at startup. `stingyroute sync` also lets an unprefixed OpenRouter name resolve when the cache contains exactly one matching `vendor/name` id.
 
 Each profile has a `routingMode`: `free-first` (default), `free-only`, or `paid-only`. `settings.globalFreeTierMode` can override every profile with `free-only` or `paid-only`; `profile` respects each profile. `X-Stingy-Free-Only: 1` always wins and locks the request to free providers.
 
-The request `model` may be a profile name (`auto`, `coding`, `cheap-vision`, `browser`, …). You can also send:
+Hybrid routing resolves `model` in this order: exact profile name, then a scoped profile from `/p/<profile>/...` or `X-Stingy-Profile`, then passthrough to a configured provider id, exact provider model, `modelPrefixes`, OpenRouter vendor mapping, or a unique synced OpenRouter cache id. Direct enabled providers such as `anthropic-paid`, `openai-paid`, and `gemini-free` win before OpenRouter's mapped fallback. If a free provider prefix matches a model that is not free on that provider, StingyRoute uses a paid provider that can serve the same name when one is enabled. When a scoped profile is already selected, `model: "auto"` (or a missing model) keeps that profile instead of switching to `auto`. Unknown models return HTTP 404 unless `settings.unknownModelBehavior` is `"auto"`. A trailing `[1m]` hint is stripped before matching. Passthrough never swaps the requested slug for a weaker default model. Direct real-model requests use `settings.passthroughCompression` (default `"light"`) and `settings.passthroughOutputStyle` (default `"off"`). Named profiles and `/p/<profile>/` keep that profile's own compression and style.
+
+Optional preset profiles remain available for older configs and clients: `cheap-smart`, `cheap-high`, `browser`, `coding`, `auto-terse`, `cheap-fast`, and `cheap-vision`.
+
+A provider marked `isFree: true` is free only for its configured model, a model listed in optional `freeModels`, a `:free` slug when that provider uses the OpenRouter-style suffix (OpenRouter, or a configured model that itself ends in `:free`, or `freeSuffix: true`), or a local/loopback endpoint. Free providers also drop client `models`, `route`, `plugins`, `provider`, `transforms`, and `web_search_options` before the request is forwarded. Any other forwarded model is treated as paid: `free-only` and `X-Stingy-Free-Only: 1` block it, daily budgets apply, and a missing `usage.cost` is recorded with `costSource: "estimated_unknown_model"` at a conservative high rate rather than the default model's price. `/p/<profile>/...` is accepted only for `/v1/*` and `/messages`.
+
+```bash
+# Profile waterfall
+curl http://127.0.0.1:8787/v1/chat/completions -d '{"model":"coding","messages":[{"role":"user","content":"hi"}]}'
+
+# Same coding compression and budget, real Claude slug
+curl http://127.0.0.1:8787/p/coding/v1/chat/completions -d '{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]}'
+```
+
+The request `model` may be `auto`, `free`, a real model slug, or an optional preset profile name (`coding`, `cheap-vision`, `browser`, …). You can also send:
 
 - `X-Stingy-Profile: coding` to pick a waterfall and daily budget
 - `X-Stingy-Agent: browser-agent` to keep per-agent spend separate
@@ -109,7 +157,7 @@ export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
 export OPENAI_API_KEY=<PROXY_API_KEY>
 ```
 
-Use model `auto` or another profile id.
+Use model `auto`, `free`, or a real model name such as `gemini-3.5-flash-lite`.
 
 ### OpenBot Desktop and OpenBot Cloud
 
@@ -124,7 +172,10 @@ Claude Code needs **both** variables. Without `ANTHROPIC_AUTH_TOKEN` it stays on
 ```bash
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
 export ANTHROPIC_AUTH_TOKEN=<PROXY_API_KEY>
+export ANTHROPIC_MODEL=auto
 ```
+
+Set `ANTHROPIC_MODEL` to `auto`, `free`, a real Claude slug such as `claude-opus-5-5`, or an optional preset profile. StingyRoute does not silently alias raw `claude-*` names onto Gemini or another free model. If `anthropic-paid` is enabled, `claude-*` goes there. If only `openrouter-paid` is enabled, StingyRoute maps `claude-opus-5-5` to `anthropic/claude-opus-5-5` on OpenRouter and keeps that request paid, so `X-Stingy-Free-Only: 1` and the `free` profile still block it. An unconfigured `claude-*` request returns HTTP 404 `not_found_error` unless a matching paid provider is enabled, or you explicitly set `settings.unknownModelBehavior` to `"auto"`.
 
 ### Cursor / Grok Build
 
@@ -140,14 +191,14 @@ Override OpenAI Base URL currently strips `reasoning_effort`. Use the `cheap-hig
 
 ### Cline, OpenCode, Aider
 
-Point the OpenAI-compatible base URL at `http://127.0.0.1:8787/v1`, set the API key to `PROXY_API_KEY`, and choose a profile name as the model.
+Point the OpenAI-compatible base URL at `http://127.0.0.1:8787/v1`, set the API key to `PROXY_API_KEY`, and choose `auto`, `free`, or a real model name.
 
 ### Codex CLI
 
-Codex talks to `POST {base_url}/responses` when `wire_api = "responses"`. StingyRoute accepts that route in stateless mode: send the full `input[]` on every turn. `previous_response_id` and OpenAI-hosted tools such as `web_search` are rejected. `openai`, `ollama`, and `lmstudio` are reserved built-in provider IDs in Codex, so the custom provider must use another id such as `stingyroute`.
+Codex talks to `POST {base_url}/responses` when `wire_api = "responses"`. StingyRoute accepts that route in stateless mode: send the full `input[]` on every turn. `previous_response_id` and OpenAI-hosted tools such as `web_search`, `web_search_preview`, `file_search`, `code_interpreter`, `computer_use_preview`, and `image_generation` return HTTP 400. Custom tools such as `apply_patch` also return 400. Stay on standard function tools. Codex CLI defaults have not been live-verified against this proxy; if Codex sends hosted or custom tools, disable those tools in the Codex config and keep `wire_api = "responses"` with function tools only. `openai`, `ollama`, and `lmstudio` are reserved built-in provider IDs in Codex, so the custom provider must use another id such as `stingyroute`.
 
 ```toml
-model = "coding"
+model = "auto"
 model_provider = "stingyroute"
 
 [model_providers.stingyroute]
@@ -192,7 +243,7 @@ Each failover attempt clones the original request and optimizes for **that** pro
 - `explicitCacheControl` providers attach `cache_control` only when the static prefix meets `minCacheTokens` and the prefix is reused or the thread already has 4+ messages. Once enabled, the breakpoint stays sticky for the 10-minute TTL. Implicit-cache providers such as DeepSeek, OpenAI, and Gemini are left unchanged. StingyRoute does not set OpenRouter `provider.sort`.
 - Example `minCacheTokens` values in `providers.json.example`: Claude Sonnet `512`, Haiku 4.5 `4096`, OpenAI and Gemini Flash `1024`.
 - Optional `longContextThreshold` marks `nearCliff` and applies long-context multipliers. Example thresholds in `providers.json.example`: Haiku 4.5 `100000`, Gemini 3.1 Pro `200000`, OpenAI `272000`, and `null` for Sonnet. Optional `maxRequestCostUsd` skips a paid provider when the **uncached worst-case** input cost exceeds the cap. If nothing cheaper remains, the proxy returns HTTP 429 `max_request_cost_exceeded` and logs `CAPPED`. Do not set that cap too low on large cached threads: the check ignores cache discounts on purpose.
-- `visionOffload: "sidecar"` is opt-in per profile and runs only on paid providers. Cache hits reuse a stored description; misses call `visionSidecarProfile` (default `cheap-vision`). Send `X-Stingy-Raw-Vision: 1` to keep original pixels. If the sidecar fails and the image is still present, a provider with `supportsVision: false` is skipped instead of receiving the raw image.
+- `visionOffload: "sidecar"` is opt-in per profile and runs only on paid providers. Cache hits reuse a stored description; misses call `visionSidecarProfile` (default `cheap-vision`). Sidecar descriptions are secret-redacted before they are cached or injected. A `paid-only` request skips free vision sidecars unless `allowFreeVisionSidecarOnPaidOnly` is `true`. The older `allowFreeVisionSidecar: true` default does not opt a paid-only request into a free sidecar, including configs written by `init`. `allowFreeVisionSidecar: false` still allows a paid vision sidecar. Send `X-Stingy-Raw-Vision: 1` to keep original pixels. If the sidecar fails and the image is still present, a provider with `supportsVision: false` is skipped instead of receiving the raw image. Client `X-Stingy-Sidecar` headers are ignored.
 - `memorySweep` defaults to `free-only`. `milestone` also compact paid threads at `compactAtTokens` (default `80000`). System messages and the last `keepRecentToolMessages` stay untouched. Standing rules are never summarized.
 - `stingyroute clean-memory <file>` audits duplicates, stale dates, and oversized blocks. `--dry-run` is the default and overrides `--apply`. `--merge` uses a free tier unless `--allow-paid`. `--apply` writes a `.bak.<timestamp>` backup first. `<!-- immutable -->` blocks and `# Rules` / `## Security` / `SOUL` sections are never modified.
 
@@ -212,13 +263,25 @@ brew install cloudflared
 sudo apt install cloudflared
 ```
 
+## Security / Local Threat Model
+
+StingyRoute is localhost-first. The default bind is `127.0.0.1`. Treat a tunnel or a non-loopback `--host` as exposing a local proxy to a wider network, and require `PROXY_API_KEY` in those cases.
+
+API keys live in a plaintext `.env` file under the OS user account. On POSIX, `init` writes that file with mode `0600`. Protection is the operating system's user ACLs, not an encrypted vault.
+
+Secret redaction on logging free tiers is a regex scrub of obvious key patterns. It is not full DLP. Do not send secrets to a provider marked `mayLogOrTrain: true` and assume they cannot leak.
+
+Hooks, MCP, and clip never proxy OAuth. StingyRoute does not read, store, or forward Claude, Google, OpenAI, Cursor, or Copilot login tokens.
+
+Streaming responses are buffered until the upstream finishes, then sent to the client. The proxy does not forward tokens as they arrive.
+
 ## Security defaults
 
 - Binds to `127.0.0.1` unless you override `--host`
 - When `--tunnel` is off and the bind address is loopback, `Host` must be loopback (`127.0.0.1`, `localhost`, `[::1]`, or `::ffff:127.0.0.1`) or the proxy returns HTTP 403
 - A non-loopback `--host` requires `PROXY_API_KEY`
 - Browser `Origin` values other than localhost / `127.0.0.1` / `[::1]` get HTTP 403 on `/v1/*`, `/api/config`, `/api/keys`, and `/api/reset-cooldowns`
-- `--tunnel` requires `PROXY_API_KEY` and protects `/`, `/health`, and `/v1/*`
+- `--tunnel` requires `PROXY_API_KEY` and protects `/`, `/health`, `/api/balances`, `/v1/*`, and `/messages`
 - Request bodies larger than 15 MB return HTTP 413
 - API keys and Authorization headers are not written to request logs. `stingyroute start --tunnel` prints the proxy key once so you can paste it into the client.
 
@@ -244,6 +307,12 @@ StingyRoute can save tokens for consumer and flat-rate subscriptions without pro
 
 StingyRoute is a local cost router, not a hosted gateway. LiteLLM and similar proxies can speak more provider dialects and often need a Python environment. OpenRouter already failovers across its own catalog; StingyRoute can still sit in front of OpenRouter and other free keys so a single local URL can spill from Gemini to Vaaya to Groq to OpenRouter. Direct provider SDKs are simpler if you only ever call one paid model.
 
+## v1.0.0
+
+First public package version. `package.json` is `1.0.0`. Earlier notes below used internal v1.1–v1.4 labels while the unpublished package stayed at `0.1.0`.
+
+This release also adds first-class `routingMode` (`free-first`, `free-only`, `paid-only`), a paid A/B quality eval script, and the monochrome coin mark.
+
 ## v1.4
 
 Prefix anatomy is stored as section indexes and token counts, not prompt headings. Aggressive schema diet drops schema metadata and keeps user property names, `$defs`, and `default` values. Uniform JSON arrays from browser or fetch tools can be packed as `_table` / `_rows` when that rewrite is smaller and the JSON has no unsafe integers or `__proto__` keys. Deep `dom` cleanup strips tracking parameters and noisy attributes only in aggressive mode.
@@ -254,9 +323,7 @@ Prefix anatomy is stored as section indexes and token counts, not prompt heading
 
 ## v1.2
 
-`package.json` is still `0.1.0` until the first public package release.
-
-This release adds an opt-in vision sidecar image cache, a cache-safe working-memory sweep, and `stingyroute clean-memory` for standing memory files.
+This internal release added an opt-in vision sidecar image cache, a cache-safe working-memory sweep, and `stingyroute clean-memory` for standing memory files.
 
 ## v1.1
 
@@ -266,6 +333,10 @@ Still not in this release:
 
 - Unconditional mid-conversation tool pruning. Optional `dynamicToolPruning: "free-only"` is off by default because changing `tools[]` can bust upstream KV prefix caches.
 
+## Website
+
+The static landing page lives in `docs/index.html` in the git repository. It is meant for GitHub Pages at `https://orhodev.github.io/stingyroute/` and is not included in the npm package.
+
 ## Development
 
 ```bash
@@ -273,7 +344,7 @@ npm test
 node ./bin/stingyroute.js start --port 8787
 ```
 
-Tests use Node's built-in test runner and local mock HTTP upstreams. No network keys are required.
+`npm test` runs `node --test`. It uses Node's built-in test runner and local mock HTTP upstreams. No network keys are required. Live scripts such as `scripts/live-e2e.js` and `scripts/eval-quality.js` stay in the git repository and out of that suite.
 
 Streaming responses are buffered until the upstream finishes, then sent to the client. The proxy does not forward tokens as they arrive.
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import fs from "node:fs";
 import path from "node:path";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import {
@@ -12,9 +13,9 @@ import {
   writeSecretFile,
   defaultExamplePath,
   atomicWriteJson,
+  applyInitProviderSelection,
 } from "../src/config.js";
-import os from "node:os";
-import { loadState, flushStateSync, cacheMetrics, setStatePath } from "../src/state.js";
+import { loadState, flushStateSync, cacheMetrics } from "../src/state.js";
 import { listenProxy } from "../src/server.js";
 import { findCloudflared, startTunnel, stopTunnel, cloudflaredInstallHelp } from "../src/tunnel.js";
 import { runDoctor } from "../src/doctor.js";
@@ -100,6 +101,7 @@ async function cmdInit() {
     ["GROQ_API_KEY", "Groq API key"],
     ["OPENROUTER_API_KEY", "OpenRouter API key"],
     ["DEEPSEEK_API_KEY", "DeepSeek API key"],
+    ["ANTHROPIC_API_KEY", "Anthropic API key"],
     ["OLLAMA_API_KEY", "Ollama key (optional, local Ollama usually needs none)"],
   ];
   for (const [envName, label] of prompts) {
@@ -134,24 +136,7 @@ async function cmdInit() {
   ];
   writeSecretFile(envPath, envLines.join("\n"));
 
-  const example = JSON.parse(fs.readFileSync(defaultExamplePath(), "utf8"));
-  example.settings = example.settings || {};
-  example.settings.globalFreeTierMode = modeAnswer === "2" ? "free-only" : modeAnswer === "3" ? "paid-only" : "profile";
-  const enabledByKey = {
-    "gemini-free": Boolean(keys.GEMINI_API_KEY),
-    "vaaya-free": Boolean(keys.VAAYA_API_KEY),
-    "vaaya-vision-free": Boolean(keys.VAAYA_API_KEY),
-    "groq-free": Boolean(keys.GROQ_API_KEY),
-    "openrouter-free": Boolean(keys.OPENROUTER_API_KEY),
-    "openrouter-paid": Boolean(keys.OPENROUTER_API_KEY),
-    "deepseek-paid": Boolean(keys.DEEPSEEK_API_KEY),
-    "anthropic-paid": Boolean(keys.ANTHROPIC_API_KEY),
-    "ollama-local": enableOllama,
-  };
-  example.providers = example.providers.map((provider) => ({
-    ...provider,
-    enabled: Boolean(enabledByKey[provider.id]),
-  }));
+  const example = applyInitProviderSelection(JSON.parse(fs.readFileSync(defaultExamplePath(), "utf8")), keys, { enableOllama, modeAnswer });
   atomicWriteJson(providersPath, example);
 
   console.log(`\nWrote ${envPath}`);
@@ -162,7 +147,10 @@ async function cmdInit() {
   console.log(`  API key:  ${proxyKey}\n`);
   console.log("Claude Code");
   console.log("  export ANTHROPIC_BASE_URL=http://127.0.0.1:8787");
-  console.log(`  export ANTHROPIC_AUTH_TOKEN=${proxyKey}\n`);
+  console.log(`  export ANTHROPIC_AUTH_TOKEN=${proxyKey}`);
+  console.log("  export ANTHROPIC_MODEL=auto");
+  console.log("  Raw claude-* names return 404 unless ANTHROPIC_API_KEY / anthropic-paid is enabled,");
+  console.log("  or you set unknownModelBehavior to auto, or you point ANTHROPIC_MODEL at coding / a Claude profile.\n");
   console.log("Generic OpenAI client");
   console.log("  OPENAI_BASE_URL=http://127.0.0.1:8787/v1");
   console.log(`  OPENAI_API_KEY=${proxyKey}`);
@@ -253,6 +241,8 @@ async function cmdStart(args) {
     console.error(cloudflaredInstallHelp());
     process.exit(1);
   }
+  // Fail before listening if the ledger is damaged, rather than on the first request.
+  loadState();
   const server = await listenProxy(config);
   console.log(`StingyRoute listening on http://${config.runtime.host}:${config.runtime.port}`);
   console.log(`Dashboard: http://${config.runtime.host}:${config.runtime.port}/`);
@@ -298,7 +288,7 @@ async function cmdModels(args) {
   });
 }
 
-async function mergeMemoryChunk(config, chunk, options) {
+export async function mergeMemoryChunk(config, chunk, options) {
   const profileName = options.profile || "auto";
   const profile = config.profiles[profileName] || config.profiles.auto;
   const waterfall = (profile.waterfall || []).filter((id) => {
@@ -337,10 +327,14 @@ async function mergeMemoryChunk(config, chunk, options) {
       if (!text.trim()) throw new Error("clean-memory merge returned empty text");
       return text.trim();
     }
+    const json = await res.json().catch(() => ({}));
+    throw Object.assign(new Error(json?.error?.message || `clean-memory merge proxy HTTP ${res.status}`), { status: res.status, proxyReply: true });
   } catch (err) {
     if (/truncated|empty text/.test(String(err.message || ""))) throw err;
+    if (err?.proxyReply) throw err;
+    const code = err?.cause?.code || err?.code || "";
+    if (code !== "ECONNREFUSED") throw err;
   }
-  setStatePath(path.join(os.tmpdir(), `stingyroute-clean-memory-${process.pid}.json`));
   const result = await routeChat({
     config: { ...config, profiles: { ...config.profiles, [profileName]: { ...profile, waterfall } } },
     body: {
@@ -390,24 +384,43 @@ async function cmdCleanMemory(args) {
   else console.log(args.apply ? "No changes written." : "Dry run. Re-run with --apply to write.");
 }
 
-const args = parseArgs(process.argv.slice(2));
-const command = args._[0] || "help";
+function invokedDirectly() {
+  const entry = process.argv[1];
+  if (!entry) return false;
+  const self = fileURLToPath(import.meta.url);
+  const candidates = [entry];
+  if (!path.extname(entry)) candidates.push(`${entry}.js`);
+  for (const candidate of candidates) {
+    try {
+      if (fs.realpathSync(candidate) === fs.realpathSync(self)) return true;
+    } catch {
+      // Fall through to a resolved-path compare when realpath cannot see the entry.
+    }
+    if (pathToFileURL(path.resolve(candidate)).href === import.meta.url) return true;
+  }
+  return false;
+}
 
-try {
-  if (command === "init") await cmdInit();
-  else if (command === "start") await cmdStart(args);
-  else if (command === "stats") cmdStats(args);
-  else if (command === "doctor") await cmdDoctor(args);
-  else if (command === "sync") await cmdSync(args);
-  else if (command === "add") await cmdAdd(args);
-  else if (command === "models") await cmdModels(args);
-  else if (command === "clean-memory") await cmdCleanMemory(args);
-  else if (command === "hook") process.exit(await runHookCli(args));
-  else if (command === "mcp") process.exit(await runMcpCli(args));
-  else if (command === "clip") process.exit(await runClipCli(args));
-  else printHelp();
-} catch (err) {
-  console.error(err.message || err);
-  process.exit(1);
+if (invokedDirectly()) {
+  const args = parseArgs(process.argv.slice(2));
+  const command = args._[0] || "help";
+
+  try {
+    if (command === "init") await cmdInit();
+    else if (command === "start") await cmdStart(args);
+    else if (command === "stats") cmdStats(args);
+    else if (command === "doctor") await cmdDoctor(args);
+    else if (command === "sync") await cmdSync(args);
+    else if (command === "add") await cmdAdd(args);
+    else if (command === "models") await cmdModels(args);
+    else if (command === "clean-memory") await cmdCleanMemory(args);
+    else if (command === "hook") process.exit(await runHookCli(args));
+    else if (command === "mcp") process.exit(await runMcpCli(args));
+    else if (command === "clip") process.exit(await runClipCli(args));
+    else printHelp();
+  } catch (err) {
+    console.error(err.message || err);
+    process.exit(1);
+  }
 }
 

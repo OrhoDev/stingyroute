@@ -182,4 +182,26 @@ describe("working-memory sweep", () => {
     assert.equal(swept.messages[3].content, "Error: missing b");
     assert.equal(swept.memoryErrorsCollapsedCount, 0);
   });
+
+  const repeatedReads = (files) => {
+    const messages = [{ role: "user", content: "read them" }];
+    for (const file of files) {
+      messages.push(call("call_0", "read_file", { path: file }), tool("call_0", `contents of ${file} ` + "x".repeat(200)));
+    }
+    messages.push(tool("keep1", "recent-a"), tool("keep2", "recent-b"));
+    return sweepWorkingMemory(messages, { blobDir, keepRecentToolMessages: 2 });
+  };
+
+  it("keeps every result when a client reuses one call ID for different files", () => {
+    const swept = repeatedReads(["a.js", "b.js", "c.js", "d.js"]);
+    for (const index of [2, 4, 6, 8]) assert.match(swept.messages[index].content, /^contents of [a-d]\.js/);
+    assert.equal(swept.memorySupersededCount, 0);
+  });
+
+  it("still supersedes an older read of the same file when the call ID is reused", () => {
+    const swept = repeatedReads(["a.js", "a.js", "a.js"]);
+    assert.match(swept.messages[2].content, /Superseded by later identical call/);
+    assert.match(swept.messages[4].content, /Superseded by later identical call/);
+    assert.match(swept.messages[6].content, /^contents of a\.js/);
+  });
 });

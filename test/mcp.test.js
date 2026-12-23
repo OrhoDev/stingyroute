@@ -4,7 +4,7 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { handleMcpMessage, assertPublicHttpUrl, readBlobSlice, fetchClean, readImageCached } from "../src/mcp.js";
+import { handleMcpMessage, assertPublicHttpUrl, readBlobSlice, fetchClean, readImageCached, reviewLocal } from "../src/mcp.js";
 import { writeBlob } from "../src/blobs.js";
 import { storeCachedImage, sha256Hex, setImageCachePath, resetImageCacheForTests } from "../src/image-cache.js";
 import { selectCandidates } from "../src/router.js";
@@ -29,6 +29,7 @@ describe("mcp", () => {
     resetMemoryForTests();
     config = {
       settings: { imageCacheMaxEntries: 50, requestTimeoutMs: 5000 },
+      profiles: { auto: { waterfall: ["free"], dailyBudgetUsd: 1 } },
       runtime: { port: 8787, blobSpilloverDir: blobDir, proxyApiKey: "" },
     };
   });
@@ -41,7 +42,7 @@ describe("mcp", () => {
     const init = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } }, config);
     assert.equal(init.result.protocolVersion, "2025-03-26");
     const listed = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" }, config);
-    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ["delegate_cheap", "read_image_cached", "fetch_clean", "read_blob"]);
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ["delegate_cheap", "read_image_cached", "fetch_clean", "read_blob", "review_local"]);
     const ping = await handleMcpMessage({ jsonrpc: "2.0", id: 3, method: "ping" }, config);
     assert.deepEqual(ping.result, {});
   });
@@ -106,5 +107,91 @@ describe("mcp", () => {
     assert.equal(seen, "1");
     assert.match(text, /done/);
     await new Promise((resolve) => server.close(resolve));
+  });
+
+  it("review_local rejects ../ path escape, symlink escape, .env, and providers.json", async () => {
+    const workspace = fs.mkdtempSync(path.join(process.cwd(), "test-review-local-"));
+    const outsideDir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-review-out-"));
+    const outsideFile = path.join(outsideDir, "secret.txt");
+    fs.writeFileSync(outsideFile, "outside secret");
+    fs.writeFileSync(path.join(workspace, ".env"), "OPENAI_API_KEY=sk-abcdefghijklmnopqrstuvwxyz");
+    fs.writeFileSync(path.join(workspace, "providers.json"), "{\"providers\":[]}");
+    const linkPath = path.join(workspace, "escape-link.txt");
+    let linked = false;
+    try {
+      fs.symlinkSync(outsideFile, linkPath, "file");
+      linked = true;
+    } catch {
+      try {
+        fs.symlinkSync(outsideDir, linkPath, "junction");
+        linked = true;
+      } catch {
+        linked = false;
+      }
+    }
+    try {
+      await assert.rejects(() => reviewLocal({ target: "file", path: path.join("..", "package.json") }, config), /escape|workspace|rejected/i);
+      await assert.rejects(() => reviewLocal({ target: "file", path: path.join(workspace, "..", "..", "package.json") }, config), /escape|workspace|rejected/i);
+      await assert.rejects(() => reviewLocal({ target: "file", path: path.join(workspace, ".env") }, config), /sensitive|rejected/i);
+      await assert.rejects(() => reviewLocal({ target: "file", path: path.join(workspace, "providers.json") }, config), /sensitive|rejected/i);
+      assert.equal(linked, true, "could not create a symlink or junction for the escape test");
+      await assert.rejects(() => reviewLocal({ target: "file", path: linkPath }, config), /escape|workspace|rejected|regular file/i);
+      const listed = await handleMcpMessage({
+        jsonrpc: "2.0",
+        id: 9,
+        method: "tools/call",
+        params: { name: "review_local", arguments: { target: "file", path: path.join("..", "package.json") } },
+      }, config);
+      assert.equal(listed.result.isError, true);
+      assert.match(listed.result.content[0].text, /escape|workspace|rejected/i);
+    } finally {
+      fs.rmSync(workspace, { recursive: true, force: true });
+      fs.rmSync(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it("review_local reads a safe file, redacts secrets, stays free-only, and formats cost", async () => {
+    const workspace = fs.mkdtempSync(path.join(process.cwd(), "test-review-local-"));
+    const safeFile = path.join(workspace, "plan.md");
+    const secret = "sk-abcdefghijklmnopqrstuvwxyz";
+    fs.writeFileSync(safeFile, `Review this plan.\nleaked ${secret}\nmissing tests for null input.\n`);
+    let seenHeaders = {};
+    let seenBody = "";
+    const server = http.createServer((req, res) => {
+      const chunks = [];
+      req.on("data", (chunk) => chunks.push(chunk));
+      req.on("end", () => {
+        seenHeaders = req.headers;
+        seenBody = Buffer.concat(chunks).toString("utf8");
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          model: "mock-mini",
+          stingyroute: { provider: "free", model: "mock-mini", costUsd: 0.0012 },
+          choices: [{ message: { role: "assistant", content: "Add a null-input test." } }],
+        }));
+      });
+    });
+    const port = await listen(server);
+    const cfg = { ...config, runtime: { ...config.runtime, port } };
+    try {
+      const text = await reviewLocal({ target: "file", path: safeFile, allowPaid: false }, cfg);
+      assert.equal(String(seenHeaders["x-stingy-free-only"] || ""), "1");
+      assert.equal(String(seenHeaders["x-stingy-agent"] || ""), "mcp-review");
+      assert.equal(seenBody.includes(secret), false);
+      assert.match(seenBody, /\[REDACTED_SECRET\]/);
+      assert.match(seenBody, /"model":"auto"/);
+      assert.match(text, /Add a null-input test/);
+      assert.match(text, /\[stingyroute: free\/mock-mini \| \$0\.0012 \| \d+ chars\]/);
+
+      const paid = await reviewLocal({ path: safeFile, allowPaid: true }, cfg);
+      assert.equal(String(seenHeaders["x-stingy-free-only"] || ""), "");
+      assert.match(paid, /\[stingyroute: free\/mock-mini \| \$0\.0012 \| \d+ chars\]/);
+
+      await reviewLocal({ path: safeFile, allowPaid: "true" }, cfg);
+      assert.equal(String(seenHeaders["x-stingy-free-only"] || ""), "1");
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      fs.rmSync(workspace, { recursive: true, force: true });
+    }
   });
 });

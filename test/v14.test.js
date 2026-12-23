@@ -11,6 +11,7 @@ import {
   filterToolsForProfile,
   packJsonTables,
   pruneToolsDynamically,
+  stripHtmlAttributeNoise,
   trimOlderNarration,
 } from "../src/prefix-diet.js";
 import { mergeEditableConfig } from "../src/config.js";
@@ -195,5 +196,16 @@ describe("v1.4 prefix diet", () => {
       { blobSpilloverDir: blobDir },
     );
     assert.equal(out.body.messages[1].content, source);
+  });
+
+  it("cleans long space runs and unclosed tags in linear time", () => {
+    let started = Date.now();
+    optimizeText("<html><body><p>x" + " ".repeat(60000) + "z</p></body></html>", { contentKind: "dom", blobDir });
+    assert.equal(Date.now() - started < 1000, true);
+    started = Date.now();
+    stripHtmlAttributeNoise("<a".repeat(100000));
+    assert.equal(Date.now() - started < 1000, true);
+    assert.equal(optimizeText("<html><body>a   \nb</body></html>", { contentKind: "dom", blobDir }).text, "<html><body>a\nb</body></html>");
+    assert.equal(stripHtmlAttributeNoise('<div class="x" style="y" id="keep">'), '<div id="keep">');
   });
 });

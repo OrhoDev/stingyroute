@@ -63,6 +63,20 @@ function mapTextContent(content, fn) {
   });
 }
 
+function redactDeep(value) {
+  if (typeof value === "string") return redactSecrets(value);
+  if (Array.isArray(value)) return value.map(redactDeep);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item)]));
+  }
+  return value;
+}
+
+function redactToolInputs(content) {
+  if (!Array.isArray(content)) return content;
+  return content.map((part) => (part && typeof part === "object" && part.type === "tool_use" && part.input !== undefined ? { ...part, input: redactDeep(part.input) } : part));
+}
+
 function replaceToolText(content, text) {
   if (typeof content === "string" || content == null) return text;
   if (!Array.isArray(content)) return text;
@@ -184,7 +198,8 @@ function slimAggressive(text) {
   out = out.replace(/<svg\b[^>]*>[\s\S]*?<\/svg>/gi, "");
   out = out.replace(/<!--[\s\S]*?-->/g, "");
   out = out.replace(/data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g, "[image-data-removed]");
-  out = out.replace(/[ \t]+$/gm, "");
+  // The lookbehind lets each run of spaces be tried once, so hostile pages stay linear.
+  out = out.replace(/(?<=[^ \t\n])[ \t]+$/gm, "");
   out = out.replace(/\n{3,}/g, "\n\n");
   out = deepCleanDom(out);
   return minifyJsonIfPossible(out);
@@ -291,6 +306,8 @@ export function optimizeText(text, options = {}) {
     redacted = cleaned !== next;
     next = cleaned;
   }
+  // Blobs are readable later through read_blob, so they must not keep what redaction removed.
+  const blobText = options.redact !== false ? redactSecrets(original) : original;
   if (contentKind === "file" || compression === "off") {
     // File and code pastes stay intact aside from optional redaction.
   } else if (contentKind === "json") {
@@ -298,7 +315,7 @@ export function optimizeText(text, options = {}) {
     next = packJsonTables(next).text;
   } else if (contentKind === "dom") {
     if (looksLikeBotChallenge(next)) {
-      const blobId = options.blobDir && options.writeBlobs !== false ? writeBlob(original, options.blobDir) : null;
+      const blobId = options.blobDir && options.writeBlobs !== false ? writeBlob(blobText, options.blobDir) : null;
       next = blobId ? `[Blocked by bot challenge/CAPTCHA — retry or skip — blob:${blobId}]` : "[Blocked by bot challenge/CAPTCHA — retry or skip]";
     } else {
       next = compression === "light" ? minifyJsonIfPossible(next) : slimAggressive(next);
@@ -312,7 +329,7 @@ export function optimizeText(text, options = {}) {
   let blobId = null;
   if (maxChars > 0 && next.length > maxChars) {
     const blobDir = options.blobDir;
-    blobId = blobDir ? writeBlob(original, blobDir) : null;
+    blobId = blobDir ? writeBlob(blobText, blobDir) : null;
     const marker = blobId
       ? `\n[truncated; blob:${blobId} — use read_blob to inspect]`
       : "\n[truncated]";
@@ -333,8 +350,6 @@ const ISO_TS = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:
 const CLOCK_TS = /^\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+/;
 const DEDUP_MIN_CHARS = 400;
 const DEDUP_MAX_GAP = 16;
-const DATA_IMAGE_RE = /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g;
-
 export function sha256Hex12(value) {
   return crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 12);
 }
@@ -460,9 +475,9 @@ export function dedupTailMessages(messages, precomputed = {}) {
 
     const parts = Array.isArray(next[index].content) ? next[index].content : [];
     for (let p = 0; p < parts.length; p += 1) {
-      const payload = imagePayload(parts[p]);
-      const inline = typeof parts[p] === "string" ? parts[p].match(DATA_IMAGE_RE) : null;
-      const source = payload || (inline ? inline[0] : "");
+      // Only structured image parts are deduplicated. Image data inside text can be
+      // code, CSS, or fixtures, and rewriting it would change what the user sent.
+      const source = imagePayload(parts[p]);
       if (!source) continue;
       const hash = sha256Hex12(source);
       const prior = seenImage.get(hash);
@@ -473,21 +488,6 @@ export function dedupTailMessages(messages, precomputed = {}) {
         stats.tailDedupImagesCount += 1;
       } else if (!prior) {
         seenImage.set(hash, { index, stubbed: isStubbedContent(next[index].content) });
-      }
-    }
-
-    if (typeof next[index].content === "string") {
-      const matches = next[index].content.match(DATA_IMAGE_RE) || [];
-      for (const source of matches) {
-        const hash = sha256Hex12(source);
-        const prior = seenImage.get(hash);
-        if (prior && index - prior.index <= DEDUP_MAX_GAP && !prior.stubbed) {
-          const replacement = `[Same image as earlier turn #${prior.index}, unchanged — sha256:${hash}]`;
-          next[index] = { ...next[index], content: next[index].content.replace(source, replacement) };
-          stats.tailDedupImagesCount += 1;
-        } else if (!prior) {
-          seenImage.set(hash, { index, stubbed: false });
-        }
       }
     }
   }
@@ -634,11 +634,25 @@ export function applyLeadTransforms(input, provider, settings, profile) {
   if (Array.isArray(body.messages)) {
     body.messages = body.messages.map((msg) => {
       if (!redact) return msg;
-      const before = contentToText(msg.content);
-      const content = mapTextContent(msg.content, redactSecrets);
-      const after = contentToText(content);
+      const before = JSON.stringify([msg.content ?? null, msg.tool_calls ?? null, msg.function_call ?? null]);
+      // Tool-call arguments carry the same secrets as message text, in every shape clients use.
+      const content = redactToolInputs(mapTextContent(msg.content, redactSecrets));
+      const next = { ...msg, content };
+      if (Array.isArray(msg.tool_calls)) {
+        next.tool_calls = msg.tool_calls.map((call) => {
+          if (typeof call?.function?.arguments === "string") {
+            return { ...call, function: { ...call.function, arguments: redactSecrets(call.function.arguments) } };
+          }
+          if (typeof call?.arguments === "string") return { ...call, arguments: redactSecrets(call.arguments) };
+          return call;
+        });
+      }
+      if (typeof msg.function_call?.arguments === "string") {
+        next.function_call = { ...msg.function_call, arguments: redactSecrets(msg.function_call.arguments) };
+      }
+      const after = JSON.stringify([next.content ?? null, next.tool_calls ?? null, next.function_call ?? null]);
       cuts.secrets += Math.max(0, countMatches(after, /\[REDACTED_SECRET\]/g) - countMatches(before, /\[REDACTED_SECRET\]/g));
-      return { ...msg, content };
+      return next;
     });
   }
   return { body, secrets: cuts.secrets };
@@ -708,6 +722,9 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
     }
   }
 
+  const redactBlobs = Boolean(settings.redactSecretsOnFreeTiers && provider?.mayLogOrTrain && provider?.isFree);
+  const blobSafe = (text) => (redactBlobs ? redactSecrets(text) : text);
+
   if (Array.isArray(body.messages) && compression !== "off") {
     body.messages = body.messages.map((msg, index) => {
       if (msg.role !== "tool") return msg;
@@ -732,7 +749,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
           const beforeDom = next;
           if (looksLikeBotChallenge(piece)) {
             cuts.botChallengesCollapsed += 1;
-            const id = runtime.writeBlobs === false ? null : writeBlob(piece, blobDir);
+            const id = runtime.writeBlobs === false ? null : writeBlob(blobSafe(piece), blobDir);
             next = id ? `[Blocked by bot challenge/CAPTCHA — retry or skip — blob:${id}]` : "[Blocked by bot challenge/CAPTCHA — retry or skip]";
           } else {
             next = deepCleanDom(next);
@@ -785,11 +802,11 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
       let text = original;
       const isOlder = !protectedTools.has(index);
       if (allowOlderTruncation && isOlder && text.length > (settings.olderToolMaxChars ?? 600)) {
-        const id = spillBlob(original, blobDir, runtime.writeBlobs);
+        const id = spillBlob(blobSafe(original), blobDir, runtime.writeBlobs);
         text = `${text.slice(0, settings.olderToolMaxChars ?? 600)}\n[truncated older tool output; full raw output saved: blob:${id}]`;
       }
       if (compression === "aggressive" && text.length > (settings.singleToolMaxChars ?? 12000)) {
-        const id = spillBlob(original, blobDir, runtime.writeBlobs);
+        const id = spillBlob(blobSafe(original), blobDir, runtime.writeBlobs);
         text = `${text.slice(0, settings.singleToolMaxChars ?? 12000)}\n[truncated; full raw output saved: blob:${id}]`;
       }
       if (text === original) return msg;

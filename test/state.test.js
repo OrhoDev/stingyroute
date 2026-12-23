@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { setStatePath, loadState, resetMemoryForTests, recordCompletion, snapshotHealth, cacheMetrics } from "../src/state.js";
+import { setStatePath, stateFilePath, loadState, resetMemoryForTests, flushStateSync, recordCompletion, snapshotHealth, cacheMetrics } from "../src/state.js";
 
 describe("state cache metrics", () => {
   beforeEach(() => {
@@ -72,6 +72,32 @@ describe("state cache metrics", () => {
     assert.equal(typeof state.quotas, "object");
     assert.equal(Array.isArray(state.recent), true);
     fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("keeps spend from a state file saved with a UTF-8 BOM", () => {
+    const file = stateFilePath();
+    fs.writeFileSync(file, "\uFEFF" + JSON.stringify({ totals: { paidSpendUsd: 42 } }));
+    resetMemoryForTests();
+    assert.equal(loadState({ reload: true }).totals.paidSpendUsd, 42);
+  });
+
+  it("refuses a damaged state file and leaves it untouched", () => {
+    const file = stateFilePath();
+    const damaged = '{"totals":{"paidSpe';
+    fs.writeFileSync(file, damaged);
+    resetMemoryForTests();
+    assert.throws(() => loadState({ reload: true }), /damaged/);
+    flushStateSync();
+    assert.equal(fs.readFileSync(file, "utf8"), damaged);
+    fs.writeFileSync(file, "[1,2]");
+    resetMemoryForTests();
+    assert.throws(() => loadState({ reload: true }), /damaged/);
+  });
+
+  it("starts empty when the state file is missing", () => {
+    resetMemoryForTests();
+    assert.equal(fs.existsSync(stateFilePath()), false);
+    assert.equal(loadState({ reload: true }).totals.paidSpendUsd, 0);
   });
 
   it("returns a null cacheHitRate when there are no paid prompt tokens", () => {

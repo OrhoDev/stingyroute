@@ -275,7 +275,7 @@ describe("noship regressions", () => {
       res.end(JSON.stringify({ model: "mock", stingyroute: { provider: "paid", costUsd: 0.0123 }, choices: [{ message: { role: "assistant", content: "done" } }] }));
     });
     const port = await listen(server);
-    const cfg = { settings: {}, runtime: { port, proxyApiKey: "", blobSpilloverDir: path.join(home, "blobs") } };
+    const cfg = { settings: {}, profiles: { auto: { waterfall: ["paid"], dailyBudgetUsd: 1 } }, runtime: { port, proxyApiKey: "", blobSpilloverDir: path.join(home, "blobs") } };
     await delegateCheap({ task: "t", input: "i", allowPaid: "false" }, cfg);
     assert.equal(freeOnly, "1");
     const paid = await delegateCheap({ task: "t", input: "i", allowPaid: true }, cfg);
@@ -445,7 +445,7 @@ describe("noship regressions", () => {
     const child = spawn(process.execPath, [BIN, "init"], { env: { ...process.env, STINGYROUTE_HOME: initHome } });
     let out = "";
     let sent = 0;
-    const answers = ["", "", "", "", "", "", "", "n"];
+    const answers = ["", "", "", "", "", "", "", "n", "n"];
     const onData = (chunk) => {
       out += chunk;
       const prompts = (out.match(/\?: |\? \[y\/N\]: |key: |none\): /g) || []).length;

@@ -141,23 +141,36 @@ export function dailyResetStart(resetUtcHour = 0, now = Date.now()) {
 
 function readDisk() {
   const file = stateFilePath();
+  let text;
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    const base = EMPTY();
-    return migrateState({
-      ...base,
-      ...parsed,
-      totals: { ...base.totals, ...(parsed.totals && typeof parsed.totals === "object" ? parsed.totals : {}) },
-      days: parsed.days && typeof parsed.days === "object" ? parsed.days : {},
-      quotas: parsed.quotas && typeof parsed.quotas === "object" ? parsed.quotas : {},
-      calibration: parsed.calibration && typeof parsed.calibration === "object" ? parsed.calibration : {},
-        recent: Array.isArray(parsed.recent) ? parsed.recent : [],
-      prefixAnatomy: parsed.prefixAnatomy && typeof parsed.prefixAnatomy === "object" ? parsed.prefixAnatomy : null,
-      costLedger: parsed.costLedger && typeof parsed.costLedger === "object" ? parsed.costLedger : {},
-    }, parsed.totals || {});
-  } catch {
-    return EMPTY();
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return EMPTY();
+    throw new Error(`Cannot read ${file}: ${err.message}`);
   }
+  let parsed;
+  try {
+    // Windows editors often save a UTF-8 BOM, which JSON.parse rejects.
+    parsed = JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text);
+  } catch (err) {
+    parsed = undefined;
+  }
+  // Never fall back to an empty ledger here: the next save would overwrite the real spend.
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${file} is damaged. Fix the JSON or move the file aside, then start again.`);
+  }
+  const base = EMPTY();
+  return migrateState({
+    ...base,
+    ...parsed,
+    totals: { ...base.totals, ...(parsed.totals && typeof parsed.totals === "object" ? parsed.totals : {}) },
+    days: parsed.days && typeof parsed.days === "object" ? parsed.days : {},
+    quotas: parsed.quotas && typeof parsed.quotas === "object" ? parsed.quotas : {},
+    calibration: parsed.calibration && typeof parsed.calibration === "object" ? parsed.calibration : {},
+    recent: Array.isArray(parsed.recent) ? parsed.recent : [],
+    prefixAnatomy: parsed.prefixAnatomy && typeof parsed.prefixAnatomy === "object" ? parsed.prefixAnatomy : null,
+    costLedger: parsed.costLedger && typeof parsed.costLedger === "object" ? parsed.costLedger : {},
+  }, parsed.totals || {});
 }
 
 export function cacheHitRate(cached, prompt) {
@@ -360,10 +373,95 @@ export function paidSpendToday(state, agent, profile, now = new Date()) {
   return Math.max(agentSpend, profileSpend);
 }
 
+// Paid requests still in flight, per agent and per profile. A provider can bill far
+// more than any estimate, so while one is in flight the rest of the budget is held.
+// Kept in memory only: after a restart nothing is in flight, so this never reaches state.json.
+const reservations = { byAgent: new Map(), byProfile: new Map() };
+
+function addReserved(map, key, amount) {
+  map.set(key, (map.get(key) || 0) + amount);
+}
+
+export function paidRequestInFlight(agent, profile) {
+  return (reservations.byAgent.get(agent) || 0) > 0 || (reservations.byProfile.get(profile) || 0) > 0;
+}
+
+export function reserveBudget(agent, profile) {
+  addReserved(reservations.byAgent, agent, 1);
+  addReserved(reservations.byProfile, profile, 1);
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    addReserved(reservations.byAgent, agent, -1);
+    addReserved(reservations.byProfile, profile, -1);
+  };
+}
+
 function pushRecent(state, row) {
   if (!Array.isArray(state.recent)) state.recent = [];
   state.recent.unshift(row);
   state.recent = state.recent.slice(0, 50);
+}
+
+function addSpend(state, entry, now) {
+  const totals = state.totals;
+  const cost = entry.costUsd || 0;
+  totals.paidSpendUsd += cost;
+  if (entry.costSource === "reported" || entry.costSource === "reconciled") {
+    totals.reportedCostUsd = (totals.reportedCostUsd || 0) + cost;
+  } else if (!entry.isFree) {
+    totals.estimatedCostUsd = (totals.estimatedCostUsd || 0) + cost;
+  }
+  const day = dayBucket(state, now);
+  day.paidSpendUsd += cost;
+  day.byAgent[entry.agent] = (day.byAgent[entry.agent] || 0) + cost;
+  day.byProfile[entry.profile] = (day.byProfile[entry.profile] || 0) + cost;
+}
+
+function rememberEstimate(state, entry, now) {
+  if (!entry.generationId || entry.isFree || entry.costSource === "reported") return;
+  pruneCostLedger(state, now.getTime());
+  state.costLedger[entry.generationId] = {
+    dayKey: todayKey(now),
+    agent: entry.agent || "default",
+    profile: entry.profile || "auto",
+    providerId: entry.provider || "",
+    estimatedUsd: entry.costUsd || 0,
+    reconciled: false,
+    atMs: now.getTime(),
+  };
+}
+
+// Spend from an attempt that produced no answer. It counts against budgets but is
+// not a completed request, so request, free-hit and token totals stay untouched.
+export function recordFailedAttempt(state, entry, now = new Date()) {
+  addSpend(state, entry, now);
+  pushRecent(state, {
+    at: now.toISOString(),
+    status: "failed",
+    agent: entry.agent || "default",
+    profile: entry.profile || "auto",
+    provider: entry.provider || "",
+    model: entry.model || "",
+    prompt: entry.promptTokens || 0,
+    cached: 0,
+    completion: entry.completionTokens || 0,
+    rawTokens: 0,
+    forwardedTokens: 0,
+    costUsd: entry.costUsd || 0,
+    costSource: entry.costSource || "estimated",
+    generationId: entry.generationId || "",
+    shadowUsd: 0,
+    isFree: Boolean(entry.isFree),
+    skipReasons: [],
+    failovers: [],
+    route: [entry.provider].filter(Boolean),
+    routingMode: entry.routingMode || "",
+    routeType: entry.routeType || "",
+  });
+  rememberEstimate(state, entry, now);
+  scheduleSave();
 }
 
 export function recordCompletion(state, entry, now = new Date()) {
@@ -410,19 +508,9 @@ export function recordCompletion(state, entry, now = new Date()) {
   totals.systemDedupTokens = (totals.systemDedupTokens || 0) + (entry.systemDedupTokens || 0);
   totals.narrationTrimmedTokens = (totals.narrationTrimmedTokens || 0) + (entry.narrationTrimmedTokens || 0);
   if (entry.prefixAnatomy) state.prefixAnatomy = entry.prefixAnatomy;
-  totals.paidSpendUsd += entry.costUsd || 0;
-  if (entry.costSource === "reported" || entry.costSource === "reconciled") {
-    totals.reportedCostUsd = (totals.reportedCostUsd || 0) + (entry.costUsd || 0);
-  } else if (!entry.isFree) {
-    totals.estimatedCostUsd = (totals.estimatedCostUsd || 0) + (entry.costUsd || 0);
-  }
+  addSpend(state, entry, now);
   totals.shadowBillUsd += entry.shadowUsd || 0;
-
-  const day = dayBucket(state, now);
-  day.paidSpendUsd += entry.costUsd || 0;
-  day.shadowBillUsd += entry.shadowUsd || 0;
-  day.byAgent[entry.agent] = (day.byAgent[entry.agent] || 0) + (entry.costUsd || 0);
-  day.byProfile[entry.profile] = (day.byProfile[entry.profile] || 0) + (entry.costUsd || 0);
+  dayBucket(state, now).shadowBillUsd += entry.shadowUsd || 0;
   const recentAt = now.toISOString();
   pushRecent(state, {
     at: recentAt,
@@ -446,6 +534,7 @@ export function recordCompletion(state, entry, now = new Date()) {
     route: Array.isArray(entry.route) ? entry.route : [entry.provider].filter(Boolean),
     outputStyle: entry.outputStyle && entry.outputStyle !== "off" ? entry.outputStyle : "off",
     routingMode: entry.routingMode || "",
+    routeType: entry.routeType || "",
     logNoiseStrippedTokens: entry.logNoiseStrippedTokens || 0,
     tailDedupTextTokens: entry.tailDedupTextTokens || 0,
     tailDedupImagesCount: entry.tailDedupImagesCount || 0,
@@ -462,18 +551,7 @@ export function recordCompletion(state, entry, now = new Date()) {
     memoryErrorsCollapsedCount: entry.memoryErrorsCollapsedCount || 0,
     memorySweepTokensSaved: entry.memorySweepTokensSaved || 0,
   });
-  if (entry.generationId && !entry.isFree && entry.costSource !== "reported") {
-    pruneCostLedger(state, now.getTime());
-    state.costLedger[entry.generationId] = {
-      dayKey: todayKey(now),
-      agent: entry.agent || "default",
-      profile: entry.profile || "auto",
-      providerId: entry.provider || "",
-      estimatedUsd: entry.costUsd || 0,
-      reconciled: false,
-      atMs: now.getTime(),
-    };
-  }
+  rememberEstimate(state, entry, now);
   scheduleSave();
   return recentAt;
 }
@@ -535,6 +613,7 @@ export function recordBudgetCap(state, entry, now = new Date()) {
     failovers: [],
     route: [],
     routingMode: entry.routingMode || "",
+    routeType: entry.routeType || "",
   });
   scheduleSave();
 }
@@ -573,6 +652,8 @@ export function snapshotHealth(state, config, now = Date.now()) {
 export function resetMemoryForTests() {
   memory = null;
   dirty = false;
+  reservations.byAgent.clear();
+  reservations.byProfile.clear();
   resetPrefixCache();
   if (timer) {
     clearTimeout(timer);

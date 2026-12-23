@@ -1,0 +1,23 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [20, 22, 24]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - name: Check bin/stingyroute.js has no CR bytes
+        run: node -e "const fs=require('fs'); const buf=fs.readFileSync('bin/stingyroute.js'); if (buf.includes(13)) { console.error('bin/stingyroute.js contains CR bytes'); process.exit(1); }"
+      - run: npm test
+      - run: npm pack --dry-run

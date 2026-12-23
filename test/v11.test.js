@@ -111,6 +111,33 @@ describe("v1.1 savings pack", () => {
     assert.equal(gapped.body.messages[gapped.body.messages.length - 1].content, payload);
   });
 
+  it("leaves image data strings inside text untouched, across turns and within one message", () => {
+    const uri = "data:image/png;base64," + "A".repeat(400);
+    const code = `fix this: const a = "${uri}";`;
+    const both = `a = "${uri}"; b = "${uri}";`;
+    const image = { role: "user", content: [{ type: "image_url", image_url: { url: uri } }] };
+    const result = optimizeRequest(
+      {
+        messages: [
+          { role: "user", content: code },
+          { role: "assistant", content: "ok" },
+          { role: "user", content: code },
+          { role: "user", content: both },
+          image,
+          { role: "assistant", content: "seen" },
+          image,
+        ],
+      },
+      { isFree: false, mayLogOrTrain: false, explicitCacheControl: false },
+      { ...settings, historyTruncation: "off" },
+      { compression: "off" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.equal(result.body.messages[2].content, code);
+    assert.equal(result.body.messages[3].content, both);
+    assert.match(result.body.messages[6].content[0].text, /Same image as earlier turn #4/);
+  });
+
   it("gates cache_control by min tokens and reuse, then keeps it sticky", () => {
     const provider = { explicitCacheControl: true, minCacheTokens: 1024 };
     const small = { messages: [{ role: "system", content: "short" }, { role: "user", content: "hi" }] };

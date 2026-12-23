@@ -1,4 +1,5 @@
 import { requestUpstream, readStream, joinUrl } from "./adapters/http.js";
+import { atomicWriteJson, openRouterModelsCachePath } from "./config.js";
 
 function isFreeModel(model) {
   const prompt = Number(model?.pricing?.prompt ?? model?.pricing?.input ?? 1);
@@ -59,6 +60,14 @@ export async function runSync(config) {
     if (provider.isFree && !isFreeModel(live) && provider.model !== "openrouter/free") {
       console.log(`WARN ${provider.id}: ${provider.model} is no longer free`);
     }
+  }
+  try {
+    atomicWriteJson(openRouterModelsCachePath(), {
+      updatedAt: new Date().toISOString(),
+      models: models.map((model) => model.id).filter((id) => typeof id === "string" && id),
+    });
+  } catch {
+    // Catalog listing still succeeds if the cache file cannot be written.
   }
   return { models, free: ranked };
 }

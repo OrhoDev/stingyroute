@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StingyRoute</title>
+  <meta name="description" content="StingyRoute is a local proxy that sits between your coding agent and the model providers you already use, and spends less to get the same work done." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32' fill='none'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='%23111419' stroke='%238b949e' stroke-width='1.3'/%3E%3Cpath d='M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6' stroke='%238b949e' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <meta name="theme-color" content="#111419" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #121212;
+      --surface: #1a1a1a;
+      --border: #2e2e2e;
+      --text: #ececec;
+      --text-muted: #a3a3a3;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); }
+    body { font: 15px/1.45 system-ui, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; padding: 28px 28px 40px; }
+    header {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
+    .brand svg { width: 20px; height: 20px; display: block; flex: 0 0 auto; }
+    h1 { margin: 0; font-size: 22px; font-weight: 400; }
+    nav a { color: var(--text-muted); text-decoration: none; }
+    nav a:hover { color: var(--text); }
+    p { margin: 28px 0 0; }
+    ul { margin: 28px 0 0; padding: 0; list-style: none; }
+    li { margin: 0 0 4px; padding-left: 1.1em; position: relative; }
+    li::before { content: "–"; position: absolute; left: 0; color: var(--text-muted); }
+    li:last-child { margin: 0; }
+    pre {
+      margin: 28px 0 0;
+      padding: 10px 12px;
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    @media (max-width: 767px) {
+      main { padding: 20px 20px 32px; }
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <a class="brand" href="./">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="20" height="20" fill="none" aria-hidden="true">
+          <circle cx="16" cy="16" r="12.5" fill="#111419" stroke="#8b949e" stroke-width="1.3"/>
+          <path d="M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6" stroke="#8b949e" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <h1>StingyRoute</h1>
+      </a>
+      <nav>
+        <a href="https://github.com/OrhoDev/stingyroute">GitHub</a>
+      </nav>
+    </header>
+
+    <p>StingyRoute is a local proxy that sits between your coding agent and the model providers you already use. It can ride free-tier capacity when that is available, or stay on the same paid model and simply waste less, so the same work costs less and your keys stay on your machine.</p>
+
+    <ul>
+      <li>It can route free-first, or lock itself to free providers only.</li>
+      <li>Paid-only mode stays on the same model and sends fewer tokens.</li>
+      <li>It cleans bulky tool output without breaking cache, and stops identical tool-call loops.</li>
+      <li>A local dashboard shows spend, cache, and the request feed.</li>
+    </ul>
+
+    <p>On 23 December 2026, one paid run on deepseek/deepseek-v4-flash scored 6 out of 6 both before and after compression, and forwarded tokens fell from 15,375 to 8,245.</p>
+
+    <pre>node ./bin/stingyroute.js init
+node ./bin/stingyroute.js start</pre>
+
+    <p>Requires Node.js 20 or newer. There are no npm dependencies.</p>
+  </main>
+</body>
+</html>

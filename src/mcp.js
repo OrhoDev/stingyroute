@@ -3,6 +3,7 @@ import path from "node:path";
 import http from "node:http";
 import https from "node:https";
 import dns from "node:dns";
+import { spawnSync } from "node:child_process";
 import { stdin, stdout, stderr } from "node:process";
 import { loadConfig, stingyHome } from "./config.js";
 import { detectClipKind, optimizeText, redactSecrets } from "./optimizer.js";
@@ -13,6 +14,16 @@ const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
 const MAX_FETCH_BYTES = 5 * 1024 * 1024;
 const FETCH_TIMEOUT_MS = 15000;
+const REVIEW_MAX_CHARS = 32000;
+const REVIEW_MAX_BYTES = 5 * 1024 * 1024;
+const REVIEW_SENSITIVE_BASENAMES = new Set([
+  "providers.json",
+  "state.json",
+  "image-cache.json",
+  "hook-loops.json",
+  "hook-state.json",
+]);
+const REVIEW_SYSTEM_PROMPT = "You are a sharp, concise reviewer. Report only top bugs, edge cases, security holes, and missing tests. Do not restate the input or add praise.";
 
 function log(message) {
   stderr.write(`${message}\n`);
@@ -55,6 +66,7 @@ function isPrivateIpv4(ip) {
     ipv4In(ip, "172.16.0.0", 12) ||
     ipv4In(ip, "192.0.0.0", 24) ||
     ipv4In(ip, "192.0.2.0", 24) ||
+    ipv4In(ip, "192.88.99.0", 24) ||
     ipv4In(ip, "192.168.0.0", 16) ||
     ipv4In(ip, "198.18.0.0", 15) ||
     ipv4In(ip, "198.51.100.0", 24) ||
@@ -127,6 +139,8 @@ export function isPrivateAddress(address) {
   if (prefix(16, [0x20, 0x02])) return true;
   if (prefix(7, [0xfc])) return true;
   if (prefix(10, [0xfe, 0x80])) return true;
+  if (prefix(10, [0xfe, 0xc0])) return true;
+  if (prefix(32, [0x20, 0x01, 0x00, 0x00])) return true;
   if (prefix(8, [0xff])) return true;
   return false;
 }
@@ -242,20 +256,20 @@ export async function fetchClean(url, { maxChars = 10000, config = loadMcpConfig
       maxChars: cap,
       blobDir: config.runtime.blobSpilloverDir,
     });
-    const blobId = optimized.blobId || writeBlob(raw, config.runtime.blobSpilloverDir);
+    const blobId = optimized.blobId || writeBlob(redactSecrets(raw), config.runtime.blobSpilloverDir);
     return `${optimized.text}\n[stingyroute: ${optimized.rawChars}->${optimized.text.length} chars] [blob:${blobId}]`;
   }
   throw new Error("fetch_clean exceeded 3 redirects");
 }
 
-function localHeaders(config, extra = {}) {
-  const headers = { "content-type": "application/json", "x-stingy-agent": "mcp-delegate", ...extra };
+function localHeaders(config, extra = {}, agent = "mcp-delegate") {
+  const headers = { "content-type": "application/json", "x-stingy-agent": agent, ...extra };
   if (config.runtime.proxyApiKey) headers.authorization = `Bearer ${config.runtime.proxyApiKey}`;
   return headers;
 }
 
-async function callLocalChat(config, body, { allowPaid = false, profile } = {}) {
-  const headers = localHeaders(config, allowPaid === true ? {} : { "x-stingy-free-only": "1" });
+async function callLocalChat(config, body, { allowPaid = false, profile, agent = "mcp-delegate" } = {}) {
+  const headers = localHeaders(config, allowPaid === true ? {} : { "x-stingy-free-only": "1" }, agent);
   if (profile) headers["x-stingy-profile"] = profile;
   const res = await fetch(`http://127.0.0.1:${config.runtime.port || 8787}/v1/chat/completions`, {
     method: "POST",
@@ -279,17 +293,21 @@ function slimDelegateInput(input) {
 }
 
 export async function delegateCheap({ task, input, profile = "auto", allowPaid = false }, config = loadMcpConfig()) {
+  const profileName = profile || "auto";
+  if (!config?.profiles || !Object.hasOwn(config.profiles, profileName)) {
+    throw new Error(`delegate_cheap profile must be a configured profile name`);
+  }
   const slim = slimDelegateInput(input);
   const { json } = await callLocalChat(
     config,
     {
-      model: profile || "auto",
+      model: profileName,
       messages: [
         { role: "system", content: "Answer concisely." },
         { role: "user", content: `${task || "Complete the task."}\n\n${slim.text}` },
       ],
     },
-    { allowPaid: allowPaid === true, profile: profile || "auto" },
+    { allowPaid: allowPaid === true, profile: profileName },
   );
   const text = json?.choices?.[0]?.message?.content || "";
   const provider = json?.stingyroute?.provider || json?.model || "local";
@@ -297,6 +315,132 @@ export async function delegateCheap({ task, input, profile = "auto", allowPaid =
   const cost = Number(json?.stingyroute?.costUsd);
   const costLabel = Number.isFinite(cost) ? `$${cost.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}` : "$0.00";
   return `${text}\n[stingyroute: ${provider}/${model} | ${costLabel} | ${slim.rawChars}->${slim.text.length}]`;
+}
+
+function reviewTarget(target, filePath) {
+  if (target == null || target === "") return filePath ? "file" : "git-diff";
+  const value = String(target);
+  if (value === "git-diff" || value === "git-staged" || value === "file") return value;
+  throw new Error('review_local target must be "git-diff", "git-staged", or "file"');
+}
+
+function pathEscapesRoot(rootReal, candidate) {
+  const relative = path.relative(rootReal, candidate);
+  return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
+}
+
+function looksSensitiveReviewPath(filePath) {
+  const parts = String(filePath || "").split(/[\\/]+/).filter(Boolean);
+  for (const part of parts) {
+    const lower = part.toLowerCase();
+    if (lower === ".git" || lower === "blobs") return true;
+  }
+  const base = (parts[parts.length - 1] || "").toLowerCase();
+  if (base === ".env" || base.startsWith(".env.")) return true;
+  if (base.endsWith(".pem") || base.endsWith(".key")) return true;
+  return REVIEW_SENSITIVE_BASENAMES.has(base);
+}
+
+function loadReviewFile(filePath) {
+  const raw = String(filePath || "").trim();
+  if (!raw) throw new Error("review_local file target requires path");
+  if (/^https?:\/\//i.test(raw)) throw new Error("review_local accepts local files only");
+  let rootReal;
+  try {
+    rootReal = fs.realpathSync(process.cwd());
+  } catch {
+    throw new Error("review_local could not resolve workspace");
+  }
+  const requested = path.resolve(raw);
+  const rootResolved = path.resolve(process.cwd());
+  if (pathEscapesRoot(rootResolved, requested) && pathEscapesRoot(rootReal, requested)) {
+    throw new Error("review_local path escapes workspace");
+  }
+  let fileReal;
+  try {
+    fileReal = fs.realpathSync(requested);
+  } catch {
+    throw new Error("review_local path not found");
+  }
+  if (pathEscapesRoot(rootReal, fileReal)) {
+    throw new Error("review_local path escapes workspace");
+  }
+  if (looksSensitiveReviewPath(requested) || looksSensitiveReviewPath(fileReal) || looksSensitiveReviewPath(path.relative(rootReal, fileReal))) {
+    throw new Error("review_local rejects sensitive path");
+  }
+  const stat = fs.statSync(fileReal);
+  if (!stat.isFile()) throw new Error("review_local path is not a regular file");
+  if (stat.size > REVIEW_MAX_BYTES) throw new Error("review_local file exceeds 5 MB");
+  return fs.readFileSync(fileReal, "utf8");
+}
+
+function loadReviewGit(target) {
+  const result = spawnSync("git", ["diff", ...(target === "git-staged" ? ["--cached"] : [])], {
+    cwd: process.cwd(),
+    shell: false,
+    encoding: "utf8",
+    maxBuffer: 5 * 1024 * 1024,
+  });
+  if (result.error) {
+    if (result.error.code === "ENOENT") return { empty: true, message: "review_local: git is not available" };
+    if (result.error.code === "ENOBUFS") throw new Error("review_local git diff exceeded 5 MB");
+    throw result.error;
+  }
+  const stderrText = String(result.stderr || "");
+  if (result.status !== 0) {
+    if (/not a git repository/i.test(stderrText) || result.status === 128) {
+      return { empty: true, message: "review_local: not a git repository" };
+    }
+    throw new Error(stderrText.trim() || "review_local: git diff failed");
+  }
+  const text = String(result.stdout || "");
+  if (!text.trim()) {
+    return {
+      empty: true,
+      message: target === "git-staged" ? "review_local: no staged diff" : "review_local: no unstaged diff",
+    };
+  }
+  return { empty: false, text };
+}
+
+function prepareReviewText(raw) {
+  const redacted = redactSecrets(String(raw ?? ""));
+  if (redacted.length <= REVIEW_MAX_CHARS) return { text: redacted, chars: redacted.length };
+  return {
+    text: `${redacted.slice(0, REVIEW_MAX_CHARS)}\n[truncated: showing ${REVIEW_MAX_CHARS} of ${redacted.length} chars]`,
+    chars: redacted.length,
+  };
+}
+
+function formatReviewCost(cost) {
+  if (!Number.isFinite(cost)) return "$0.00";
+  return `$${cost.toFixed(6).replace(/0+$/, "").replace(/\.$/, "")}`;
+}
+
+export async function reviewLocal({ target, path: filePath, question, model, allowPaid } = {}, config = loadMcpConfig()) {
+  const resolvedTarget = reviewTarget(target, filePath);
+  let loaded;
+  if (resolvedTarget === "file") loaded = { empty: false, text: loadReviewFile(filePath) };
+  else loaded = loadReviewGit(resolvedTarget);
+  if (loaded.empty) return loaded.message;
+  const prepared = prepareReviewText(loaded.text);
+  const ask = String(question || "").trim() || "List only the top bugs, edge cases, security holes, and missing tests.";
+  const { json } = await callLocalChat(
+    config,
+    {
+      model: model || "auto",
+      messages: [
+        { role: "system", content: REVIEW_SYSTEM_PROMPT },
+        { role: "user", content: `${ask}\n\n${prepared.text}` },
+      ],
+    },
+    { allowPaid: allowPaid === true, agent: "mcp-review" },
+  );
+  const findings = redactSecrets(String(json?.choices?.[0]?.message?.content || "").trim());
+  const provider = json?.stingyroute?.provider || json?.model || "local";
+  const usedModel = json?.stingyroute?.model || json?.model || "";
+  const cost = Number(json?.stingyroute?.costUsd);
+  return `${findings}\n[stingyroute: ${provider}/${usedModel} | ${formatReviewCost(cost)} | ${prepared.chars} chars]`;
 }
 
 function imageMagicOk(bytes, ext) {
@@ -409,6 +553,20 @@ const TOOLS = [
       required: ["id"],
     },
   },
+  {
+    name: "review_local",
+    description: "Review a workspace file or git diff from disk through the local StingyRoute proxy. Paid providers stay off unless allowPaid is true.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        target: { type: "string", enum: ["git-diff", "git-staged", "file"] },
+        path: { type: "string" },
+        question: { type: "string" },
+        model: { type: "string" },
+        allowPaid: { type: "boolean" },
+      },
+    },
+  },
 ];
 
 export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
@@ -416,6 +574,7 @@ export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
   if (name === "read_image_cached") return toolResult(await readImageCached(args, config));
   if (name === "fetch_clean") return toolResult(await fetchClean(args.url, { maxChars: args.maxChars, config }));
   if (name === "read_blob") return toolResult(readBlobSlice(args, config));
+  if (name === "review_local") return toolResult(await reviewLocal(args, config));
   throw new Error(`Unknown tool: ${name}`);
 }
 
@@ -429,7 +588,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
       result: {
         protocolVersion: message.params?.protocolVersion || "2025-03-26",
         capabilities: { tools: {} },
-        serverInfo: { name: "stingyroute", version: "0.1.0" },
+        serverInfo: { name: "stingyroute", version: "1.0.0" },
       },
     };
   }

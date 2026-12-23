@@ -364,8 +364,9 @@ describe("server", () => {
     assert.equal(dash.status, 200);
     const html = await dash.text();
     assert.match(html, /rel="icon"/);
-    assert.match(html, /\/favicon\.svg/);
-    assert.match(html, /src="\/icon\.svg"/);
+    assert.match(html, /data:image\/svg\+xml/);
+    assert.match(html, /width="20" height="20"/);
+    assert.match(html, /r="12\.5"/);
     const svg = await fetch(`http://127.0.0.1:${port}/favicon.svg`);
     assert.equal(svg.status, 200);
     assert.match(svg.headers.get("content-type"), /image\/svg\+xml/);
@@ -627,6 +628,57 @@ describe("server", () => {
     await close(second.server);
   });
 
+  it("POST /api/config keeps a provider added to providers.json while the server runs", async () => {
+    const upstream = await startMock((req, res) => res.end("{}"));
+    const providersPath = path.join(home, "providers.json");
+    const config = makeConfig(upstream.port, upstream.port, { blobDir, providersPath });
+    fs.writeFileSync(providersPath, JSON.stringify({ settings: config.settings, profiles: config.profiles, providers: config.providers }));
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+    try {
+      const seen = await (await fetch(`http://127.0.0.1:${port}/api/config`)).json();
+      const disk = JSON.parse(fs.readFileSync(providersPath, "utf8"));
+      disk.providers.push({ ...config.providers[0], id: "added", model: "mock-added" });
+      disk.profiles.auto.waterfall.push("added");
+      fs.writeFileSync(providersPath, JSON.stringify(disk));
+      const saved = await fetch(`http://127.0.0.1:${port}/api/config`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ settings: { loopThreshold: 4 }, profiles: seen.profiles, providers: seen.providers }),
+      });
+      assert.equal(saved.status, 200);
+      const after = JSON.parse(fs.readFileSync(providersPath, "utf8"));
+      assert.equal(after.providers.some((provider) => provider.id === "added"), true);
+      assert.deepEqual(after.profiles.auto.waterfall, ["first", "second", "added"]);
+      assert.equal(after.settings.loopThreshold, 4);
+      assert.equal(config.providers.some((provider) => provider.id === "added"), true);
+    } finally {
+      await close(proxy);
+      await close(upstream.server);
+    }
+  });
+
+  it("POST /api/config still lets the dashboard remove a known provider from a waterfall", async () => {
+    const upstream = await startMock((req, res) => res.end("{}"));
+    const providersPath = path.join(home, "providers.json");
+    const config = makeConfig(upstream.port, upstream.port, { blobDir, providersPath });
+    fs.writeFileSync(providersPath, JSON.stringify({ settings: config.settings, profiles: config.profiles, providers: config.providers }));
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+    try {
+      const saved = await fetch(`http://127.0.0.1:${port}/api/config`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ profiles: { auto: { ...config.profiles.auto, waterfall: ["first"] } } }),
+      });
+      assert.equal(saved.status, 200);
+      assert.deepEqual(JSON.parse(fs.readFileSync(providersPath, "utf8")).profiles.auto.waterfall, ["first"]);
+    } finally {
+      await close(proxy);
+      await close(upstream.server);
+    }
+  });
+
   it("POST /api/config rejects invalid input and non-local writes", async () => {
     const first = await startMock((req, res) => res.end("{}"));
     const second = await startMock((req, res) => res.end("{}"));
@@ -714,8 +766,8 @@ describe("server", () => {
       body: JSON.stringify({ model: "toString", messages: [{ role: "user", content: "hi" }] }),
       ...timed,
     });
-    assert.equal(proto.status, 200);
-    assert.equal((await proto.json()).choices[0].message.content, "ok");
+    assert.equal(proto.status, 404);
+    assert.equal((await proto.json()).error.code, "model_not_found");
 
     const header = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
       method: "POST",
