@@ -152,7 +152,7 @@ export function anthropicToOpenAI(anthropic, model) {
 
 export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal }) {
   const payload = openaiToAnthropic(body, provider);
-  const url = joinUrl(provider.baseUrl, "v1/messages");
+  const url = joinUrl(provider.baseUrl, /\/v1$/i.test(String(provider.baseUrl || "")) ? "messages" : "v1/messages");
   const headers = {
     "content-type": "application/json",
     "x-api-key": apiKey,

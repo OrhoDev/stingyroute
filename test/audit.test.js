@@ -414,6 +414,9 @@ describe("production audit regressions", () => {
     assert.equal(bin.subarray(0, 19).toString(), "#!/usr/bin/env node");
     const dash = fs.readFileSync(path.join(ROOT, "src", "dashboard.html"), "utf8");
     assert.equal(dash.includes("innerHTML"), false);
+    const server = fs.readFileSync(path.join(ROOT, "src", "server.js"), "utf8");
+    assert.match(server, /x-content-type-options/);
+    assert.match(server, /cache-control": "no-store"/);
     const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
     assert.match(readme, /SHADOW_BILL_INPUT_PER_1M/);
     assert.match(readme, /\$0\.50/);

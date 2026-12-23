@@ -25,7 +25,7 @@ export function startTunnel(port) {
     const onData = (buf) => {
       const text = buf.toString("utf8");
       process.stderr.write(text);
-      const match = text.match(/https:\/\/[a-z0-9-]+\.trycloudflare\.com/i);
+      const match = text.match(/https:\/\/(?!api\.)[a-z0-9-]+\.trycloudflare\.com/i);
       if (match && !settled) {
         settled = true;
         resolve({ child, url: match[0] });

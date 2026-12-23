@@ -3,8 +3,8 @@
 StingyRoute is a standalone, zero-dependency local proxy that sits between your coding agent and LLM providers. It waterfalls free-tier capacity first, keeps prompt prefixes cache-stable, slims bulky tool output, and stops identical tool-call loops before they burn quota.
 
 ```bash
-npx stingyroute init
-npx stingyroute start
+node ./bin/stingyroute.js init
+node ./bin/stingyroute.js start
 ```
 
 Requires Node.js 20 or newer. There are no npm dependencies.
@@ -25,7 +25,7 @@ StingyRoute does **not** invent free quota. Provider limits change by account, r
 ## Quickstart
 
 ```bash
-git clone <your-repo-url> stingyroute
+git clone <repository-url> stingyroute
 cd stingyroute
 node ./bin/stingyroute.js init
 node ./bin/stingyroute.js start
@@ -161,17 +161,18 @@ Each failover attempt clones the original request and optimizes for **that** pro
 
 - `tools[]` are sorted by function name. Object keys inside schemas are sorted. Arrays such as `enum` and `required` stay in caller order. Tools are not pruned mid-conversation.
 - Only explicit volatile system lines (`Current time:`, `Current date:`, `Local time:`, `Timestamp:`, `Session ID:`, `Request ID:`) move into a trailing `[Runtime Context]` block. Static dates and UUIDs in policies stay put.
-- If the last message is a tool result, StingyRoute does not rewrite an older user turn. Set `safeTrailingRuntimeNote: true` if you want a synthetic trailing note instead.
+- If the last message is a tool result, volatile lines still leave the system prompt. `safeTrailingRuntimeNote` defaults to true and appends them as a trailing note instead of rewriting an older user turn.
 - `historyTruncation: "free-only"` (default) shortens older tool output only for `isFree: true` providers. Paid cached providers keep prior cleaned messages immutable.
-- `compression: "light"` minifies JSON tool output and leaves code indentation alone.
-- Light and aggressive modes strip ANSI codes, collapse `\r` progress-bar overwrites, and fold runs of 3+ identical log lines. Valid JSON, unified diffs, and non-repeated indentation stay intact.
-- Newer duplicate tool outputs (>= 400 chars) and repeated inline images can be replaced with a hash stub. Older turns stay byte-identical, stubbed priors are never referenced, and matches more than 16 messages back are left alone.
+- File-read tool results are left byte-identical. Browser and fetch results can be slimmed. Other tool results only lose ANSI codes, progress-bar overwrites, and repeated log lines.
+- `compression: "light"` minifies JSON only for browser and fetch tool output.
+- Light and aggressive modes fold runs of 3+ log lines that start with a timestamp or a log level. Source-code braces and indentation stay intact.
+- Newer duplicate tool outputs (>= 400 chars) and repeated inline images can be replaced with a hash stub. A stub never removes the only remaining full copy, and matches more than 16 messages back are left alone.
 - `explicitCacheControl` providers attach `cache_control` only when the static prefix meets `minCacheTokens` and the prefix is reused or the thread already has 4+ messages. Once enabled, the breakpoint stays sticky for the 10-minute TTL. Implicit-cache providers such as DeepSeek, OpenAI, and Gemini are left unchanged. StingyRoute does not set OpenRouter `provider.sort`.
 - Example `minCacheTokens` values in `providers.json.example`: Claude Sonnet `512`, Haiku 4.5 `4096`, OpenAI and Gemini Flash `1024`.
-- Optional `longContextThreshold` marks `nearCliff` and applies long-context multipliers. Example thresholds: Haiku 5.5 `100000`, Gemini 3.1 Pro and Grok 4.7 `200000`, OpenAI `272000`, and `null` for flat-rate Opus/Sonnet. Optional `maxRequestCostUsd` skips a paid provider when the **uncached worst-case** input cost exceeds the cap. If nothing cheaper remains, the proxy returns HTTP 429 `max_request_cost_exceeded` and logs `CAPPED`. Do not set that cap too low on large cached threads: the check ignores cache discounts on purpose.
+- Optional `longContextThreshold` marks `nearCliff` and applies long-context multipliers. Example thresholds in `providers.json.example`: Haiku 4.5 `100000`, Gemini 3.1 Pro `200000`, OpenAI `272000`, and `null` for Sonnet. Optional `maxRequestCostUsd` skips a paid provider when the **uncached worst-case** input cost exceeds the cap. If nothing cheaper remains, the proxy returns HTTP 429 `max_request_cost_exceeded` and logs `CAPPED`. Do not set that cap too low on large cached threads: the check ignores cache discounts on purpose.
 - `visionOffload: "sidecar"` is opt-in per profile and runs only on paid providers. Cache hits reuse a stored description; misses call `visionSidecarProfile` (default `cheap-vision`). Send `X-Stingy-Raw-Vision: 1` to keep original pixels. Sidecar failures fall back to the raw image.
 - `memorySweep` defaults to `free-only`. `milestone` also compact paid threads at `compactAtTokens` (default `80000`). System messages and the last `keepRecentToolMessages` stay untouched. Standing rules are never summarized.
-- `stingyroute clean-memory <file>` audits duplicates, stale dates, and oversized blocks. `--dry-run` is the default. `--merge` uses a free tier unless `--allow-paid`. `--apply` writes a `.bak.<timestamp>` backup first. `<!-- immutable -->` blocks and `# Rules` / `## Security` / `SOUL` sections are never modified.
+- `stingyroute clean-memory <file>` audits duplicates, stale dates, and oversized blocks. `--dry-run` is the default and overrides `--apply`. `--merge` uses a free tier unless `--allow-paid`. `--apply` writes a `.bak.<timestamp>` backup first. `<!-- immutable -->` blocks and `# Rules` / `## Security` / `SOUL` sections are never modified.
 
 ## Tunnel
 
@@ -192,17 +193,20 @@ sudo apt install cloudflared
 ## Security defaults
 
 - Binds to `127.0.0.1` unless you override `--host`
-- When `--tunnel` is off, `Host` must be loopback (`127.0.0.1`, `localhost`, `[::1]`, or `::ffff:127.0.0.1`) or the proxy returns HTTP 403
+- When `--tunnel` is off and the bind address is loopback, `Host` must be loopback (`127.0.0.1`, `localhost`, `[::1]`, or `::ffff:127.0.0.1`) or the proxy returns HTTP 403
+- A non-loopback `--host` requires `PROXY_API_KEY`
 - Browser `Origin` values other than localhost / `127.0.0.1` / `[::1]` get HTTP 403 on `/v1/*`, `/api/config`, and `/api/reset-cooldowns`
 - `--tunnel` requires `PROXY_API_KEY` and protects `/`, `/health`, and `/v1/*`
 - Request bodies larger than 15 MB return HTTP 413
-- API keys and Authorization headers are not written to logs
+- API keys and Authorization headers are not written to request logs. `stingyroute start --tunnel` prints the proxy key once so you can paste it into the client.
 
 ## Comparisons
 
 StingyRoute is a local cost router, not a hosted gateway. LiteLLM and similar proxies can speak more provider dialects and often need a Python environment. OpenRouter already failovers across its own catalog; StingyRoute can still sit in front of OpenRouter and other free keys so a single local URL can spill from Gemini to Vaaya to Groq to OpenRouter. Direct provider SDKs are simpler if you only ever call one paid model.
 
 ## v1.2
+
+`package.json` is still `0.1.0` until the first public package release.
 
 This release adds an opt-in vision sidecar image cache, a cache-safe working-memory sweep, and `stingyroute clean-memory` for standing memory files.
 

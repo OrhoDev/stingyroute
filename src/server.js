@@ -30,25 +30,40 @@ function sendStatic(res, asset) {
     body = fs.readFileSync(path.join(SRC_DIR, asset.file));
     staticCache.set(asset.file, body);
   }
-  res.writeHead(200, {
+  res.writeHead(200, securityHeaders({
     "content-type": asset.type,
     "content-length": body.length,
     "cache-control": "public, max-age=86400",
-  });
+  }));
   res.end(body);
+}
+
+function securityHeaders(extra = {}) {
+  return {
+    "x-content-type-options": "nosniff",
+    "x-frame-options": "DENY",
+    "referrer-policy": "no-referrer",
+    "content-security-policy": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'",
+    ...extra,
+  };
 }
 
 function json(res, status, body) {
   const payload = JSON.stringify(body);
-  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(payload) });
+  res.writeHead(status, securityHeaders({
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+    "cache-control": "no-store",
+  }));
   res.end(payload);
 }
 
-function originAllowed(origin) {
+function originAllowed(origin, config) {
   if (!origin) return true;
   try {
     const host = new URL(origin).hostname;
-    return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+    if (host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]") return true;
+    return Boolean(config?.runtime?.tunnelHost) && host === config.runtime.tunnelHost;
   } catch {
     return false;
   }
@@ -361,7 +376,7 @@ async function handleChat(req, res, config, { anthropic }) {
 export function createProxyServer(config) {
   const server = http.createServer(async (req, res) => {
     try {
-      if (!originAllowed(req.headers.origin)) {
+      if (!originAllowed(req.headers.origin, config)) {
         return json(res, 403, { error: { message: "Forbidden origin" } });
       }
       const url = new URL(req.url || "/", "http://127.0.0.1");
@@ -426,7 +441,7 @@ export function createProxyServer(config) {
       }
       if (req.method === "GET" && (pathname === "/" || pathname === "/dashboard.html")) {
         const html = fs.readFileSync(DASHBOARD);
-        res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
+        res.writeHead(200, securityHeaders({ "content-type": "text/html; charset=utf-8", "cache-control": "no-store" }));
         res.end(html);
         return;
       }
