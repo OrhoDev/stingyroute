@@ -35,8 +35,8 @@ node ./bin/stingyroute.js start
 
 Config lookup order:
 
-1. `./providers.json` then `~/.stingyroute/providers.json`
-2. `./.env` then `~/.stingyroute/.env`
+1. `~/.stingyroute/providers.json` and `~/.stingyroute/.env` by default
+2. With `--local`, `./providers.json` and `./.env` are preferred, then the home files
 
 Copy `providers.json.example` and `.env.example` if you prefer to edit by hand. `.env` is hidden and gitignored, so it will not show up beside `.env.example`. `stingyroute start` prints the env file it loaded. Never commit real keys.
 

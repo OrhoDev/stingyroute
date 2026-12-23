@@ -57,16 +57,18 @@ function firstExisting(candidates) {
   return null;
 }
 
-export function envCandidates(cwd = process.cwd()) {
-  return [path.join(cwd, ".env"), path.join(stingyHome(), ".env")];
+export function envCandidates(cwd = process.cwd(), local = false) {
+  const home = path.join(stingyHome(), ".env");
+  return local ? [path.join(cwd, ".env"), home] : [home];
 }
 
-export function providersCandidates(cwd = process.cwd()) {
-  return [path.join(cwd, "providers.json"), path.join(stingyHome(), "providers.json")];
+export function providersCandidates(cwd = process.cwd(), local = false) {
+  const home = path.join(stingyHome(), "providers.json");
+  return local ? [path.join(cwd, "providers.json"), home] : [home];
 }
 
-export function loadDotEnv(cwd = process.cwd()) {
-  const file = firstExisting(envCandidates(cwd));
+export function loadDotEnv(cwd = process.cwd(), local = false) {
+  const file = firstExisting(envCandidates(cwd, local));
   if (!file) return { file: null, values: {} };
   const values = parseEnv(fs.readFileSync(file, "utf8"));
   for (const [key, value] of Object.entries(values)) {
@@ -360,8 +362,9 @@ export function saveLiveConfig(live, payload) {
 
 export function loadConfig(options = {}) {
   const cwd = options.cwd || process.cwd();
-  const env = loadDotEnv(cwd);
-  const file = options.providersPath || firstExisting(providersCandidates(cwd)) || (fs.existsSync(defaultExamplePath()) ? defaultExamplePath() : null);
+  const local = Boolean(options.local);
+  const env = loadDotEnv(cwd, local);
+  const file = options.providersPath || firstExisting(providersCandidates(cwd, local)) || (fs.existsSync(defaultExamplePath()) ? defaultExamplePath() : null);
   if (!file) throw new Error("No providers.json found. Run stingyroute init.");
   const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
   const validated = validateConfig(parsed);

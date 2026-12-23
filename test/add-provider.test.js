@@ -315,6 +315,7 @@ describe("add-provider", () => {
         target: "lab-local",
         search: "beta",
         cwd: dir,
+        local: true,
         log: (line) => lines.push(String(line)),
       });
       assert.deepEqual(
