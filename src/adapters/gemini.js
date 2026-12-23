@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import { cloneJson } from "../optimizer.js";
 import { joinUrl, requestUpstream, readStream } from "./http.js";
 import { applyThoughtSignatures, extractThoughtSignature } from "./openai.js";
@@ -133,7 +134,7 @@ export function geminiToOpenAI(gemini, model) {
     if (part.text) texts.push(part.text);
     if (part.functionCall) {
       const call = {
-        id: part.functionCall.id || `call_${toolCalls.length + 1}`,
+        id: part.functionCall.id || `call_${crypto.randomUUID()}`,
         type: "function",
         function: {
           name: part.functionCall.name,
@@ -181,7 +182,15 @@ export function geminiChunkToOpenAI(chunk, model, state) {
   const openai = geminiToOpenAI(chunk, model);
   const choice = openai.choices[0];
   const delta = { role: "assistant" };
-  if (choice.message.tool_calls) delta.tool_calls = choice.message.tool_calls;
+  if (choice.message.tool_calls) {
+    if (!state.toolCount) state.toolCount = 0;
+    delta.tool_calls = choice.message.tool_calls.map((call) => {
+      const indexed = { ...call, index: state.toolCount };
+      state.toolCount += 1;
+      return indexed;
+    });
+    state.sawToolCalls = true;
+  }
   if (choice.message.content) delta.content = choice.message.content;
   const done = Boolean(chunk?.candidates?.[0]?.finishReason);
   state.usage = openai.usage;
@@ -190,7 +199,7 @@ export function geminiChunkToOpenAI(chunk, model, state) {
     object: "chat.completion.chunk",
     created: openai.created,
     model,
-    choices: [{ index: 0, delta, finish_reason: done ? choice.finish_reason : null }],
+    choices: [{ index: 0, delta, finish_reason: done ? (state.sawToolCalls ? "tool_calls" : choice.finish_reason) : null }],
     usage: done ? openai.usage : undefined,
   };
 }
