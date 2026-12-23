@@ -156,7 +156,7 @@ export function openaiResponseToAnthropic(openai, model) {
     role: "assistant",
     model: model || openai?.model || "stingyroute",
     content,
-    stop_reason: message.tool_calls?.length || choice.finish_reason === "tool_calls" ? "tool_use" : "end_turn",
+    stop_reason: message.tool_calls?.length || choice.finish_reason === "tool_calls" ? "tool_use" : choice.finish_reason === "length" ? "max_tokens" : "end_turn",
     stop_sequence: null,
     usage: {
       input_tokens: usage.prompt_tokens || 0,
@@ -201,66 +201,3 @@ export function openaiJsonToAnthropicSse(anthropic) {
   return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
 }
 
-export function openaiChunkToAnthropicEvents(chunk, state) {
-  const events = [];
-  if (!state.started) {
-    state.started = true;
-    state.id = chunk.id || "msg_stingy";
-    events.push({
-      type: "message_start",
-      message: {
-        id: state.id,
-        type: "message",
-        role: "assistant",
-        model: chunk.model,
-        content: [],
-        stop_reason: null,
-        usage: { input_tokens: 0, output_tokens: 0 },
-      },
-    });
-  }
-  const delta = chunk?.choices?.[0]?.delta || {};
-  if (delta.content) {
-    if (!state.textStarted) {
-      state.textStarted = true;
-      events.push({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } });
-    }
-    events.push({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: delta.content } });
-  }
-  if (Array.isArray(delta.tool_calls)) {
-    for (const call of delta.tool_calls) {
-      const index = state.textStarted ? 1 : 0;
-      if (!state.toolStarted) {
-        state.toolStarted = true;
-        events.push({
-          type: "content_block_start",
-          index,
-          content_block: { type: "tool_use", id: call.id || "toolu_1", name: call.function?.name || "", input: {} },
-        });
-      }
-      if (call.function?.arguments) {
-        events.push({
-          type: "content_block_delta",
-          index,
-          delta: { type: "input_json_delta", partial_json: call.function.arguments },
-        });
-      }
-    }
-  }
-  const finish = chunk?.choices?.[0]?.finish_reason;
-  if (finish) {
-    if (state.textStarted) events.push({ type: "content_block_stop", index: 0 });
-    if (state.toolStarted) events.push({ type: "content_block_stop", index: state.textStarted ? 1 : 0 });
-    events.push({
-      type: "message_delta",
-      delta: { stop_reason: finish === "tool_calls" || state.toolStarted ? "tool_use" : "end_turn", stop_sequence: null },
-      usage: { output_tokens: chunk.usage?.completion_tokens || 0 },
-    });
-    events.push({ type: "message_stop" });
-  }
-  return events;
-}
-
-export function formatAnthropicSse(events) {
-  return events.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("");
-}

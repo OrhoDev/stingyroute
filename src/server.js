@@ -8,7 +8,7 @@ import { resolveApiKey, sanitizeConfig, saveLiveConfig } from "./config.js";
 import { imageCacheSize } from "./image-cache.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
-import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse, openaiChunkToAnthropicEvents, formatAnthropicSse } from "./adapters/anthropic-front.js";
+import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -324,23 +324,13 @@ async function handleChat(req, res, config, { anthropic }) {
     return;
   }
 
-  const events = iterateSse(sseText);
-  const sseState = {};
   if (anthropic) {
-    const frontState = {};
-    for (const event of events) {
-      const converted = result.convertChunk(event, sseState);
-      if (!converted || converted.done) continue;
-      res.write(formatAnthropicSse(openaiChunkToAnthropicEvents(converted.chunk, frontState)));
-    }
-    if (!frontState.started) {
-      const anthropicJson = openaiResponseToAnthropic(assembled, parsed.model);
-      res.end(openaiJsonToAnthropicSse(anthropicJson));
-      return;
-    }
-    res.end();
+    res.end(openaiJsonToAnthropicSse(openaiResponseToAnthropic(assembled, parsed.model)));
     return;
   }
+
+  const events = iterateSse(sseText);
+  const sseState = {};
 
   for (const event of events) {
     const converted = result.convertChunk(event, sseState);
