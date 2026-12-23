@@ -4,7 +4,7 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createProxyServer } from "../src/server.js";
+import { createProxyServer, listenProxy } from "../src/server.js";
 import { setStatePath, loadState, flushStateSync, resetMemoryForTests, setCooldown } from "../src/state.js";
 
 function listen(server) {
@@ -15,6 +15,18 @@ function listen(server) {
 
 function close(server) {
   return new Promise((resolve) => server.close(resolve));
+}
+
+function rawRequest(port, { path: reqPath = "/", headers = {} } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: "127.0.0.1", port, path: reqPath, headers }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode, text: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.on("error", reject);
+    req.end();
+  });
 }
 
 async function readJson(res) {
@@ -780,6 +792,26 @@ describe("server", () => {
     });
     assert.equal(streamed.status, 200);
     assert.match(await streamed.text(), /second/);
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+  });
+
+  it("requires PROXY_API_KEY on a non-loopback bind and accepts a non-local Host", async () => {
+    const first = await startMock((req, res) => res.end("{}"));
+    const second = await startMock((req, res) => res.end("{}"));
+    const open = makeConfig(first.port, second.port, { blobDir });
+    open.runtime.host = "0.0.0.0";
+    await assert.rejects(() => listenProxy(open), /PROXY_API_KEY/);
+
+    const locked = makeConfig(first.port, second.port, { blobDir, proxyApiKey: "sr_test_key_value_123456" });
+    locked.runtime.host = "0.0.0.0";
+    const proxy = createProxyServer(locked);
+    const port = await listen(proxy);
+    const denied = await rawRequest(port, { path: "/health", headers: { host: "example.test" } });
+    assert.equal(denied.status, 401);
+    const allowed = await rawRequest(port, { path: "/health", headers: { host: "example.test", authorization: "Bearer sr_test_key_value_123456" } });
+    assert.equal(allowed.status, 200);
     await close(proxy);
     await close(first.server);
     await close(second.server);
