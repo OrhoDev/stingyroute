@@ -137,4 +137,49 @@ describe("working-memory sweep", () => {
     assert.equal(free.body.messages[0].content, "IMMUTABLE SYSTEM RULE");
     assert.match(free.body.messages[2].content, /Superseded by later identical call to read_file/);
   });
+
+  it("does not supersede a successful call with a later call that only shares a URL", () => {
+    const messages = [
+      call("c1", "http_request", { url: "http://h/api", method: "GET" }),
+      tool("c1", "GET BODY the data"),
+      call("c2", "http_request", { url: "http://h/api", method: "DELETE" }),
+      tool("c2", "Error: forbidden", { is_error: true }),
+      tool("keep1", "recent-a"),
+      tool("keep2", "recent-b"),
+    ];
+    const swept = sweepWorkingMemory(messages, { blobDir, keepRecentToolMessages: 2 });
+    assert.equal(swept.messages[1].content, "GET BODY the data");
+    assert.equal(swept.memorySupersededCount, 0);
+  });
+
+  it("does not supersede a successful result with a later identical call that failed", () => {
+    const messages = [
+      call("c1", "read_file", { path: "a.js" }),
+      tool("c1", "full file contents"),
+      call("c2", "read_file", { path: "a.js" }),
+      tool("c2", "Error: busy", { is_error: true }),
+      tool("keep1", "recent-a"),
+      tool("keep2", "recent-b"),
+    ];
+    const swept = sweepWorkingMemory(messages, { blobDir, keepRecentToolMessages: 2 });
+    assert.equal(swept.messages[1].content, "full file contents");
+    assert.equal(swept.memorySupersededCount, 0);
+  });
+
+  it("does not collapse failed attempts that targeted different files", () => {
+    const messages = [
+      call("c1", "read_file", { path: "a.js" }),
+      tool("c1", "Error: missing a", { is_error: true }),
+      call("c2", "read_file", { path: "b.js" }),
+      tool("c2", "Error: missing b", { is_error: true }),
+      call("c3", "read_file", { path: "c.js" }),
+      tool("c3", "ok"),
+      tool("keep1", "recent-a"),
+      tool("keep2", "recent-b"),
+    ];
+    const swept = sweepWorkingMemory(messages, { blobDir, keepRecentToolMessages: 2 });
+    assert.equal(swept.messages[1].content, "Error: missing a");
+    assert.equal(swept.messages[3].content, "Error: missing b");
+    assert.equal(swept.memoryErrorsCollapsedCount, 0);
+  });
 });

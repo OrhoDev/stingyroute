@@ -58,14 +58,14 @@ function urlKey(args) {
 export function sameToolTarget(left, right) {
   if (!left || !right) return false;
   if (left.name !== right.name) return false;
-  if (canonicalArgs(left.arguments) === canonicalArgs(right.arguments)) return true;
-  const leftRange = rangeKey(left.arguments);
-  const rightRange = rangeKey(right.arguments);
-  if (leftRange && rightRange && leftRange === rightRange) return true;
-  const leftUrl = urlKey(left.arguments);
-  const rightUrl = urlKey(right.arguments);
-  if (leftUrl && rightUrl && leftUrl === rightUrl) return true;
-  return false;
+  return canonicalArgs(left.arguments) === canonicalArgs(right.arguments);
+}
+
+function attemptTarget(args) {
+  const parsed = parseArgs(args);
+  const target = parsed.path || parsed.file || parsed.filepath || parsed.target || parsed.url || parsed.href || parsed.command || parsed.cmd;
+  if (target != null && target !== "") return String(target);
+  return canonicalArgs(args);
 }
 
 function archiveBlob(raw, blobDir) {
@@ -172,6 +172,7 @@ export function sweepWorkingMemory(messages, options = {}) {
       const newer = toolTurns[j];
       if (!newer.call) continue;
       if (!sameToolTarget(older.call, newer.call)) continue;
+      if (isFailedToolOutput(next[newer.index])) continue;
       const original = contentToText(next[older.index].content);
       if (!original || original.startsWith("[Superseded by later identical call")) break;
       const hash = archiveBlob(original, blobDir);
@@ -191,6 +192,7 @@ export function sweepWorkingMemory(messages, options = {}) {
     attempts.push({
       index,
       name: call.name,
+      target: attemptTarget(call.arguments),
       failed: isFailedToolOutput(next[index]),
       assistantIndex: call.assistantIndex,
     });
@@ -204,9 +206,9 @@ export function sweepWorkingMemory(messages, options = {}) {
       continue;
     }
     let end = cursor;
-    while (end + 1 < attempts.length && attempts[end + 1].failed && attempts[end + 1].name === start.name) end += 1;
+    while (end + 1 < attempts.length && attempts[end + 1].failed && attempts[end + 1].name === start.name && attempts[end + 1].target === start.target) end += 1;
     const run = attempts.slice(cursor, end + 1);
-    const laterSuccess = attempts.slice(end + 1).some((item) => item.name === start.name && !item.failed);
+    const laterSuccess = attempts.slice(end + 1).some((item) => item.name === start.name && item.target === start.target && !item.failed);
     if (run.length >= 2 && laterSuccess) {
       run.forEach((item, offset) => {
         if (isProtectedIndex(next, item.index, protectedTools)) return;
