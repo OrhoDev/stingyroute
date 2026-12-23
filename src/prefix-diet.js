@@ -210,7 +210,8 @@ function cleanOpeningTag(tag) {
 }
 
 export function stripHtmlAttributeNoise(text) {
-  return String(text).replace(/<[a-zA-Z][^>]*>/g, (tag) => cleanOpeningTag(tag));
+  // Stopping at the next "<" keeps unclosed tags from rescanning the rest of the text.
+  return String(text).replace(/<[a-zA-Z][^<>]*>/g, (tag) => cleanOpeningTag(tag));
 }
 
 export function looksLikeBotChallenge(text) {

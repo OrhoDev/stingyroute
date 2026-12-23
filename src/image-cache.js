@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { stingyHome, ensureHome, atomicWriteJson, restrictDir } from "./config.js";
+import { redactSecrets } from "./redact.js";
 
 const DATA_IMAGE_RE = /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i;
 const DESCRIBE_PROMPT =
@@ -129,6 +130,7 @@ export function lookupCachedImage(key, maxEntries = 500) {
   pruneExpired(cache);
   if (cache.order.length !== before) saveImageCache(cache);
   const entry = cache.entries[key];
+  if (entry?.description) entry.description = redactSecrets(entry.description);
   if (!entry || entryExpired(entry)) {
     if (entry) {
       delete cache.entries[key];
@@ -147,7 +149,7 @@ export function lookupCachedImage(key, maxEntries = 500) {
 export function storeCachedImage(key, value, maxEntries = 500) {
   const cache = loadImageCache();
   cache.entries[key] = {
-    description: String(value.description || "").trim(),
+    description: redactSecrets(String(value.description || "").trim()),
     sidecarModel: value.sidecarModel || "",
     createdAt: value.createdAt || new Date().toISOString(),
     bytes: Number(value.bytes) || 0,
@@ -227,9 +229,7 @@ export function rawVisionRequested(headers = {}) {
 }
 
 export function sidecarRequested(headers = {}, runtime = {}) {
-  if (runtime.sidecar) return true;
-  const value = headers["x-stingy-sidecar"] ?? headers["X-Stingy-Sidecar"];
-  return String(value || "") === "1";
+  return runtime.sidecar === true;
 }
 
 export function shouldVisionOffload({ provider, profile, headers, runtime, settings }) {
@@ -237,7 +237,6 @@ export function shouldVisionOffload({ provider, profile, headers, runtime, setti
   if (rawVisionRequested(headers)) return false;
   if ((profile?.visionOffload || "off") !== "sidecar") return false;
   if (provider?.isFree !== false) return false;
-  if (settings?.allowFreeVisionSidecar === false) return false;
   return true;
 }
 
@@ -252,7 +251,7 @@ async function describeWithSidecar(slot, sidecar) {
     image: slot.part,
     source: slot.source,
   });
-  const description = String(result?.description || "").trim();
+  const description = redactSecrets(String(result?.description || "").trim());
   if (!description) throw new Error("empty sidecar description");
   return {
     description,
@@ -288,7 +287,7 @@ export async function applyVisionOffload(body, options = {}) {
     try {
       const cached = lookupCachedImage(key, maxEntries);
       if (cached?.description) {
-        const text = replacementText(key, cached.description);
+        const text = replacementText(key, redactSecrets(cached.description));
         replaceSlot(messages, slot, text);
         stats.imageCacheHits += 1;
         stats.imageTokensSavedEst += Math.max(0, originalTokens - estimateTokensFromText(text));
@@ -308,7 +307,7 @@ export async function applyVisionOffload(body, options = {}) {
         },
         maxEntries,
       );
-      const text = replacementText(key, described.description);
+      const text = replacementText(key, redactSecrets(described.description));
       replaceSlot(messages, slot, text);
       stats.imageTokensSavedEst += Math.max(0, originalTokens - estimateTokensFromText(text));
     } catch {

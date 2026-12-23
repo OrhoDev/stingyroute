@@ -47,11 +47,12 @@ export function openaiToGemini(body, provider) {
     });
   }
   const contents = [];
-  let systemInstruction = null;
+  const systemParts = [];
   const messages = Array.isArray(prepared.messages) ? prepared.messages : [];
   for (const msg of messages) {
     if (msg.role === "system" || msg.role === "developer") {
-      systemInstruction = { parts: [{ text: textOf(msg.content) }] };
+      const text = textOf(msg.content);
+      if (text) systemParts.push(text);
       continue;
     }
     if (msg.role === "tool") {
@@ -91,7 +92,7 @@ export function openaiToGemini(body, provider) {
   }
 
   const payload = { contents };
-  if (systemInstruction) payload.systemInstruction = systemInstruction;
+  if (systemParts.length) payload.systemInstruction = { parts: [{ text: systemParts.join("\n\n") }] };
   if (Array.isArray(prepared.tools) && prepared.tools.length) {
     payload.tools = [
       {

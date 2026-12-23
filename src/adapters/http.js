@@ -1,25 +1,43 @@
 import http from "node:http";
 import https from "node:https";
 
+export function splitSseBlocks(text) {
+  return String(text || "").split(/\r?\n\r?\n/);
+}
+
 export function joinUrl(base, suffix) {
   const left = String(base || "").replace(/\/+$/, "");
   const right = String(suffix || "").replace(/^\/+/, "");
   return `${left}/${right}`;
 }
 
+export function isOpenRouterUrl(url) {
+  try {
+    const host = new URL(String(url || "")).hostname;
+    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+  } catch {
+    return false;
+  }
+}
+
+// A failed read carries the status and partial body, so callers know a reply had started.
 export function readStream(res) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     res.on("data", (chunk) => chunks.push(chunk));
     res.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    res.on("error", reject);
+    res.on("error", (err) => {
+      err.upstreamStatus = res.statusCode;
+      err.partialText = Buffer.concat(chunks).toString("utf8");
+      reject(err);
+    });
   });
 }
 
 export function requestUpstream({ url, method = "POST", headers = {}, body, timeoutMs = 60000, signal }) {
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
-      reject(Object.assign(new Error("upstream aborted"), { code: "ABORT_ERR" }));
+      reject(Object.assign(new Error("upstream aborted"), { code: "ABORT_ERR", notSent: true }));
       return;
     }
     const parsed = new URL(url);

@@ -1,6 +1,6 @@
 {
   "name": "stingyroute",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "description": "Zero-dependency local LLM cost-saving proxy: free-tier TPM/TPD waterfall, cache-safe prefix alignment, DOM slimming, and loop breaker.",
   "type": "module",
   "bin": {
@@ -14,13 +14,24 @@
     "node": ">=20.0.0"
   },
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://origin.cursor.com/git/orho/stingyroute"
+  },
+  "homepage": "https://origin.cursor.com/git/orho/stingyroute",
+  "bugs": {
+    "url": "https://origin.cursor.com/git/orho/stingyroute"
+  },
   "files": [
     "bin",
     "src",
     "LICENSE",
     "README.md",
+    "REFERENCE.md",
     "providers.json.example",
-    ".env.example"
+    ".env.example",
+    "assets/logo.svg",
+    "start-stingyroute.bat"
   ],
   "keywords": [
     "llm",

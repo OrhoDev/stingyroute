@@ -3,11 +3,12 @@ import { requestUpstream, readStream } from "./adapters/http.js";
 import { loadState, reconcileRecentCost } from "./state.js";
 
 const MAX_PENDING = 50;
+const MAX_IN_FLIGHT = 3;
 const DEFAULT_DELAY_MS = 3000;
 const DEFAULT_TIMEOUT_MS = 8000;
 
 let pending = [];
-let pumping = false;
+let inFlight = 0;
 let delayMs = DEFAULT_DELAY_MS;
 let timeoutMs = DEFAULT_TIMEOUT_MS;
 let apiBase = "https://openrouter.ai/api/v1";
@@ -21,7 +22,7 @@ export function setReconcileOptionsForTests(options = {}) {
 
 export function resetReconcileForTests() {
   pending = [];
-  pumping = false;
+  inFlight = 0;
   delayMs = DEFAULT_DELAY_MS;
   timeoutMs = DEFAULT_TIMEOUT_MS;
   apiBase = "https://openrouter.ai/api/v1";
@@ -29,7 +30,7 @@ export function resetReconcileForTests() {
 }
 
 export function pendingReconcileCount() {
-  return pending.length + (pumping ? 1 : 0);
+  return pending.length + inFlight;
 }
 
 function sleep(ms) {
@@ -91,20 +92,18 @@ async function runJob(job) {
   reconcileRecentCost(loadState(), { generationId: job.generationId, actualCost: total });
 }
 
-async function pump() {
-  if (pumping) return;
-  pumping = true;
-  try {
-    while (pending.length) {
-      const job = pending.shift();
-      try {
-        await runJob(job);
-      } catch {
+function pump() {
+  while (pending.length && inFlight < MAX_IN_FLIGHT) {
+    const job = pending.shift();
+    inFlight += 1;
+    void runJob(job)
+      .catch(() => {
         // Best-effort lookup: never surface reconcile failures to the client.
-      }
-    }
-  } finally {
-    pumping = false;
+      })
+      .finally(() => {
+        inFlight -= 1;
+        pump();
+      });
   }
 }
 
@@ -116,11 +115,14 @@ export function maybeReconcileOpenRouterCost({ config, provider, usage, generati
     const id = String(generationId || usage?.id || "");
     if (!/^gen-/.test(id)) return;
     if (hasReportedCost(usage)) return;
-    if (pending.length >= MAX_PENDING) return;
+    if (pending.length + inFlight >= MAX_PENDING) {
+      console.error("[stingyroute] reconcile queue full; dropping generation lookup");
+      return;
+    }
     const apiKey = resolveApiKey(provider);
     if (!apiKey) return;
     pending.push({ generationId: id, apiKey });
-    void pump().catch(() => {});
+    pump();
   } catch {
     // Enqueue must never throw into the request path.
   }

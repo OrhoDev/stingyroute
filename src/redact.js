@@ -8,6 +8,9 @@ const SECRET_PATTERNS = [
   /(?<![A-Za-z0-9_-])gh[pousr]_[A-Za-z0-9]{20,}/g,
   /(?<![A-Za-z0-9_-])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g,
   /(?<![A-Za-z0-9_-])Authorization:\s*Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
+  /(?<![A-Za-z0-9_-])Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
+  /(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{20,}/g,
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
 ];
 
 export function redactSecrets(text) {

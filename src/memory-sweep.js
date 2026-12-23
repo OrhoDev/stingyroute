@@ -97,15 +97,21 @@ function assistantToolCalls(msg) {
   return calls;
 }
 
-function indexToolCalls(messages) {
-  const byId = new Map();
+// Clients may reuse a call ID such as call_0 on every turn, so each tool result is
+// matched to the nearest preceding call with that ID, not the last one in the history.
+function matchToolCalls(messages) {
+  const latest = new Map();
+  const matched = new Array(messages.length).fill(null);
   messages.forEach((msg, index) => {
-    if (msg?.role !== "assistant") return;
-    for (const call of assistantToolCalls(msg)) {
-      if (call.id) byId.set(call.id, { ...call, assistantIndex: index });
+    if (msg?.role === "assistant") {
+      for (const call of assistantToolCalls(msg)) {
+        if (call.id) latest.set(call.id, { ...call, assistantIndex: index });
+      }
+    } else if (msg?.role === "tool" && msg.tool_call_id) {
+      matched[index] = latest.get(msg.tool_call_id) || null;
     }
   });
-  return byId;
+  return matched;
 }
 
 export function isFailedToolOutput(msg) {
@@ -156,12 +162,12 @@ export function sweepWorkingMemory(messages, options = {}) {
   const next = messages.map((msg) => ({ ...msg }));
   const protectedTools = recentToolIndexes(next, keep);
   for (const index of options.referenced || []) protectedTools.add(index);
-  const calls = indexToolCalls(next);
+  const calls = matchToolCalls(next);
 
   const toolTurns = [];
   next.forEach((msg, index) => {
     if (msg?.role !== "tool") return;
-    const call = calls.get(msg.tool_call_id) || null;
+    const call = calls[index];
     toolTurns.push({ index, msg, call });
   });
 
@@ -187,7 +193,7 @@ export function sweepWorkingMemory(messages, options = {}) {
   const attempts = [];
   next.forEach((msg, index) => {
     if (msg?.role !== "tool") return;
-    const call = calls.get(msg.tool_call_id);
+    const call = calls[index];
     if (!call) return;
     attempts.push({
       index,

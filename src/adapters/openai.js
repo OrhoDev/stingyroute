@@ -1,5 +1,5 @@
 import { cloneJson, sortKeysDeep } from "../optimizer.js";
-import { joinUrl, requestUpstream, readStream } from "./http.js";
+import { joinUrl, requestUpstream, readStream, splitSseBlocks, isOpenRouterUrl } from "./http.js";
 
 const THOUGHT_SIGNATURE_LIMIT = 2000;
 const THOUGHT_SIGNATURE_TTL_MS = 60 * 60 * 1000;
@@ -172,8 +172,31 @@ function mergeSystemIntoUser(messages) {
   return rest;
 }
 
+const FREE_ROUTING_FIELDS = ["models", "route", "plugins", "provider", "transforms", "web_search_options"];
+// OpenRouter provider preferences that only narrow where a request may go.
+const NARROWING_PROVIDER_KEYS = ["data_collection", "zdr", "only", "ignore", "order", "allow_fallbacks", "require_parameters", "quantizations", "max_price", "enforce_distillable_text"];
+
+function stripPaidRouting(next, provider) {
+  const preferences = next.provider;
+  for (const field of FREE_ROUTING_FIELDS) delete next[field];
+  if (isOpenRouterUrl(provider.baseUrl) && preferences && typeof preferences === "object") {
+    const kept = Object.fromEntries(Object.entries(preferences).filter(([key]) => NARROWING_PROVIDER_KEYS.includes(key)));
+    if (Object.keys(kept).length) next.provider = kept;
+  }
+  // Server tools (openrouter:web_search and friends) are billed per use.
+  if (Array.isArray(next.tools)) {
+    const tools = next.tools.filter((tool) => !String(tool?.type || "").startsWith("openrouter:"));
+    if (tools.length !== next.tools.length) {
+      if (tools.length) next.tools = tools;
+      else delete next.tools;
+      if (!tools.length || String(next.tool_choice?.type || "").startsWith("openrouter:")) delete next.tool_choice;
+    }
+  }
+}
+
 export function prepareOpenAIBody(body, provider, profile) {
   let next = stripNamedFields(body, provider.stripFields || []);
+  if (provider.isFree === true) stripPaidRouting(next, provider);
   if ((provider.stripFields || []).includes("messages[].name") || (provider.stripFields || []).length) {
     if (body.n !== undefined || next.n !== undefined) next.n = 1;
   }
@@ -262,7 +285,7 @@ export function normalizeOpenAIJson(json) {
 export function normalizeOpenAISse(text) {
   const seenTools = new Map();
   const source = String(text || "");
-  const blocks = source.split(/\n\n/);
+  const blocks = splitSseBlocks(source);
   const out = [];
   for (const block of blocks) {
     if (!block.trim()) continue;

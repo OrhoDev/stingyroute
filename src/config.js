@@ -27,7 +27,99 @@ export const DEFAULT_SETTINGS = {
   reconcileOpenRouterCosts: true,
   globalFreeTierMode: "profile",
   allowFreeVisionSidecar: true,
+  allowFreeVisionSidecarOnPaidOnly: false,
+  unknownModelBehavior: "error",
+  passthroughRouting: true,
+  passthroughCompression: "light",
+  passthroughOutputStyle: "off",
 };
+
+export const DEFAULT_OPENROUTER_PREFIX_MAP = {
+  "claude-": "anthropic/",
+  "gpt-": "openai/",
+  "gpt-oss-": "openai/",
+  "o1-": "openai/",
+  "o3-": "openai/",
+  "o4-": "openai/",
+  "gemini-": "google/",
+  "grok-": "x-ai/",
+  "deepseek-": "deepseek/",
+  "llama-": "meta-llama/",
+  "qwen-": "qwen/",
+  "mistral-": "mistralai/",
+};
+
+export const DEFAULT_PROVIDER_PREFIXES = {
+  "anthropic-paid": ["claude-"],
+  "anthropic-haiku": ["claude-"],
+  "openai-paid": ["gpt-", "o1-", "o3-", "o4-"],
+  "gemini-free": ["gemini-"],
+  "gemini-pro": ["gemini-"],
+  "deepseek-paid": ["deepseek-"],
+};
+
+export function builtInFreeProfile(auto) {
+  const waterfall = Array.isArray(auto?.waterfall) ? auto.waterfall.filter((id) => typeof id === "string" && id) : [];
+  return {
+    compression: "aggressive",
+    dailyBudgetUsd: 0,
+    excludeTrainingFree: false,
+    requireVision: false,
+    defaultReasoningEffort: null,
+    outputStyle: "terse",
+    visionOffload: "off",
+    routingMode: "free-only",
+    waterfall,
+  };
+}
+
+const PASSTHROUGH_COMPRESSION = new Set(["off", "light", "aggressive"]);
+const PASSTHROUGH_OUTPUT_STYLES = new Set(["off", "terse"]);
+const UNSAFE_MAP_KEYS = new Set(["__proto__", "constructor", "prototype", "*", "*/*"]);
+
+function isOpenRouterProvider(provider) {
+  try {
+    const host = new URL(String(provider?.baseUrl || "")).hostname;
+    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+  } catch {
+    return false;
+  }
+}
+
+function validatePassthroughPrefixMap(provider) {
+  const map = provider?.passthroughPrefixMap;
+  if (map == null) return;
+  if (provider?.isFree === true) {
+    throw new Error(`provider ${provider.id} passthroughPrefixMap is not allowed on free providers`);
+  }
+  if (!map || typeof map !== "object" || Array.isArray(map)) {
+    throw new Error(`provider ${provider.id} passthroughPrefixMap must be an object`);
+  }
+  for (const from of Object.getOwnPropertyNames(map)) {
+    const to = map[from];
+    if (!from || UNSAFE_MAP_KEYS.has(from) || typeof to !== "string" || !to || UNSAFE_MAP_KEYS.has(to) || to.includes("*")) {
+      throw new Error(`provider ${provider.id} passthroughPrefixMap has an invalid mapping`);
+    }
+  }
+}
+
+export function openRouterModelsCachePath() {
+  return path.join(stingyHome(), "openrouter-models.json");
+}
+
+export function readOpenRouterModelCache(config) {
+  const runtime = config?.runtime?.openRouterModels;
+  if (Array.isArray(runtime)) return runtime.filter((id) => typeof id === "string" && id);
+  try {
+    const parsed = JSON.parse(fs.readFileSync(openRouterModelsCachePath(), "utf8"));
+    const models = Array.isArray(parsed) ? parsed : parsed?.models;
+    return Array.isArray(models) ? models.filter((id) => typeof id === "string" && id) : [];
+  } catch {
+    return [];
+  }
+}
+
+const UNKNOWN_MODEL_BEHAVIORS = new Set(["error", "auto"]);
 
 const ROUTING_MODES = new Set(["free-first", "free-only", "paid-only"]);
 const GLOBAL_FREE_TIER_MODES = new Set(["profile", "free-only", "paid-only"]);
@@ -98,6 +190,52 @@ export function defaultExamplePath() {
   return path.join(ROOT, "providers.json.example");
 }
 
+export function applyInitProviderSelection(example, keys = {}, { enableOllama = false, modeAnswer = "" } = {}) {
+  example.settings = example.settings || {};
+  example.settings.globalFreeTierMode = modeAnswer === "2" ? "free-only" : modeAnswer === "3" ? "paid-only" : "profile";
+  const enabledByKey = {
+    "gemini-free": Boolean(keys.GEMINI_API_KEY),
+    "vaaya-free": Boolean(keys.VAAYA_API_KEY),
+    "vaaya-vision-free": Boolean(keys.VAAYA_API_KEY),
+    "groq-free": Boolean(keys.GROQ_API_KEY),
+    "openrouter-free": Boolean(keys.OPENROUTER_API_KEY),
+    "openrouter-paid": Boolean(keys.OPENROUTER_API_KEY),
+    "deepseek-paid": Boolean(keys.DEEPSEEK_API_KEY),
+    "anthropic-paid": Boolean(keys.ANTHROPIC_API_KEY),
+    "anthropic-haiku": Boolean(keys.ANTHROPIC_API_KEY),
+    "ollama-local": Boolean(enableOllama),
+  };
+  example.providers = (example.providers || []).map((provider) => ({
+    ...provider,
+    enabled: Boolean(enabledByKey[provider.id]),
+  }));
+  if (enabledByKey["deepseek-paid"]) {
+    for (const name of ["auto", "auto-terse", "cheap-fast", "browser"]) {
+      const profile = example.profiles?.[name];
+      if (profile && Array.isArray(profile.waterfall) && !profile.waterfall.includes("deepseek-paid")) {
+        profile.waterfall.push("deepseek-paid");
+      }
+    }
+  }
+  if (enabledByKey["anthropic-paid"]) {
+    // Anthropic is expensive: add it only to profiles the other keys leave with no usable provider.
+    const byId = new Map(example.providers.map((provider) => [provider.id, provider]));
+    for (const profile of Object.values(example.profiles || {})) {
+      if (!profile || !Array.isArray(profile.waterfall)) continue;
+      const globalMode = example.settings.globalFreeTierMode;
+      const mode = globalMode === "profile" ? profile.routingMode || "free-first" : globalMode;
+      if (mode === "free-only") continue;
+      const usable = profile.waterfall.some((id) => {
+        const provider = byId.get(id);
+        if (!provider?.enabled || (mode === "paid-only" && provider.isFree)) return false;
+        return !profile.requireVision || provider.supportsVision;
+      });
+      if (!usable) profile.waterfall.push("anthropic-paid");
+    }
+  }
+  return example;
+}
+
 export function validateConfig(raw) {
   if (!raw || typeof raw !== "object") throw new Error("providers.json must be an object");
   const settings = { ...DEFAULT_SETTINGS, ...(raw.settings || {}) };
@@ -122,6 +260,11 @@ export function validateConfig(raw) {
     throw new Error("settings.reconcileOpenRouterCosts must be a boolean");
   }
   settings.reconcileOpenRouterCosts = settings.reconcileOpenRouterCosts !== false;
+  if (raw.settings && Object.prototype.hasOwnProperty.call(raw.settings, "globalFreeTierMode")) {
+    if (raw.settings.globalFreeTierMode == null || raw.settings.globalFreeTierMode === "") {
+      throw new Error('settings.globalFreeTierMode must be "profile", "free-only", or "paid-only"');
+    }
+  }
   if (settings.globalFreeTierMode == null || settings.globalFreeTierMode === "") settings.globalFreeTierMode = "profile";
   if (!GLOBAL_FREE_TIER_MODES.has(settings.globalFreeTierMode)) {
     throw new Error('settings.globalFreeTierMode must be "profile", "free-only", or "paid-only"');
@@ -130,6 +273,26 @@ export function validateConfig(raw) {
     throw new Error("settings.allowFreeVisionSidecar must be a boolean");
   }
   settings.allowFreeVisionSidecar = settings.allowFreeVisionSidecar !== false;
+  if (settings.allowFreeVisionSidecarOnPaidOnly != null && typeof settings.allowFreeVisionSidecarOnPaidOnly !== "boolean") {
+    throw new Error("settings.allowFreeVisionSidecarOnPaidOnly must be a boolean");
+  }
+  settings.allowFreeVisionSidecarOnPaidOnly = settings.allowFreeVisionSidecarOnPaidOnly === true;
+  if (settings.unknownModelBehavior == null || settings.unknownModelBehavior === "") settings.unknownModelBehavior = "error";
+  if (!UNKNOWN_MODEL_BEHAVIORS.has(settings.unknownModelBehavior)) {
+    throw new Error('settings.unknownModelBehavior must be "error" or "auto"');
+  }
+  if (settings.passthroughRouting != null && typeof settings.passthroughRouting !== "boolean") {
+    throw new Error("settings.passthroughRouting must be a boolean");
+  }
+  settings.passthroughRouting = settings.passthroughRouting !== false;
+  if (settings.passthroughCompression == null || settings.passthroughCompression === "") settings.passthroughCompression = "light";
+  if (!PASSTHROUGH_COMPRESSION.has(settings.passthroughCompression)) {
+    throw new Error('settings.passthroughCompression must be "off", "light", or "aggressive"');
+  }
+  if (settings.passthroughOutputStyle == null || settings.passthroughOutputStyle === "") settings.passthroughOutputStyle = "off";
+  if (!PASSTHROUGH_OUTPUT_STYLES.has(settings.passthroughOutputStyle)) {
+    throw new Error('settings.passthroughOutputStyle must be "off" or "terse"');
+  }
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -147,6 +310,52 @@ export function validateConfig(raw) {
     if (!provider.baseUrl || !provider.model) {
       throw new Error(`provider ${provider.id} needs baseUrl and model`);
     }
+    if (provider.modelPrefixes == null) provider.modelPrefixes = [];
+    if (!Array.isArray(provider.modelPrefixes) || provider.modelPrefixes.some((item) => typeof item !== "string" || !item)) {
+      throw new Error(`provider ${provider.id} modelPrefixes must be an array of non-empty strings`);
+    }
+    if (provider.modelPrefixes.length === 0 && DEFAULT_PROVIDER_PREFIXES[provider.id]) {
+      provider.modelPrefixes = DEFAULT_PROVIDER_PREFIXES[provider.id].slice();
+    }
+    if (provider.freeModels != null) {
+      if (!Array.isArray(provider.freeModels) || provider.freeModels.some((item) => typeof item !== "string" || !item)) {
+        throw new Error(`provider ${provider.id} freeModels must be an array of non-empty strings`);
+      }
+    }
+    if (provider.modelPrices != null) {
+      if (!provider.modelPrices || typeof provider.modelPrices !== "object" || Array.isArray(provider.modelPrices)) {
+        throw new Error(`provider ${provider.id} modelPrices must be an object`);
+      }
+      for (const [model, rates] of Object.entries(provider.modelPrices)) {
+        if (!model || model === "__proto__" || model === "constructor" || model === "prototype") {
+          throw new Error(`provider ${provider.id} modelPrices has an invalid model name`);
+        }
+        if (!rates || typeof rates !== "object" || Array.isArray(rates)) {
+          throw new Error(`provider ${provider.id} modelPrices.${model} must be an object`);
+        }
+        for (const field of ["inputCostPer1M", "outputCostPer1M", "cachedInputCostPer1M"]) {
+          if (rates[field] == null && field === "cachedInputCostPer1M") continue;
+          const value = Number(rates[field]);
+          if (!Number.isFinite(value) || value < 0) {
+            throw new Error(`provider ${provider.id} modelPrices.${model}.${field} must be a non-negative number`);
+          }
+        }
+      }
+    }
+    if (provider.freeSuffix != null && typeof provider.freeSuffix !== "boolean") {
+      throw new Error(`provider ${provider.id} freeSuffix must be a boolean`);
+    }
+    validatePassthroughPrefixMap(provider);
+    if (
+      provider.passthroughPrefixMap == null
+      && provider.isFree !== true
+      && isOpenRouterProvider(provider)
+    ) {
+      provider.passthroughPrefixMap = { ...DEFAULT_OPENROUTER_PREFIX_MAP };
+    }
+  }
+  if (!Object.hasOwn(raw.profiles, "free")) {
+    raw.profiles.free = builtInFreeProfile(raw.profiles.auto);
   }
   for (const [name, profile] of Object.entries(raw.profiles)) {
     if (!Array.isArray(profile.waterfall) || profile.waterfall.length === 0) {
@@ -329,6 +538,11 @@ export function mergeEditableConfig(live, payload) {
   settings.compactAtTokens = nonNegative(settings.compactAtTokens ?? 80000, "settings.compactAtTokens");
   settings.visionSidecarProfile = String(settings.visionSidecarProfile || "cheap-vision");
   settings.reconcileOpenRouterCosts = settings.reconcileOpenRouterCosts !== false;
+  if (payload.settings && Object.prototype.hasOwnProperty.call(payload.settings, "globalFreeTierMode")) {
+    if (payload.settings.globalFreeTierMode == null || payload.settings.globalFreeTierMode === "") {
+      throw new Error('settings.globalFreeTierMode must be "profile", "free-only", or "paid-only"');
+    }
+  }
   if (settings.globalFreeTierMode == null || settings.globalFreeTierMode === "") settings.globalFreeTierMode = "profile";
   if (!GLOBAL_FREE_TIER_MODES.has(settings.globalFreeTierMode)) {
     throw new Error('settings.globalFreeTierMode must be "profile", "free-only", or "paid-only"');
@@ -339,6 +553,38 @@ export function mergeEditableConfig(live, payload) {
     }
   }
   settings.allowFreeVisionSidecar = settings.allowFreeVisionSidecar !== false;
+  if (Object.prototype.hasOwnProperty.call(payload.settings || {}, "allowFreeVisionSidecarOnPaidOnly")) {
+    if (typeof payload.settings.allowFreeVisionSidecarOnPaidOnly !== "boolean") {
+      throw new Error("settings.allowFreeVisionSidecarOnPaidOnly must be a boolean");
+    }
+  }
+  settings.allowFreeVisionSidecarOnPaidOnly = settings.allowFreeVisionSidecarOnPaidOnly === true;
+  if (settings.unknownModelBehavior == null || settings.unknownModelBehavior === "") settings.unknownModelBehavior = "error";
+  if (!UNKNOWN_MODEL_BEHAVIORS.has(settings.unknownModelBehavior)) {
+    throw new Error('settings.unknownModelBehavior must be "error" or "auto"');
+  }
+  if (Object.prototype.hasOwnProperty.call(payload.settings || {}, "passthroughRouting") && typeof payload.settings.passthroughRouting !== "boolean") {
+    throw new Error("settings.passthroughRouting must be a boolean");
+  }
+  settings.passthroughRouting = settings.passthroughRouting !== false;
+  if (Object.prototype.hasOwnProperty.call(payload.settings || {}, "passthroughCompression")) {
+    if (!PASSTHROUGH_COMPRESSION.has(payload.settings.passthroughCompression)) {
+      throw new Error('settings.passthroughCompression must be "off", "light", or "aggressive"');
+    }
+  }
+  if (settings.passthroughCompression == null || settings.passthroughCompression === "") settings.passthroughCompression = "light";
+  if (!PASSTHROUGH_COMPRESSION.has(settings.passthroughCompression)) {
+    throw new Error('settings.passthroughCompression must be "off", "light", or "aggressive"');
+  }
+  if (Object.prototype.hasOwnProperty.call(payload.settings || {}, "passthroughOutputStyle")) {
+    if (!PASSTHROUGH_OUTPUT_STYLES.has(payload.settings.passthroughOutputStyle)) {
+      throw new Error('settings.passthroughOutputStyle must be "off" or "terse"');
+    }
+  }
+  if (settings.passthroughOutputStyle == null || settings.passthroughOutputStyle === "") settings.passthroughOutputStyle = "off";
+  if (!PASSTHROUGH_OUTPUT_STYLES.has(settings.passthroughOutputStyle)) {
+    throw new Error('settings.passthroughOutputStyle must be "off" or "terse"');
+  }
   if (!["free-only", "milestone", "off"].includes(settings.memorySweep || "free-only")) {
     throw new Error('settings.memorySweep must be "free-only", "milestone", or "off"');
   }
@@ -364,6 +610,22 @@ export function mergeEditableConfig(live, payload) {
       next.model = model;
     }
     if (item.enabled != null) next.enabled = Boolean(item.enabled);
+    if (Object.prototype.hasOwnProperty.call(item, "modelPrefixes")) {
+      if (!Array.isArray(item.modelPrefixes) || item.modelPrefixes.some((prefix) => typeof prefix !== "string" || !prefix)) {
+        throw new Error(`provider ${item.id} modelPrefixes must be an array of non-empty strings`);
+      }
+      next.modelPrefixes = item.modelPrefixes.slice();
+    }
+    if (Object.prototype.hasOwnProperty.call(item, "freeModels")) {
+      if (!Array.isArray(item.freeModels) || item.freeModels.some((model) => typeof model !== "string" || !model)) {
+        throw new Error(`provider ${item.id} freeModels must be an array of non-empty strings`);
+      }
+      next.freeModels = item.freeModels.slice();
+    }
+    if (Object.prototype.hasOwnProperty.call(item, "passthroughPrefixMap")) {
+      next.passthroughPrefixMap = item.passthroughPrefixMap;
+      validatePassthroughPrefixMap(next);
+    }
     for (const field of ["rpmLimit", "tpmLimit", "rpdLimit", "tpdLimit"]) {
       if (Object.prototype.hasOwnProperty.call(item, field)) {
         next[field] = nonNegative(item[field], `provider ${item.id} ${field}`, { allowNull: true });
@@ -421,15 +683,51 @@ export function mergeEditableConfig(live, payload) {
   return validateConfig({ settings, profiles, providers });
 }
 
+function readProvidersFile(file) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
+  return validateConfig(JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
+}
+
+// Put back providers that reached the file after the dashboard loaded it, so a save
+// from a stale dashboard cannot delete them or drop them from a waterfall.
+function keepUnseenProviders(validated, disk, seenIds) {
+  if (!disk) return;
+  const unseen = disk.providers.filter((provider) => !seenIds.has(provider.id));
+  if (!unseen.length) return;
+  const unseenIds = new Set(unseen.map((provider) => provider.id));
+  for (const provider of unseen) {
+    if (!validated.providers.some((item) => item.id === provider.id)) validated.providers.push(provider);
+  }
+  for (const [name, diskProfile] of Object.entries(disk.profiles)) {
+    const profile = validated.profiles[name];
+    if (!profile || !Array.isArray(diskProfile.waterfall)) continue;
+    diskProfile.waterfall.forEach((id, index) => {
+      if (!unseenIds.has(id) || profile.waterfall.includes(id)) return;
+      profile.waterfall.splice(Math.min(index, profile.waterfall.length), 0, id);
+    });
+  }
+}
+
 export function saveLiveConfig(live, payload) {
-  const validated = mergeEditableConfig(live, payload);
   const file = writableProvidersPath(live);
-  const disk = {
+  const disk = readProvidersFile(file);
+  const seenIds = new Set(live.providers.map((provider) => provider.id));
+  const base = disk ? { ...disk, runtime: live.runtime } : live;
+  const validated = mergeEditableConfig(base, payload);
+  keepUnseenProviders(validated, disk, seenIds);
+  validateConfig(validated);
+  const out = {
     settings: validated.settings,
     profiles: validated.profiles,
     providers: validated.providers,
   };
-  atomicWriteJson(file, disk);
+  atomicWriteJson(file, out);
   applyConfig(live, { ...validated, runtime: { providersPath: file } });
   return sanitizeConfig(live);
 }

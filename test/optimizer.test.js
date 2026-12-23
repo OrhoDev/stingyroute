@@ -397,4 +397,56 @@ describe("optimizer", () => {
     const out = optimizeText(source, { contentKind: "file", blobDir });
     assert.equal(out.text, source);
   });
+
+  it("redacts secrets in tool-call arguments for training free providers only", () => {
+    const key = ["sk", "proj", "AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHH1234"].join("-");
+    const args = JSON.stringify({ path: ".env", content: `K=${key}` });
+    const messages = [
+      { role: "user", content: "write it" },
+      { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "write_file", arguments: args } }] },
+      { role: "tool", tool_call_id: "c1", content: "ok" },
+      { role: "assistant", content: [{ type: "tool_use", id: "c2", name: "run", input: { env: { TOKEN: key } } }] },
+    ];
+    const run = (provider) => optimizeRequest({ messages }, provider, { ...settings, historyTruncation: "off" }, { compression: "off" }, { blobSpilloverDir: blobDir });
+    const free = run({ isFree: true, mayLogOrTrain: true });
+    const freeArgs = free.body.messages[1].tool_calls[0].function.arguments;
+    assert.equal(freeArgs.includes(key), false);
+    assert.equal(JSON.parse(freeArgs).path, ".env");
+    assert.equal(JSON.stringify(free.body.messages[3]).includes(key), false);
+    assert.equal(free.cuts.secrets >= 2, true);
+    const paid = run({ isFree: false, mayLogOrTrain: false });
+    assert.equal(paid.body.messages[1].tool_calls[0].function.arguments, args);
+  });
+
+  it("saves redacted blobs when redaction is on and raw blobs otherwise", () => {
+    const key = ["sk", "proj", "AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHH1234"].join("-");
+    const blobText = (id) => fs.readFileSync(path.join(blobDir, `${id}.txt`), "utf8");
+    const rows = Array.from({ length: 400 }, (_, i) => `row ${i} value ${i * 7919}`).join("\n");
+    const long = `token ${key}\n${rows}`;
+
+    const clipped = optimizeText(long, { contentKind: "log", blobDir, maxChars: 500 });
+    assert.equal(blobText(clipped.blobId).includes(key), false);
+    const raw = optimizeText(long, { contentKind: "log", blobDir, maxChars: 500, redact: false });
+    assert.equal(blobText(raw.blobId).includes(key), true);
+    const challenge = optimizeText(`<html><body>Just a moment... cf-browser-verification ${key}</body></html>`, { contentKind: "dom", blobDir });
+    const challengeId = challenge.text.match(/blob:([0-9a-f]{16})/)?.[1];
+    assert.equal(Boolean(challengeId), true);
+    assert.equal(blobText(challengeId).includes(key), false);
+
+    const messages = [
+      { role: "user", content: "run" },
+      { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "run_command", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "c1", content: long },
+      { role: "assistant", content: "done" },
+      { role: "user", content: "again" },
+      { role: "assistant", content: null, tool_calls: [{ id: "c2", type: "function", function: { name: "run_command", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "c2", content: "short" },
+    ];
+    const spillId = (result) => JSON.stringify(result.body).match(/blob:([0-9a-f]{16}|sizing)/)?.[1];
+    const freeSettings = { ...settings, olderToolMaxChars: 300, keepRecentToolMessages: 1 };
+    const free = optimizeRequest({ messages }, { isFree: true, mayLogOrTrain: true }, freeSettings, { compression: "aggressive" }, { blobSpilloverDir: blobDir });
+    assert.equal(blobText(spillId(free)).includes(key), false);
+    const paid = optimizeRequest({ messages }, { isFree: false, mayLogOrTrain: false }, { ...freeSettings, historyTruncation: "always" }, { compression: "aggressive" }, { blobSpilloverDir: blobDir });
+    assert.equal(blobText(spillId(paid)).includes(key), true);
+  });
 });

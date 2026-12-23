@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>StingyRoute</title>
-  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32' fill='none'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='%23111419' stroke='%238b949e' stroke-width='1.3'/%3E%3Cpath d='M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6' stroke='%238b949e' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <link rel="icon" href="/favicon.ico" sizes="48x48" />
   <link rel="icon" href="/favicon.png" type="image/png" sizes="32x32" />
   <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
@@ -30,7 +30,7 @@
       display: flex; justify-content: space-between; align-items: center; gap: 12px;
     }
     .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
-    .brand img { width: 28px; height: 28px; display: block; }
+    .brand svg { width: 20px; height: 20px; display: block; flex: 0 0 auto; }
     h1 { margin: 0; font-size: 22px; font-weight: 400; }
     .meta { color: var(--text-muted); font-size: 13px; margin-top: 2px; }
     .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
@@ -147,7 +147,7 @@
   <main>
     <header>
       <div class="brand">
-        <img src="/icon.svg" width="28" height="28" alt="" />
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="20" height="20" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="12.5" fill="#111419" stroke="#8b949e" stroke-width="1.3"/><path d="M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6" stroke="#8b949e" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <div>
           <h1>StingyRoute</h1>
           <div class="meta" id="clock">—</div>
@@ -239,6 +239,9 @@
             <div class="cfg-field"><label for="setImageCacheMax">imageCacheMaxEntries</label><input id="setImageCacheMax" type="number" min="1" step="1" /></div>
             <div class="cfg-field"><label for="setSidecarProfile">visionSidecarProfile</label><input id="setSidecarProfile" type="text" /></div>
             <label class="cfg-check"><input id="setAllowFreeVisionSidecar" type="checkbox" /> allowFreeVisionSidecar</label>
+            <label class="cfg-check"><input id="setAllowFreeVisionSidecarOnPaidOnly" type="checkbox" /> allowFreeVisionSidecarOnPaidOnly</label>
+            <div class="cfg-field"><label for="setUnknownModel">unknownModelBehavior</label><select id="setUnknownModel"></select></div>
+            <label class="cfg-check"><input id="setPassthrough" type="checkbox" /> passthroughRouting</label>
           </div>
           <p class="meta">maxRequestCostUsd checks uncached worst-case input cost. Leave it blank to keep the cap off. Do not set it too low on large cached threads.</p>
         </div>
@@ -364,7 +367,8 @@
     function routeLabel(row) {
       if (row.status === "budget_capped") return `${row.agent}/${row.profile} · CAPPED`;
       const path = Array.isArray(row.route) && row.route.length ? row.route : [row.provider].filter(Boolean);
-      return `${row.agent}/${row.profile} · ${path.join(" ↪ ")}`;
+      const failed = row.status === "failed" ? " · FAILED" : "";
+      return `${row.agent}/${row.profile} · ${path.join(" ↪ ")}${failed}`;
     }
     function reasonText(items) {
       if (!Array.isArray(items) || !items.length) return "—";
@@ -504,6 +508,9 @@
       configDraft.settings.imageCacheMaxEntries = Number(document.getElementById("setImageCacheMax").value);
       configDraft.settings.visionSidecarProfile = document.getElementById("setSidecarProfile").value || "cheap-vision";
       configDraft.settings.allowFreeVisionSidecar = document.getElementById("setAllowFreeVisionSidecar").checked;
+      configDraft.settings.allowFreeVisionSidecarOnPaidOnly = document.getElementById("setAllowFreeVisionSidecarOnPaidOnly").checked;
+      configDraft.settings.unknownModelBehavior = document.getElementById("setUnknownModel").value || "error";
+      configDraft.settings.passthroughRouting = document.getElementById("setPassthrough").checked;
     }
     function syncProvidersFromForm() {
       if (!configDraft) return;
@@ -772,6 +779,9 @@
       document.getElementById("setImageCacheMax").value = settings.imageCacheMaxEntries ?? 500;
       document.getElementById("setSidecarProfile").value = settings.visionSidecarProfile || "cheap-vision";
       document.getElementById("setAllowFreeVisionSidecar").checked = settings.allowFreeVisionSidecar !== false;
+      document.getElementById("setAllowFreeVisionSidecarOnPaidOnly").checked = settings.allowFreeVisionSidecarOnPaidOnly === true;
+      fillSelect(document.getElementById("setUnknownModel"), ["error", "auto"], settings.unknownModelBehavior || "error");
+      document.getElementById("setPassthrough").checked = settings.passthroughRouting !== false;
     }
     function renderConfig() {
       if (!configDraft) return;
@@ -811,8 +821,10 @@
           compactAtTokens: configDraft.settings.compactAtTokens,
           imageCacheMaxEntries: configDraft.settings.imageCacheMaxEntries,
           visionSidecarProfile: configDraft.settings.visionSidecarProfile,
-          globalFreeTierMode: configDraft.settings.globalFreeTierMode || "profile",
           allowFreeVisionSidecar: configDraft.settings.allowFreeVisionSidecar !== false,
+          allowFreeVisionSidecarOnPaidOnly: configDraft.settings.allowFreeVisionSidecarOnPaidOnly === true,
+          unknownModelBehavior: configDraft.settings.unknownModelBehavior || "error",
+          passthroughRouting: configDraft.settings.passthroughRouting !== false,
         },
         profiles: configDraft.profiles,
         providers: configDraft.providers.map((provider) => ({
@@ -848,7 +860,9 @@
         throw new Error("Key required");
       }
       if (!res.ok) throw new Error((data.error && data.error.message) || "Mode save failed");
-      if (configDraft && data.config) configDraft = data.config;
+      if (configDraft && data.config && data.config.settings) {
+        configDraft.settings.globalFreeTierMode = data.config.settings.globalFreeTierMode;
+      }
     }
     function updateConfigButton(tunnel) {
       configBtn.disabled = Boolean(tunnel);
@@ -1022,6 +1036,7 @@
           const dl = document.createElement("dl");
           addReceipt(dl, "Status", row.status || "ok");
           addReceipt(dl, "Model", row.model || "—");
+          if (row.routeType) addReceipt(dl, "Route type", row.routeType);
           addReceipt(dl, "Cached", tokens(row.cached));
           addReceipt(dl, "Raw", tokens(row.rawTokens));
           addReceipt(dl, "Sent", tokens(row.forwardedTokens));

@@ -4,13 +4,13 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock } from "./state.js";
-import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey } from "./config.js";
+import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey, readOpenRouterModelCache } from "./config.js";
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
-import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
+import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { handleHookEvent, readHookState } from "./hook.js";
 
@@ -51,14 +51,45 @@ function securityHeaders(extra = {}) {
   };
 }
 
-function json(res, status, body) {
+function json(res, status, body, onDone) {
   const payload = JSON.stringify(body);
   res.writeHead(status, securityHeaders({
     "content-type": "application/json; charset=utf-8",
     "content-length": Buffer.byteLength(payload),
     "cache-control": "no-store",
   }));
-  res.end(payload);
+  res.end(payload, onDone);
+}
+
+function finishTooLarge(req, res) {
+  // Keep reading and discarding the rest of the body so the client receives the
+  // 413 instead of a connection reset; give up only if the client keeps sending.
+  const timer = setTimeout(() => req.destroy(), 5000);
+  if (typeof timer.unref === "function") timer.unref();
+  req.on("end", () => clearTimeout(timer));
+  req.on("error", () => clearTimeout(timer));
+  req.resume();
+  json(res, 413, { error: { message: "payload too large" } });
+}
+
+function anthropicErrorType(status) {
+  if (status === 400) return "invalid_request_error";
+  if (status === 401) return "authentication_error";
+  if (status === 403) return "permission_error";
+  if (status === 404) return "not_found_error";
+  if (status === 413) return "request_too_large";
+  if (status === 429) return "rate_limit_error";
+  if (status === 529) return "overloaded_error";
+  return "api_error";
+}
+
+function anthropicErrorSse(message, status) {
+  const payload = { type: "error", error: { type: anthropicErrorType(status), message: message || "upstream failure" } };
+  return `event: error\ndata: ${JSON.stringify(payload)}\n\n`;
+}
+
+function scopedApiPath(pathname) {
+  return pathname.startsWith("/v1/") || pathname === "/messages";
 }
 
 function originAllowed(origin, config) {
@@ -131,7 +162,7 @@ function bindIsLoopback(host) {
 function authRequired(config, pathname) {
   const key = config.runtime.proxyApiKey;
   if (!key) return false;
-  if (pathname.startsWith("/v1/")) return true;
+  if (scopedApiPath(pathname)) return true;
   if (config.runtime.tunnel && (pathname === "/" || pathname === "/health" || pathname === "/api/balances")) return true;
   if (!bindIsLoopback(config.runtime.host) && (pathname === "/health" || pathname === "/api/balances" || pathname.startsWith("/api/") || pathname === "/dashboard/cooldowns/reset")) return true;
   return false;
@@ -141,17 +172,24 @@ function readBody(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
+    let tooLarge = false;
     req.on("data", (chunk) => {
+      if (tooLarge) return;
       size += chunk.length;
       if (size > limit) {
-        req.pause();
+        tooLarge = true;
+        chunks.length = 0;
         reject(Object.assign(new Error("payload too large"), { status: 413 }));
         return;
       }
       chunks.push(chunk);
     });
-    req.on("end", () => resolve(Buffer.concat(chunks).toString("utf8")));
-    req.on("error", reject);
+    req.on("end", () => {
+      if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("error", (err) => {
+      if (!tooLarge) reject(err);
+    });
   });
 }
 
@@ -172,6 +210,14 @@ function formatUsd(value) {
   if (!amount) return "$0.00";
   if (Math.abs(amount) < 0.0001) return `$${amount.toFixed(6)}`;
   return `$${amount.toFixed(4)}`;
+}
+
+function accountBufferedStream(config, result) {
+  const sseText = result.dialect === "openai" ? normalizeOpenAISse(result.sseText) : result.sseText;
+  const assembled = sseToOpenAIResponse(result.provider, sseText, result.provider.model);
+  const usage = parseUsage(assembled.usage || {});
+  if (assembled.id) usage.id = assembled.id;
+  finalizeStreamAccounting({ config, result, usage, log: null });
 }
 
 async function collectUpstreamText(stream) {
@@ -225,9 +271,11 @@ function budgetCaps(state, config) {
   for (const [name, profile] of Object.entries(config.profiles || {})) {
     const budget = profile.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault;
     const profileSpend = day.byProfile?.[name] || 0;
-    if (profileSpend >= budget) caps.push({ scope: "profile", id: name, spendUsd: profileSpend, budgetUsd: budget });
+    // A dedicated $0 free-only profile is a routing lock, not a spent daily cap.
+    const intentionalFreeLock = profile.routingMode === "free-only" && Number(budget) === 0;
+    if (!intentionalFreeLock && profileSpend >= budget) caps.push({ scope: "profile", id: name, spendUsd: profileSpend, budgetUsd: budget });
     for (const [agent, spend] of Object.entries(day.byAgent || {})) {
-      if (spend >= budget) caps.push({ scope: "agent", id: agent, profile: name, spendUsd: spend, budgetUsd: budget });
+      if (!intentionalFreeLock && spend >= budget) caps.push({ scope: "agent", id: agent, profile: name, spendUsd: spend, budgetUsd: budget });
     }
   }
   return caps;
@@ -240,14 +288,38 @@ function crossSiteWrite(req) {
 
 function modelsPayload(config) {
   const data = [];
-  for (const id of Object.keys(config.profiles)) {
-    data.push({ id, object: "model", owned_by: "stingyroute-profile" });
-  }
-  for (const provider of config.providers) {
+  const seen = new Set();
+  const add = (id, ownedBy) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    data.push({ id, object: "model", owned_by: ownedBy });
+  };
+  const profiles = config.profiles || {};
+  if (Object.hasOwn(profiles, "auto")) add("auto", "stingyroute-profile");
+  if (Object.hasOwn(profiles, "free") || Object.hasOwn(profiles, "auto")) add("free", "stingyroute-profile");
+  for (const provider of config.providers || []) {
     if (provider.enabled === false) continue;
-    data.push({ id: provider.model, object: "model", owned_by: provider.id });
+    add(provider.model, provider.id);
+  }
+  for (const id of readOpenRouterModelCache(config)) add(id, "openrouter");
+  for (const id of Object.keys(profiles)) add(id, "stingyroute-profile");
+  for (const provider of config.providers || []) {
+    if (provider.enabled === false) continue;
+    add(`${provider.id}/${provider.model}`, provider.id);
   }
   return { object: "list", data };
+}
+
+function scopedPath(pathname, config) {
+  const match = /^\/p\/([^/]+)(\/.*)?$/.exec(pathname);
+  if (!match) return { pathname, profile: "" };
+  const profile = match[1];
+  if (!/^[a-zA-Z0-9._-]{1,48}$/.test(profile) || !Object.hasOwn(config.profiles || {}, profile)) {
+    return { error: true };
+  }
+  const rest = match[2] || "/";
+  if (!scopedApiPath(rest)) return { error: true };
+  return { pathname: rest, profile };
 }
 
 async function handleChat(req, res, config, { anthropic }) {
@@ -261,8 +333,11 @@ async function handleChat(req, res, config, { anthropic }) {
   try {
     raw = await readBody(req, config.runtime.maxBodyBytes);
   } catch (err) {
+    if (err.status === 413) {
+      finishTooLarge(req, res);
+      return;
+    }
     json(res, err.status || 400, { error: { message: err.message } });
-    if (err.status === 413) req.destroy();
     return;
   }
   let parsed;
@@ -278,6 +353,7 @@ async function handleChat(req, res, config, { anthropic }) {
     return json(res, 400, { error: { message: "messages must be an array of objects" } });
   }
 
+  if (anthropic) req.headers["x-stingy-anthropic-error"] = "1";
   const openaiBody = anthropic ? anthropicRequestToOpenAI(parsed) : parsed;
   const stream = Boolean(parsed.stream);
   const history = checkHistoryLoop(openaiBody.messages, config.settings);
@@ -297,8 +373,13 @@ async function handleChat(req, res, config, { anthropic }) {
     return json(res, 200, openaiBlockedJson(openaiBody.model, history.message));
   }
 
-  const result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
+  let result;
+  try {
+  result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
+  // routeChat records spend for any upstream attempt, including client aborts.
+  // A fully buffered stream is only accounted below, so account it here if the client already left.
   if (abort.signal.aborted) {
+    if (result.stream && result.sseText != null) accountBufferedStream(config, result);
     if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
     else res.end();
     return;
@@ -309,6 +390,12 @@ async function handleChat(req, res, config, { anthropic }) {
         const agent = result.agent || "default";
         const profileName = result.profileName || "auto";
         console.log(`[${agent}/${profileName}] CAPPED`);
+      }
+      if (stream && anthropic) {
+        const status = result.status >= 400 ? result.status : 502;
+        res.writeHead(status, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.end(anthropicErrorSse(result.json?.error?.message || "upstream failure", status));
+        return;
       }
       return json(res, result.status, result.json);
     }
@@ -340,29 +427,23 @@ async function handleChat(req, res, config, { anthropic }) {
     return json(res, 200, result.json);
   }
 
-  let sseText;
-  try {
-    sseText = await collectUpstreamText(result.upstream);
-  } catch (err) {
-    if (abort.signal.aborted) {
-      const partial = err.partialText || "";
-      const assembled = partial ? sseToOpenAIResponse(result.provider, partial, result.provider.model) : { id: "", usage: {} };
-      finalizeStreamAccounting({
-        config,
-        result,
-        usage: {
-          ...(assembled.usage || {}),
-          prompt_tokens: assembled.usage?.prompt_tokens || result.estimated || result.rawEstimate || 0,
-          completion_tokens: assembled.usage?.completion_tokens || 0,
-          id: assembled.id || "",
-        },
-        log: null,
-      });
-      if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
-      else res.end();
-      return;
+  let sseText = result.sseText;
+  if (sseText == null) {
+    try {
+      sseText = await collectUpstreamText(result.upstream);
+    } catch (err) {
+      if (abort.signal.aborted) {
+        if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
+        else res.end();
+        return;
+      }
+      if (anthropic) {
+        res.writeHead(502, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.end(anthropicErrorSse(err.message || "upstream stream failed", 502));
+        return;
+      }
+      return json(res, 502, { error: { message: err.message || "upstream stream failed", type: "upstream_error" } });
     }
-    return json(res, 502, { error: { message: err.message || "upstream stream failed", type: "upstream_error" } });
   }
   if (result.dialect === "openai") sseText = normalizeOpenAISse(sseText);
   const assembled = sseToOpenAIResponse(result.provider, sseText, result.provider.model);
@@ -402,6 +483,10 @@ async function handleChat(req, res, config, { anthropic }) {
   }
   res.write("data: [DONE]\n\n");
   res.end();
+  } finally {
+    // Covers aborts and early returns; releaseBudget is idempotent.
+    result?.releaseBudget?.();
+  }
 }
 
 async function handleResponses(req, res, config) {
@@ -415,8 +500,11 @@ async function handleResponses(req, res, config) {
   try {
     raw = await readBody(req, config.runtime.maxBodyBytes);
   } catch (err) {
+    if (err.status === 413) {
+      finishTooLarge(req, res);
+      return;
+    }
     json(res, err.status || 400, { error: { message: err.message } });
-    if (err.status === 413) req.destroy();
     return;
   }
   let parsed;
@@ -452,8 +540,13 @@ async function handleResponses(req, res, config) {
     return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
   }
 
-  const result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
+  let result;
+  try {
+  result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
+  // routeChat records spend for any upstream attempt, including client aborts.
+  // A fully buffered stream is only accounted below, so account it here if the client already left.
   if (abort.signal.aborted) {
+    if (result.stream && result.sseText != null) accountBufferedStream(config, result);
     if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
     else res.end();
     return;
@@ -464,6 +557,11 @@ async function handleResponses(req, res, config) {
         const agent = result.agent || "default";
         const profileName = result.profileName || "auto";
         console.log(`[${agent}/${profileName}] CAPPED`);
+      }
+      if (stream) {
+        res.writeHead(result.status >= 400 ? result.status : 502, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.end(responsesFailedSse(parsed.model || openaiBody.model, result.json?.error?.message || "upstream failure"));
+        return;
       }
       return json(res, result.status, result.json);
     }
@@ -481,29 +579,20 @@ async function handleResponses(req, res, config) {
     return json(res, 200, chatResponseToResponses(result.json, parsed.model || openaiBody.model));
   }
 
-  let sseText;
-  try {
-    sseText = await collectUpstreamText(result.upstream);
-  } catch (err) {
-    if (abort.signal.aborted) {
-      const partial = err.partialText || "";
-      const assembled = partial ? sseToOpenAIResponse(result.provider, partial, result.provider.model) : { id: "", usage: {} };
-      finalizeStreamAccounting({
-        config,
-        result,
-        usage: {
-          ...(assembled.usage || {}),
-          prompt_tokens: assembled.usage?.prompt_tokens || result.estimated || result.rawEstimate || 0,
-          completion_tokens: assembled.usage?.completion_tokens || 0,
-          id: assembled.id || "",
-        },
-        log: null,
-      });
-      if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
-      else res.end();
+  let sseText = result.sseText;
+  if (sseText == null) {
+    try {
+      sseText = await collectUpstreamText(result.upstream);
+    } catch (err) {
+      if (abort.signal.aborted) {
+        if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
+        else res.end();
+        return;
+      }
+      res.writeHead(502, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.end(responsesFailedSse(parsed.model || openaiBody.model, err.message || "upstream stream failed"));
       return;
     }
-    return json(res, 502, { error: { message: err.message || "upstream stream failed", type: "upstream_error" } });
   }
   if (result.dialect === "openai") sseText = normalizeOpenAISse(sseText);
   const assembled = sseToOpenAIResponse(result.provider, sseText, result.provider.model);
@@ -520,6 +609,10 @@ async function handleResponses(req, res, config) {
 
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   res.end(streamChatToResponsesSse(assembled, parsed.model || openaiBody.model));
+  } finally {
+    // Covers aborts and early returns; releaseBudget is idempotent.
+    result?.releaseBudget?.();
+  }
 }
 
 export function createProxyServer(config) {
@@ -528,8 +621,17 @@ export function createProxyServer(config) {
       if (!originAllowed(req.headers.origin, config)) {
         return json(res, 403, { error: { message: "Forbidden origin" } });
       }
-      const url = new URL(req.url || "/", "http://127.0.0.1");
-      const pathname = url.pathname;
+      let url;
+      try {
+        url = new URL(req.url || "/", "http://127.0.0.1");
+      } catch {
+        return json(res, 400, { error: { message: "Invalid URL" } });
+      }
+      const scoped = scopedPath(url.pathname, config);
+      if (scoped.error) return json(res, 404, { error: { message: "Not found" } });
+      const pathname = scoped.pathname;
+      if (scoped.profile) req.headers["x-stingy-profile"] = scoped.profile;
+      delete req.headers["x-stingy-sidecar"];
 
       if (!config.runtime.tunnel && bindIsLoopback(config.runtime.host) && !hostIsLocal(req.headers.host)) {
         return json(res, 403, { error: { message: "Forbidden host" } });
@@ -677,7 +779,7 @@ export function createProxyServer(config) {
       if (req.method === "POST" && pathname === "/v1/chat/completions") {
         return await handleChat(req, res, config, { anthropic: false });
       }
-      if (req.method === "POST" && pathname === "/v1/messages") {
+      if (req.method === "POST" && (pathname === "/v1/messages" || pathname === "/messages")) {
         return await handleChat(req, res, config, { anthropic: true });
       }
       if (req.method === "POST" && pathname === "/v1/responses") {
