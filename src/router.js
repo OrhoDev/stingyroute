@@ -30,8 +30,8 @@ export function applyConfig(live, next) {
 
 export function resolveProfile(config, body, headers = {}) {
   const headerProfile = headers["x-stingy-profile"];
-  if (headerProfile && config.profiles[headerProfile]) return { name: headerProfile, profile: config.profiles[headerProfile] };
-  if (body?.model && config.profiles[body.model]) return { name: body.model, profile: config.profiles[body.model] };
+  if (headerProfile && Object.hasOwn(config.profiles, headerProfile)) return { name: headerProfile, profile: config.profiles[headerProfile] };
+  if (body?.model && Object.hasOwn(config.profiles, body.model)) return { name: body.model, profile: config.profiles[body.model] };
   return { name: "auto", profile: config.profiles.auto };
 }
 
@@ -459,7 +459,17 @@ export async function routeChat({ config, body, headers, log, signal }) {
 
     if (stream) {
       if (result.status < 200 || result.status >= 300) {
-        const text = await readStream(result.stream);
+        let text;
+        try {
+          text = await readStream(result.stream);
+        } catch (err) {
+          if (signal?.aborted || err?.code === "ABORT_ERR") {
+            return { status: 499, json: { error: { message: "client closed request", type: "aborted" } } };
+          }
+          lastError = { status: 502, text: err.message };
+          failovers.push({ id: provider.id, reason: "error" });
+          continue;
+        }
         if (result.status === 429) applyCooldown(state, provider, config.settings, result.status, result.headers, text);
         if (isThoughtSignatureError(result.status, text) || isFailoverStatus(result.status) || isCapabilityRejection(result.status, text) || result.status === 400) {
           lastError = { status: result.status, text };
@@ -472,7 +482,17 @@ export async function routeChat({ config, body, headers, log, signal }) {
         return { status: result.status, json: safeError(text) };
       }
       const contentType = String(result.headers["content-type"] || "");
-      const peeked = await peekStream(result.stream);
+      let peeked;
+      try {
+        peeked = await peekStream(result.stream);
+      } catch (err) {
+        if (signal?.aborted || err?.code === "ABORT_ERR") {
+          return { status: 499, json: { error: { message: "client closed request", type: "aborted" } } };
+        }
+        lastError = { status: 502, text: err.message };
+        failovers.push({ id: provider.id, reason: "error" });
+        continue;
+      }
       const firstText = peeked.first.done ? "" : Buffer.from(peeked.first.value).toString("utf8");
       if (!/text\/event-stream|json/i.test(contentType) && !/data:/.test(firstText)) {
         lastError = { status: 502, text: "invalid stream" };

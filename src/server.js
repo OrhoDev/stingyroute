@@ -233,6 +233,12 @@ async function handleChat(req, res, config, { anthropic }) {
   } catch {
     return json(res, 400, { error: { message: "Malformed JSON body" } });
   }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return json(res, 400, { error: { message: "Request body must be a JSON object" } });
+  }
+  if (!Array.isArray(parsed.messages) || parsed.messages.some((msg) => !msg || typeof msg !== "object" || Array.isArray(msg))) {
+    return json(res, 400, { error: { message: "messages must be an array of objects" } });
+  }
 
   const openaiBody = anthropic ? anthropicRequestToOpenAI(parsed) : parsed;
   const stream = Boolean(parsed.stream);
@@ -297,7 +303,7 @@ async function handleChat(req, res, config, { anthropic }) {
       else res.end();
       return;
     }
-    throw err;
+    return json(res, 502, { error: { message: err.message || "upstream stream failed", type: "upstream_error" } });
   }
   if (result.dialect === "openai") sseText = normalizeOpenAISse(sseText);
   const assembled = sseToOpenAIResponse(result.provider, sseText, result.provider.model);
@@ -426,10 +432,10 @@ export function createProxyServer(config) {
         return;
       }
       if (req.method === "POST" && pathname === "/v1/chat/completions") {
-        return handleChat(req, res, config, { anthropic: false });
+        return await handleChat(req, res, config, { anthropic: false });
       }
       if (req.method === "POST" && pathname === "/v1/messages") {
-        return handleChat(req, res, config, { anthropic: true });
+        return await handleChat(req, res, config, { anthropic: true });
       }
       json(res, 404, { error: { message: "Not found" } });
     } catch (err) {
