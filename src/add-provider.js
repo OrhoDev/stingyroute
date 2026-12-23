@@ -273,9 +273,9 @@ export function atomicWriteFile(file, contents, { secret = false } = {}) {
   writeAtomicFile(file, contents, { mode: secret ? 0o600 : 0o600 });
 }
 
-export function resolveConfigPaths(cwd = process.cwd()) {
-  loadDotEnv(cwd);
-  let providersPath = firstExisting(providersCandidates(cwd));
+export function resolveConfigPaths(cwd = process.cwd(), local = false) {
+  loadDotEnv(cwd, local);
+  let providersPath = firstExisting(providersCandidates(cwd, local));
   if (!providersPath) {
     ensureHome();
     providersPath = path.join(stingyHome(), "providers.json");
@@ -283,7 +283,7 @@ export function resolveConfigPaths(cwd = process.cwd()) {
       fs.copyFileSync(defaultExamplePath(), providersPath);
     }
   }
-  const envPath = firstExisting(envCandidates(cwd)) || path.join(path.dirname(providersPath), ".env");
+  const envPath = firstExisting(envCandidates(cwd, local)) || path.join(path.dirname(providersPath), ".env");
   return { providersPath, envPath };
 }
 
@@ -443,7 +443,7 @@ export async function runAddWizard(options = {}) {
   const discoverFn = options.discoverFn || discoverModels;
   const { providersPath, envPath } = options.providersPath
     ? { providersPath: options.providersPath, envPath: options.envPath }
-    : resolveConfigPaths(cwd);
+    : resolveConfigPaths(cwd, Boolean(options.local));
 
   if (!fs.existsSync(providersPath)) {
     throw new Error("No providers.json found. Run stingyroute init.");
@@ -628,11 +628,12 @@ export async function runModelsCommand({
   search = "",
   dialect = "",
   cwd = process.cwd(),
+  local = false,
   log = (line) => console.log(line),
   discoverFn = discoverModels,
 } = {}) {
   if (!target) throw new Error("Usage: stingyroute models <providerId-or-baseUrl> [--search <term>] [--dialect openai|gemini|anthropic]");
-  loadDotEnv(cwd);
+  loadDotEnv(cwd, local);
   let baseUrl = "";
   let resolvedDialect = dialect || "openai";
   let apiKey = process.env.API_KEY || "";
@@ -640,7 +641,7 @@ export async function runModelsCommand({
 
   const looksLikeUrl = /^https?:\/\//i.test(target);
   if (!looksLikeUrl) {
-    const providersPath = firstExisting(providersCandidates(cwd));
+    const providersPath = firstExisting(providersCandidates(cwd, local));
     if (!providersPath) throw new Error("No providers.json found. Run stingyroute init.");
     const raw = JSON.parse(fs.readFileSync(providersPath, "utf8"));
     const provider = (raw.providers || []).find((item) => item.id === target);

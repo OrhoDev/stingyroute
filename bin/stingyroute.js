@@ -30,6 +30,7 @@ function parseArgs(argv) {
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i];
     if (token === "--tunnel") args.tunnel = true;
+    else if (token === "--local") args.local = true;
     else if (token === "--port") args.port = Number(argv[++i]);
     else if (token === "--host") args.host = argv[++i];
     else if (token.startsWith("--port=")) args.port = Number(token.slice(7));
@@ -57,7 +58,7 @@ function printHelp() {
 
 Usage:
   stingyroute init
-  stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel]
+  stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]
   stingyroute stats
   stingyroute doctor
   stingyroute sync
@@ -150,12 +151,12 @@ function formatRate(rate) {
   return `${(rate * 100).toFixed(1)}%`;
 }
 
-function cmdStats() {
-  loadDotEnv();
+function cmdStats(args) {
+  loadDotEnv(process.cwd(), Boolean(args.local));
   let shadowIn = 0.5;
   let shadowOut = 2;
   try {
-    const config = loadConfig();
+    const config = loadConfig({ local: Boolean(args.local) });
     shadowIn = config.runtime.shadowBillInputPer1M;
     shadowOut = config.runtime.shadowBillOutputPer1M;
   } catch {
@@ -205,7 +206,7 @@ function formatUsd(value) {
 }
 
 async function cmdStart(args) {
-  const config = loadConfig({ port: args.port, host: args.host, tunnel: Boolean(args.tunnel) });
+  const config = loadConfig({ port: args.port, host: args.host, tunnel: Boolean(args.tunnel), local: Boolean(args.local) });
   if (args.tunnel && !config.runtime.proxyApiKey) {
     console.error("PROXY_API_KEY is required with --tunnel. Run stingyroute init or set PROXY_API_KEY in .env.");
     process.exit(1);
@@ -235,18 +236,18 @@ async function cmdStart(args) {
   process.on("SIGTERM", shutdown);
 }
 
-async function cmdDoctor() {
-  const config = loadConfig();
+async function cmdDoctor(args) {
+  const config = loadConfig({ local: Boolean(args.local) });
   await runDoctor(config);
 }
 
-async function cmdSync() {
-  const config = loadConfig();
+async function cmdSync(args) {
+  const config = loadConfig({ local: Boolean(args.local) });
   await runSync(config);
 }
 
-async function cmdAdd() {
-  await runAddWizard();
+async function cmdAdd(args) {
+  await runAddWizard({ local: Boolean(args.local) });
 }
 
 async function cmdModels(args) {
@@ -254,6 +255,7 @@ async function cmdModels(args) {
     target: args._[1],
     search: args.search || "",
     dialect: args.dialect || "",
+    local: Boolean(args.local),
   });
 }
 
@@ -295,7 +297,7 @@ async function mergeMemoryChunk(config, chunk, options) {
 async function cmdCleanMemory(args) {
   const file = args._[1];
   if (!file) throw new Error("Usage: stingyroute clean-memory <file>");
-  const config = args.merge ? loadConfig() : null;
+  const config = args.merge ? loadConfig({ local: Boolean(args.local) }) : null;
   const result = await runCleanMemory({
     file,
     apply: Boolean(args.apply) && !args.dryRun,
@@ -322,10 +324,10 @@ const command = args._[0] || "help";
 try {
   if (command === "init") await cmdInit();
   else if (command === "start") await cmdStart(args);
-  else if (command === "stats") cmdStats();
-  else if (command === "doctor") await cmdDoctor();
-  else if (command === "sync") await cmdSync();
-  else if (command === "add") await cmdAdd();
+  else if (command === "stats") cmdStats(args);
+  else if (command === "doctor") await cmdDoctor(args);
+  else if (command === "sync") await cmdSync(args);
+  else if (command === "add") await cmdAdd(args);
   else if (command === "models") await cmdModels(args);
   else if (command === "clean-memory") await cmdCleanMemory(args);
   else printHelp();

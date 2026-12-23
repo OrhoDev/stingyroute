@@ -12,7 +12,7 @@ import { optimizeRequest, optimizeRequestAsync, applyLeadTransforms } from "../s
 import { applyThoughtSignatures, captureThoughtSignatures, lookupThoughtSignature, resetThoughtSignatures } from "../src/adapters/openai.js";
 import { anthropicSseToOpenAIChunks } from "../src/adapters/anthropic-up.js";
 import { createProxyServer, hostIsLocal, parseHostHeader } from "../src/server.js";
-import { atomicWriteFile, atomicWriteJson } from "../src/config.js";
+import { atomicWriteFile, atomicWriteJson, loadConfig } from "../src/config.js";
 import { pruneBlobs, writeBlob, BLOB_MAX_FILES } from "../src/blobs.js";
 import {
   applyVisionOffload,
@@ -384,6 +384,27 @@ describe("production audit regressions", () => {
     } finally {
       await close(proxy);
       await close(upstream);
+    }
+  });
+
+  it("loads home config by default and cwd config only with local", () => {
+    const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-cwd-"));
+    const homeConfig = {
+      profiles: { auto: { waterfall: ["home"], compression: "off" } },
+      providers: [{ id: "home", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "home-model" }],
+    };
+    const cwdConfig = {
+      profiles: { auto: { waterfall: ["cwd"], compression: "off" } },
+      providers: [{ id: "cwd", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "cwd-model" }],
+    };
+    fs.writeFileSync(path.join(home, "providers.json"), JSON.stringify(homeConfig));
+    fs.writeFileSync(path.join(cwd, "providers.json"), JSON.stringify(cwdConfig));
+    try {
+      assert.equal(loadConfig({ cwd }).providers[0].id, "home");
+      assert.equal(loadConfig({ cwd, local: true }).providers[0].id, "cwd");
+    } finally {
+      fs.rmSync(cwd, { recursive: true, force: true });
+      fs.rmSync(path.join(home, "providers.json"), { force: true });
     }
   });
 
