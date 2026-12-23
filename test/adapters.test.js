@@ -114,6 +114,17 @@ describe("adapters", () => {
       {},
     );
     assert.equal(chunk.choices[0].delta.content, "Hel");
+
+    const firstId = geminiToOpenAI({ candidates: [{ content: { parts: [{ functionCall: { name: "read_a", args: {} } }] } }] }, "gemini").choices[0].message.tool_calls[0].id;
+    const secondId = geminiToOpenAI({ candidates: [{ content: { parts: [{ functionCall: { name: "read_b", args: {} } }] } }] }, "gemini").choices[0].message.tool_calls[0].id;
+    assert.notEqual(firstId, secondId);
+    assert.notEqual(firstId, "call_1");
+
+    const streamState = {};
+    const callChunk = geminiChunkToOpenAI({ candidates: [{ content: { parts: [{ functionCall: { name: "r", args: {} } }] } }] }, "gemini", streamState);
+    assert.equal(callChunk.choices[0].delta.tool_calls[0].index, 0);
+    const doneChunk = geminiChunkToOpenAI({ candidates: [{ content: { parts: [] }, finishReason: "STOP" }] }, "gemini", streamState);
+    assert.equal(doneChunk.choices[0].finish_reason, "tool_calls");
   });
 
   it("captures Gemini thought signatures, injects the skip sentinel on miss, and strips extra_content for other hosts", () => {
