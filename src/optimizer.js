@@ -666,6 +666,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
     const swept = sweepWorkingMemory(body.messages, {
       blobDir,
       keepRecentToolMessages: settings.keepRecentToolMessages ?? 2,
+      referenced,
     });
     body.messages = swept.messages;
     cuts.memorySupersededCount = swept.memorySupersededCount;

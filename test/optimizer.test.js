@@ -366,4 +366,26 @@ describe("optimizer", () => {
     assert.equal(tools.length, 4);
     for (const msg of tools) assert.doesNotMatch(msg.content, /truncated/);
   });
+
+  it("keeps one full copy when an identical re-read is stubbed and then swept", () => {
+    const body = "file body " + "content ".repeat(60);
+    const messages = [
+      { role: "user", content: "read twice" },
+      { role: "assistant", tool_calls: [{ id: "r1", type: "function", function: { name: "read_file", arguments: "{\"path\":\"a.js\"}" } }] },
+      { role: "tool", tool_call_id: "r1", content: body },
+      { role: "assistant", tool_calls: [{ id: "r2", type: "function", function: { name: "read_file", arguments: "{\"path\":\"a.js\"}" } }] },
+      { role: "tool", tool_call_id: "r2", content: body },
+      { role: "assistant", tool_calls: [{ id: "r3", type: "function", function: { name: "list_dir", arguments: "{}" } }] },
+      { role: "tool", tool_call_id: "r3", content: "ok" },
+    ];
+    const out = optimizeRequest(
+      { messages },
+      { isFree: true, mayLogOrTrain: false, explicitCacheControl: false },
+      { ...settings, historyTruncation: "off", keepRecentToolMessages: 2, memorySweep: "free-only", singleToolMaxChars: 12000 },
+      { compression: "off" },
+      { blobSpilloverDir: blobDir },
+    );
+    const tools = out.body.messages.filter((msg) => msg.role === "tool").map((msg) => msg.content);
+    assert.equal(tools.some((text) => text === body), true);
+  });
 });

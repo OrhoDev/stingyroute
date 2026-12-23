@@ -155,6 +155,7 @@ export function sweepWorkingMemory(messages, options = {}) {
   const keep = options.keepRecentToolMessages ?? 2;
   const next = messages.map((msg) => ({ ...msg }));
   const protectedTools = recentToolIndexes(next, keep);
+  for (const index of options.referenced || []) protectedTools.add(index);
   const calls = indexToolCalls(next);
 
   const toolTurns = [];
