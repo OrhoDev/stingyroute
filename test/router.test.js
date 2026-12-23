@@ -130,6 +130,9 @@ describe("router", () => {
   it("never treats PROXY_API_KEY as an agent name", () => {
     assert.equal(resolveAgent({ authorization: "Bearer sr_not_an_agent" }), "default");
     assert.equal(resolveAgent({ "x-stingy-agent": "browser-agent" }), "browser-agent");
+    assert.equal(resolveAgent({ "x-stingy-agent": "__proto__" }), "default");
+    assert.equal(resolveAgent({ "x-stingy-agent": "toString" }), "default");
+    assert.equal(resolveAgent({ "x-stingy-agent": "constructor" }), "default");
   });
 
   it("stops counting a tool loop after a new user turn and treats threshold 0 as off", () => {
