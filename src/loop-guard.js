@@ -27,10 +27,22 @@ function allowlisted(name, allowlist) {
   return set.has(String(name || "").toLowerCase());
 }
 
+function loopWindowStart(messages) {
+  if (!Array.isArray(messages)) return 0;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (messages[i]?.role !== "user") continue;
+    if (messages[i - 1]?.role === "tool") continue;
+    return i + 1;
+  }
+  return 0;
+}
+
 export function recentAssistantCalls(messages) {
   const calls = [];
   if (!Array.isArray(messages)) return calls;
-  for (const msg of messages) {
+  const start = loopWindowStart(messages);
+  for (let i = start; i < messages.length; i += 1) {
+    const msg = messages[i];
     if (msg?.role !== "assistant" || !Array.isArray(msg.tool_calls)) continue;
     for (const call of msg.tool_calls) calls.push(call);
   }
@@ -56,6 +68,7 @@ function trailingIdentical(calls, allowlist) {
 
 export function checkHistoryLoop(messages, settings) {
   const threshold = settings.loopThreshold ?? 3;
+  if (!threshold) return { blocked: false, count: 0 };
   const calls = recentAssistantCalls(messages);
   const trail = trailingIdentical(calls, settings.loopAllowlist);
   if (trail.count >= threshold) {
@@ -72,6 +85,7 @@ export function extractResponseToolCalls(response) {
 
 export function checkResponseLoop(messages, response, settings) {
   const threshold = settings.loopThreshold ?? 3;
+  if (!threshold) return { blocked: false };
   const incoming = extractResponseToolCalls(response);
   if (!incoming.length) return { blocked: false };
   const history = recentAssistantCalls(messages);
