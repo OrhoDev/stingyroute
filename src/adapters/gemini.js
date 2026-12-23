@@ -157,7 +157,7 @@ export function geminiToOpenAI(gemini, model) {
       {
         index: 0,
         message,
-        finish_reason: toolCalls.length ? "tool_calls" : "stop",
+        finish_reason: toolCalls.length ? "tool_calls" : candidate.finishReason === "MAX_TOKENS" ? "length" : "stop",
       },
     ],
     usage: {

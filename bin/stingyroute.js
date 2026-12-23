@@ -285,6 +285,7 @@ async function mergeMemoryChunk(config, chunk, options) {
     log: null,
   });
   if (result.status !== 200) throw new Error("clean-memory merge failed");
+  if (result.json?.choices?.[0]?.finish_reason === "length") throw new Error("clean-memory merge was truncated");
   const content = result.json?.choices?.[0]?.message?.content;
   const text = typeof content === "string" ? content : "";
   if (!text.trim()) throw new Error("clean-memory merge returned empty text");
@@ -297,7 +298,8 @@ async function cmdCleanMemory(args) {
   const config = args.merge ? loadConfig() : null;
   const result = await runCleanMemory({
     file,
-    apply: Boolean(args.apply),
+    apply: Boolean(args.apply) && !args.dryRun,
+    dryRun: Boolean(args.dryRun),
     merge: Boolean(args.merge),
     allowPaid: Boolean(args.allowPaid),
     staleDays: args.staleDays ?? 30,

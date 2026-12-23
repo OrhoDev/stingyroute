@@ -113,7 +113,12 @@ export function anthropicToOpenAI(anthropic, model) {
       {
         index: 0,
         message,
-        finish_reason: anthropic?.stop_reason === "tool_use" || toolCalls.length ? "tool_calls" : "stop",
+        finish_reason:
+          anthropic?.stop_reason === "tool_use" || toolCalls.length
+            ? "tool_calls"
+            : anthropic?.stop_reason === "max_tokens"
+              ? "length"
+              : "stop",
       },
     ],
     usage: {
@@ -217,7 +222,7 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
     if (event.usage?.cache_read_input_tokens != null) state.usage.cached = event.usage.cache_read_input_tokens;
     if (event.usage?.cache_creation_input_tokens != null) state.usage.cacheWrite = event.usage.cache_creation_input_tokens;
     state.usage.completion_tokens = event.usage?.output_tokens || state.usage.completion_tokens;
-    const reason = event.delta?.stop_reason === "tool_use" ? "tool_calls" : "stop";
+    const reason = event.delta?.stop_reason === "tool_use" ? "tool_calls" : event.delta?.stop_reason === "max_tokens" ? "length" : "stop";
     return {
       id: state.id,
       object: "chat.completion.chunk",
