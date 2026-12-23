@@ -102,6 +102,10 @@ describe("adapters", () => {
     assert.equal(openai.choices[0].message.tool_calls[0].function.name, "lookup");
     assert.equal(openai.choices[0].message.tool_calls[0].thoughtSignature, "sig-1");
     assert.equal(openai.usage.prompt_tokens_details.cached_tokens, 2);
+    assert.equal(
+      geminiToOpenAI({ candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "cut" }] } }] }, "gemini").choices[0].finish_reason,
+      "length",
+    );
 
     const chunk = geminiChunkToOpenAI(
       { candidates: [{ content: { parts: [{ text: "Hel" }] } }] },
@@ -259,6 +263,7 @@ describe("adapters", () => {
     );
     assert.equal(roundTrip.choices[0].message.content, "hello");
     assert.equal(roundTrip.usage.prompt_tokens_details.cached_tokens, 1);
+    assert.equal(anthropicToOpenAI({ content: [{ type: "text", text: "cut" }], stop_reason: "max_tokens" }, "claude").choices[0].finish_reason, "length");
 
     const normalized = normalizeOpenAIJson({
       choices: [

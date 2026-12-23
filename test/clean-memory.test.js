@@ -78,4 +78,35 @@ describe("clean-memory", () => {
     assert.match(next, /Never leak API keys/);
     assert.match(next, /Keep the safety preamble unchanged/);
   });
+
+  it("keeps a Rules section protected across a fenced code comment", () => {
+    const text = "## Rules\n- never delete prod\n```bash\n# step one\nrm x\n```\n- always ask first\n";
+    const audit = auditMemoryText(text);
+    const ask = audit.parsed.entries.find((entry) => entry.text.includes("always ask first"));
+    assert.equal(ask.protected, true);
+    assert.equal(audit.mutableText.includes("always ask first"), false);
+  });
+
+  it("places a merge rewrite after a blank line between protected blocks", async () => {
+    const mem = path.join(dir, "blank.md");
+    fs.writeFileSync(mem, "<!-- immutable -->\nA\n<!-- /immutable -->\n\n<!-- immutable -->\nB\n<!-- /immutable -->\n- item one\n- item two\n");
+    const result = await runCleanMemory({ file: mem, merge: true, mergeFn: async () => "- MERGED" });
+    assert.match(result.nextText, /<!-- \/immutable -->\n\n<!-- immutable -->\nB\n<!-- \/immutable -->\n- MERGED/);
+    assert.equal(result.nextText.includes("- item one"), false);
+  });
+
+  it("does not write when dry-run overrides apply", async () => {
+    fs.writeFileSync(file, SAMPLE);
+    const before = fs.readFileSync(file, "utf8");
+    const result = await runCleanMemory({
+      file,
+      apply: true,
+      dryRun: true,
+      merge: true,
+      yes: true,
+      mergeFn: async (chunk) => chunk.replace("Temporary reminder.", "Temporary reminder, tightened."),
+    });
+    assert.equal(result.wrote, false);
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+  });
 });

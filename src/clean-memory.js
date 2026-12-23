@@ -46,18 +46,23 @@ export function parseMemoryFile(text) {
   let immutable = false;
   let protectedHeading = 0;
 
+  let fence = false;
   lines.forEach((line, index) => {
-    if (IMMUTABLE_OPEN.test(line)) immutable = true;
-    const level = headingLevel(line);
-    if (level) {
-      if (PROTECTED_HEADING.test(line.replace(/^#+\s+/, "")) || PROTECTED_HEADING.test(line)) {
-        protectedHeading = level;
-      } else if (protectedHeading && level <= protectedHeading) {
-        protectedHeading = 0;
+    const fenceLine = /^\s*```/.test(line);
+    if (!fence && !fenceLine) {
+      if (IMMUTABLE_OPEN.test(line)) immutable = true;
+      const level = headingLevel(line);
+      if (level) {
+        if (PROTECTED_HEADING.test(line.replace(/^#+\s+/, "")) || PROTECTED_HEADING.test(line)) {
+          protectedHeading = level;
+        } else if (protectedHeading && level <= protectedHeading) {
+          protectedHeading = 0;
+        }
       }
     }
     if (immutable || protectedHeading) protectedLines.add(index);
-    if (IMMUTABLE_CLOSE.test(line)) immutable = false;
+    if (!fence && !fenceLine && IMMUTABLE_CLOSE.test(line)) immutable = false;
+    if (fenceLine) fence = !fence;
   });
 
   const entries = [];
@@ -231,6 +236,11 @@ function rebuildWithMutable(parsed, rewrittenChunks) {
   let buffer = [];
   const flush = () => {
     if (!buffer.length) return;
+    if (!buffer.join("\n").trim()) {
+      out.push(...buffer);
+      buffer = [];
+      return;
+    }
     const next = chunks.shift();
     out.push(...String(next ?? buffer.join("\n")).split(/\r?\n/));
     buffer = [];
@@ -282,7 +292,7 @@ export async function runCleanMemory(options = {}) {
   result.diff = unifiedDiff(original, nextText, abs);
   result.nextText = nextText;
 
-  if (!options.apply) return result;
+  if (!options.apply || options.dryRun) return result;
   if (!options.yes) {
     const ask = options.ask || defaultAsk;
     const answer = String(await ask("Apply changes? [y/N] ")).toLowerCase();
