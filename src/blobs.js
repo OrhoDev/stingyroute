@@ -1,0 +1,64 @@
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { atomicWriteFile, restrictDir } from "./config.js";
+
+export const BLOB_MAX_FILES = 200;
+export const BLOB_MAX_BYTES = 50 * 1024 * 1024;
+export const BLOB_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function pruneBlobs(blobDir, now = Date.now()) {
+  if (!blobDir || !fs.existsSync(blobDir)) return { files: 0, bytes: 0 };
+  restrictDir(blobDir);
+  const entries = fs.readdirSync(blobDir)
+    .filter((name) => name.endsWith(".txt"))
+    .map((name) => {
+      const file = path.join(blobDir, name);
+      const stat = fs.statSync(file);
+      return { file, name, mtime: stat.mtimeMs, size: stat.size };
+    })
+    .sort((a, b) => a.mtime - b.mtime);
+
+  for (const entry of entries) {
+    if (now - entry.mtime > BLOB_MAX_AGE_MS) {
+      try {
+        fs.unlinkSync(entry.file);
+      } catch {
+        // Best-effort retention.
+      }
+    }
+  }
+
+  const remaining = fs.existsSync(blobDir)
+    ? fs.readdirSync(blobDir)
+      .filter((name) => name.endsWith(".txt"))
+      .map((name) => {
+        const file = path.join(blobDir, name);
+        const stat = fs.statSync(file);
+        return { file, mtime: stat.mtimeMs, size: stat.size };
+      })
+      .sort((a, b) => a.mtime - b.mtime)
+    : [];
+
+  let bytes = remaining.reduce((sum, item) => sum + item.size, 0);
+  while (remaining.length > BLOB_MAX_FILES || bytes > BLOB_MAX_BYTES) {
+    const oldest = remaining.shift();
+    if (!oldest) break;
+    try {
+      fs.unlinkSync(oldest.file);
+      bytes -= oldest.size;
+    } catch {
+      break;
+    }
+  }
+  return { files: remaining.length, bytes };
+}
+
+export function writeBlob(raw, blobDir) {
+  const id = crypto.createHash("sha256").update(String(raw)).digest("hex").slice(0, 16);
+  restrictDir(blobDir);
+  const file = path.join(blobDir, `${id}.txt`);
+  if (!fs.existsSync(file)) atomicWriteFile(file, String(raw));
+  pruneBlobs(blobDir);
+  return id;
+}

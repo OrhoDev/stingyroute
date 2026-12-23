@@ -3,14 +3,40 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { loadState, snapshotHealth, clearCooldowns, flushStateSync } from "./state.js";
-import { apiKeyFor } from "./config.js";
+import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock } from "./state.js";
+import { resolveApiKey, sanitizeConfig, saveLiveConfig } from "./config.js";
+import { imageCacheSize } from "./image-cache.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse, openaiChunkToAnthropicEvents, formatAnthropicSse } from "./adapters/anthropic-front.js";
-import { parseUsage } from "./adapters/openai.js";
+import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 
-const DASHBOARD = path.join(path.dirname(fileURLToPath(import.meta.url)), "dashboard.html");
+const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
+const DASHBOARD = path.join(SRC_DIR, "dashboard.html");
+const STATIC_ASSETS = {
+  "/favicon.svg": { file: "icon.svg", type: "image/svg+xml; charset=utf-8" },
+  "/icon.svg": { file: "icon.svg", type: "image/svg+xml; charset=utf-8" },
+  "/favicon.ico": { file: "favicon.ico", type: "image/x-icon" },
+  "/favicon.png": { file: "favicon.png", type: "image/png" },
+  "/apple-touch-icon.png": { file: "apple-touch-icon.png", type: "image/png" },
+  "/apple-touch-icon-precomposed.png": { file: "apple-touch-icon.png", type: "image/png" },
+  "/icon.png": { file: "icon.png", type: "image/png" },
+};
+const staticCache = new Map();
+
+function sendStatic(res, asset) {
+  let body = staticCache.get(asset.file);
+  if (!body) {
+    body = fs.readFileSync(path.join(SRC_DIR, asset.file));
+    staticCache.set(asset.file, body);
+  }
+  res.writeHead(200, {
+    "content-type": asset.type,
+    "content-length": body.length,
+    "cache-control": "public, max-age=86400",
+  });
+  res.end(body);
+}
 
 function json(res, status, body) {
   const payload = JSON.stringify(body);
@@ -28,9 +54,39 @@ function originAllowed(origin) {
   }
 }
 
-function hostIsLocal(hostHeader) {
-  const host = String(hostHeader || "").split(":")[0].replace(/^\[|\]$/g, "");
-  return !host || host === "localhost" || host === "127.0.0.1" || host === "::1";
+export function parseHostHeader(hostHeader) {
+  const raw = String(hostHeader || "").trim().toLowerCase();
+  if (!raw) return "";
+  if (raw.startsWith("[")) {
+    const end = raw.indexOf("]");
+    return end === -1 ? raw.slice(1) : raw.slice(1, end);
+  }
+  const colon = raw.lastIndexOf(":");
+  if (colon !== -1 && raw.indexOf(":") === colon) return raw.slice(0, colon);
+  return raw;
+}
+
+export function hostIsLocal(hostHeader) {
+  const host = parseHostHeader(hostHeader);
+  if (!host) return false;
+  const mapped = host.replace(/^::ffff:/, "");
+  return host === "localhost" || host === "127.0.0.1" || host === "::1" || mapped === "127.0.0.1";
+}
+
+function remoteIsLoopback(req) {
+  const addr = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
+  return addr === "127.0.0.1" || addr === "::1" || addr === "localhost";
+}
+
+function hasForwardingHeaders(req) {
+  return Boolean(req.headers["x-forwarded-for"] || req.headers["cf-connecting-ip"] || req.headers.forwarded);
+}
+
+function configWriteBlocked(req, config) {
+  if (config.runtime.tunnel) return "Config editor disabled while --tunnel is active";
+  if (hasForwardingHeaders(req)) return "Forwarded requests cannot edit config";
+  if (!remoteIsLoopback(req) || !hostIsLocal(req.headers.host)) return "Config editor is local-only";
+  return "";
 }
 
 function extractKey(req) {
@@ -78,9 +134,17 @@ function logLine(entry) {
   const forwarded = entry.optimized?.forwardedTokens || 0;
   const saved = raw ? Math.max(0, Math.round((1 - forwarded / raw) * 100)) : 0;
   const cached = usage.cached || 0;
+  const route = Array.isArray(entry.route) && entry.route.length > 1 ? entry.route.join(" -> ") : entry.provider.id;
   console.log(
-    `[${entry.agent}/${entry.profileName}] ${entry.provider.id}/${entry.provider.model} | in:${usage.prompt || forwarded}(cached:${cached}) out:${usage.completion || 0} | saved:${saved}% | $${(entry.costUsd || 0).toFixed(4)} (shadow:$${(entry.shadowUsd || 0).toFixed(4)})`,
+    `[${entry.agent}/${entry.profileName}] ${route}/${entry.provider.model} | in:${usage.prompt || forwarded}(cached:${cached}) out:${usage.completion || 0} | saved:${saved}% | ${formatUsd(entry.costUsd)} (shadow:${formatUsd(entry.shadowUsd)})`,
   );
+}
+
+function formatUsd(value) {
+  const amount = Number(value || 0);
+  if (!amount) return "$0.00";
+  if (Math.abs(amount) < 0.0001) return `$${amount.toFixed(6)}`;
+  return `$${amount.toFixed(4)}`;
 }
 
 async function collectUpstreamText(stream) {
@@ -97,7 +161,7 @@ function healthPayload(config) {
     quota.enabled = provider.enabled !== false;
     quota.isFree = Boolean(provider.isFree);
     quota.model = provider.model;
-    quota.hasKey = Boolean(apiKeyFor(provider)) || provider.id === "ollama-local";
+    quota.hasKey = Boolean(resolveApiKey(provider));
     quota.rpmLimit = provider.rpmLimit ?? null;
     quota.tpmLimit = provider.tpmLimit ?? null;
     quota.rpdLimit = provider.rpdLimit ?? null;
@@ -107,8 +171,30 @@ function healthPayload(config) {
     quota.mayLogOrTrain = Boolean(provider.mayLogOrTrain);
   }
   snap.budgetUsd = config.runtime.dailyBudgetDefault;
+  snap.shadowBillInputPer1M = config.runtime.shadowBillInputPer1M;
+  snap.shadowBillOutputPer1M = config.runtime.shadowBillOutputPer1M;
   snap.tunnel = Boolean(config.runtime.tunnel);
+  snap.budgetCaps = budgetCaps(loadState(), config);
+  snap.freeOnly = snap.budgetCaps.length > 0;
+  snap.nearCliff = Boolean(snap.recent?.[0]?.nearCliff);
+  snap.maxRequestCostUsd = config.settings?.maxRequestCostUsd ?? null;
+  snap.imageCacheSize = imageCacheSize();
+  snap.totals.imageCacheSize = snap.imageCacheSize;
   return snap;
+}
+
+function budgetCaps(state, config) {
+  const day = snapshotHealth(state, config).today || { byAgent: {}, byProfile: {} };
+  const caps = [];
+  for (const [name, profile] of Object.entries(config.profiles || {})) {
+    const budget = profile.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault;
+    const profileSpend = day.byProfile?.[name] || 0;
+    if (profileSpend >= budget) caps.push({ scope: "profile", id: name, spendUsd: profileSpend, budgetUsd: budget });
+    for (const [agent, spend] of Object.entries(day.byAgent || {})) {
+      if (spend >= budget) caps.push({ scope: "agent", id: agent, profile: name, spendUsd: spend, budgetUsd: budget });
+    }
+  }
+  return caps;
 }
 
 function crossSiteWrite(req) {
@@ -129,6 +215,12 @@ function modelsPayload(config) {
 }
 
 async function handleChat(req, res, config, { anthropic }) {
+  const abort = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) abort.abort();
+  };
+  req.on("aborted", onClose);
+  res.on("close", onClose);
   let raw;
   try {
     raw = await readBody(req, config.runtime.maxBodyBytes);
@@ -146,6 +238,7 @@ async function handleChat(req, res, config, { anthropic }) {
   const stream = Boolean(parsed.stream);
   const history = checkHistoryLoop(openaiBody.messages, config.settings);
   if (history.blocked) {
+    recordLoopBlock(loadState());
     if (anthropic && stream) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
       res.end(anthropicBlockedSse(openaiBody.model, history.message));
@@ -160,11 +253,24 @@ async function handleChat(req, res, config, { anthropic }) {
     return json(res, 200, openaiBlockedJson(openaiBody.model, history.message));
   }
 
-  const result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine });
+  const result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
+  if (abort.signal.aborted) {
+    if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
+    else res.end();
+    return;
+  }
   if (!result.stream) {
-    if (result.status !== 200) return json(res, result.status, result.json);
+    if (result.status !== 200) {
+      if (result.status === 429) {
+        const agent = result.agent || "default";
+        const profileName = result.profileName || "auto";
+        console.log(`[${agent}/${profileName}] CAPPED`);
+      }
+      return json(res, result.status, result.json);
+    }
     const loop = checkResponseLoop(openaiBody.messages, result.json, config.settings);
     if (loop.blocked) {
+      recordLoopBlock(loadState());
       if (anthropic && stream) {
         res.writeHead(200, { "content-type": "text/event-stream" });
         res.end(anthropicBlockedSse(openaiBody.model, loop.message));
@@ -182,10 +288,22 @@ async function handleChat(req, res, config, { anthropic }) {
     return json(res, 200, result.json);
   }
 
-  const sseText = await collectUpstreamText(result.upstream);
+  let sseText;
+  try {
+    sseText = await collectUpstreamText(result.upstream);
+  } catch (err) {
+    if (abort.signal.aborted) {
+      if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
+      else res.end();
+      return;
+    }
+    throw err;
+  }
+  if (result.dialect === "openai") sseText = normalizeOpenAISse(sseText);
   const assembled = sseToOpenAIResponse(result.provider, sseText, result.provider.model);
   const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
   if (loop.blocked) {
+    recordLoopBlock(loadState());
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     res.end(anthropic ? anthropicBlockedSse(openaiBody.model, loop.message) : openaiBlockedSse(openaiBody.model, loop.message));
     return;
@@ -240,10 +358,13 @@ export function createProxyServer(config) {
       const url = new URL(req.url || "/", "http://127.0.0.1");
       const pathname = url.pathname;
 
+      if (!config.runtime.tunnel && !hostIsLocal(req.headers.host)) {
+        return json(res, 403, { error: { message: "Forbidden host" } });
+      }
       if (authRequired(config, pathname) && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
         return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
       }
-      if ((pathname === "/" || pathname === "/health") && !hostIsLocal(req.headers.host) && config.runtime.proxyApiKey) {
+      if (config.runtime.tunnel && (pathname === "/" || pathname === "/health") && !hostIsLocal(req.headers.host) && config.runtime.proxyApiKey) {
         if (!keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
           return json(res, 401, { error: { message: "Auth required for remote dashboard access" } });
         }
@@ -252,7 +373,37 @@ export function createProxyServer(config) {
       if (req.method === "GET" && pathname === "/health") {
         return json(res, 200, healthPayload(config));
       }
-      if (req.method === "POST" && pathname === "/dashboard/cooldowns/reset") {
+      if (pathname === "/api/config") {
+        const blocked = configWriteBlocked(req, config);
+        if (blocked) return json(res, 403, { error: { message: blocked } });
+        if (config.runtime.proxyApiKey && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
+          return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
+        }
+        if (req.method === "GET") return json(res, 200, sanitizeConfig(config));
+        if (req.method === "POST") {
+          if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
+          let raw;
+          try {
+            raw = await readBody(req, config.runtime.maxBodyBytes);
+          } catch (err) {
+            return json(res, err.status || 400, { error: { message: err.message } });
+          }
+          let parsed;
+          try {
+            parsed = JSON.parse(raw || "{}");
+          } catch {
+            return json(res, 400, { error: { message: "Malformed JSON body" } });
+          }
+          try {
+            const saved = saveLiveConfig(config, parsed);
+            return json(res, 200, { ok: true, config: saved });
+          } catch (err) {
+            return json(res, 400, { error: { message: err.message || "invalid config" } });
+          }
+        }
+        return json(res, 405, { error: { message: "Method not allowed" } });
+      }
+      if (req.method === "POST" && (pathname === "/dashboard/cooldowns/reset" || pathname === "/api/reset-cooldowns")) {
         if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
         if (config.runtime.proxyApiKey && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
           return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
@@ -268,6 +419,10 @@ export function createProxyServer(config) {
         const html = fs.readFileSync(DASHBOARD);
         res.writeHead(200, { "content-type": "text/html; charset=utf-8" });
         res.end(html);
+        return;
+      }
+      if (req.method === "GET" && STATIC_ASSETS[pathname]) {
+        sendStatic(res, STATIC_ASSETS[pathname]);
         return;
       }
       if (req.method === "POST" && pathname === "/v1/chat/completions") {

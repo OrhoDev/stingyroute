@@ -1,8 +1,15 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { prepareOpenAIBody } from "../src/adapters/openai.js";
+import {
+  prepareOpenAIBody,
+  captureThoughtSignatures,
+  lookupThoughtSignature,
+  resetThoughtSignatures,
+  applyThoughtSignatures,
+} from "../src/adapters/openai.js";
 import { openaiToGemini, geminiToOpenAI, geminiChunkToOpenAI } from "../src/adapters/gemini.js";
-import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "../src/adapters/anthropic-front.js";
+import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse, openaiChunkToAnthropicEvents } from "../src/adapters/anthropic-front.js";
+import { normalizeOpenAIJson, normalizeOpenAISse } from "../src/adapters/openai.js";
 import { openaiToAnthropic, anthropicToOpenAI } from "../src/adapters/anthropic-up.js";
 
 describe("adapters", () => {
@@ -104,6 +111,94 @@ describe("adapters", () => {
     assert.equal(chunk.choices[0].delta.content, "Hel");
   });
 
+  it("captures Gemini thought signatures, injects the skip sentinel on miss, and strips extra_content for other hosts", () => {
+    resetThoughtSignatures();
+    captureThoughtSignatures([
+      {
+        id: "call_1",
+        type: "function",
+        function: { name: "lookup", arguments: "{}" },
+        extra_content: { google: { thought_signature: "sig-live-1" } },
+      },
+      {
+        id: "call_2",
+        type: "function",
+        function: { name: "lookup", arguments: "{\"q\":2}" },
+      },
+    ]);
+    assert.equal(lookupThoughtSignature("call_1"), "sig-live-1");
+    assert.equal(lookupThoughtSignature("call_2"), null);
+
+    const gemini = {
+      dialect: "openai",
+      model: "gemini-3.5-flash-lite",
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      stripFields: [],
+      extraBody: {},
+    };
+    const replay = prepareOpenAIBody(
+      {
+        messages: [
+          {
+            role: "assistant",
+            tool_calls: [
+              { id: "call_1", type: "function", function: { name: "lookup", arguments: "{}" } },
+              { id: "call_2", type: "function", function: { name: "lookup", arguments: "{\"q\":2}" } },
+              { id: "call_miss", type: "function", function: { name: "lookup", arguments: "{}" } },
+            ],
+          },
+        ],
+      },
+      gemini,
+      {},
+    );
+    assert.equal(replay.messages[0].tool_calls[0].extra_content.google.thought_signature, "sig-live-1");
+    assert.equal(replay.messages[0].tool_calls[1].extra_content, undefined);
+    assert.equal(replay.messages[0].tool_calls[2].extra_content.google.thought_signature, "skip_thought_signature_validator");
+
+    const preserved = applyThoughtSignatures(
+      {
+        messages: [
+          {
+            role: "assistant",
+            tool_calls: [
+              {
+                id: "call_client",
+                type: "function",
+                function: { name: "lookup", arguments: "{}" },
+                extra_content: { google: { thought_signature: "from-client" } },
+              },
+            ],
+          },
+        ],
+      },
+      gemini,
+    );
+    assert.equal(preserved.messages[0].tool_calls[0].extra_content.google.thought_signature, "from-client");
+
+    const groq = prepareOpenAIBody(
+      {
+        messages: [
+          {
+            role: "assistant",
+            tool_calls: [
+              {
+                id: "call_1",
+                type: "function",
+                function: { name: "lookup", arguments: "{}" },
+                extra_content: { google: { thought_signature: "sig-live-1" } },
+              },
+            ],
+          },
+        ],
+      },
+      { model: "openai/gpt-oss-120b", baseUrl: "https://api.groq.com/openai/v1", stripFields: [], extraBody: {} },
+      {},
+    );
+    assert.equal(groq.messages[0].tool_calls[0].extra_content, undefined);
+    resetThoughtSignatures();
+  });
+
   it("translates incoming Anthropic messages to OpenAI and back, including tool_use JSON and SSE", () => {
     const openai = anthropicRequestToOpenAI({
       model: "coding",
@@ -164,5 +259,28 @@ describe("adapters", () => {
     );
     assert.equal(roundTrip.choices[0].message.content, "hello");
     assert.equal(roundTrip.usage.prompt_tokens_details.cached_tokens, 1);
+
+    const normalized = normalizeOpenAIJson({
+      choices: [
+        {
+          message: { role: "assistant", tool_calls: [{ id: "c1", function: { name: "lookup", arguments: "{}" } }] },
+          finish_reason: "stop",
+        },
+      ],
+    });
+    assert.equal(normalized.choices[0].finish_reason, "tool_calls");
+    const normalizedSse = normalizeOpenAISse(
+      `data: ${JSON.stringify({ choices: [{ index: 0, delta: { tool_calls: [{ index: 0, function: { name: "lookup" } }] }, finish_reason: null }] })}\n\ndata: ${JSON.stringify({ choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`,
+    );
+    assert.match(normalizedSse, /"finish_reason":"tool_calls"/);
+
+    const state = {};
+    openaiChunkToAnthropicEvents(
+      { id: "1", choices: [{ delta: { tool_calls: [{ id: "c1", function: { name: "lookup", arguments: "{}" } }] }, finish_reason: null }] },
+      state,
+    );
+    const events = openaiChunkToAnthropicEvents({ id: "1", choices: [{ delta: {}, finish_reason: "stop" }] }, state);
+    const delta = events.find((event) => event.type === "message_delta");
+    assert.equal(delta.delta.stop_reason, "tool_use");
   });
 });

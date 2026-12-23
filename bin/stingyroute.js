@@ -12,12 +12,16 @@ import {
   ensureHome,
   writeSecretFile,
   defaultExamplePath,
+  atomicWriteJson,
 } from "../src/config.js";
-import { loadState, flushStateSync } from "../src/state.js";
+import { loadState, flushStateSync, cacheMetrics } from "../src/state.js";
 import { listenProxy } from "../src/server.js";
 import { findCloudflared, startTunnel, stopTunnel, cloudflaredInstallHelp } from "../src/tunnel.js";
 import { runDoctor } from "../src/doctor.js";
 import { runSync } from "../src/sync.js";
+import { runAddWizard, runModelsCommand } from "../src/add-provider.js";
+import { runCleanMemory } from "../src/clean-memory.js";
+import { routeChat } from "../src/router.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -30,6 +34,19 @@ function parseArgs(argv) {
     else if (token === "--host") args.host = argv[++i];
     else if (token.startsWith("--port=")) args.port = Number(token.slice(7));
     else if (token.startsWith("--host=")) args.host = token.slice(7);
+    else if (token === "--search") args.search = argv[++i];
+    else if (token.startsWith("--search=")) args.search = token.slice(9);
+    else if (token === "--dialect") args.dialect = argv[++i];
+    else if (token.startsWith("--dialect=")) args.dialect = token.slice(10);
+    else if (token === "--dry-run") args.dryRun = true;
+    else if (token === "--apply") args.apply = true;
+    else if (token === "--merge") args.merge = true;
+    else if (token === "--allow-paid") args.allowPaid = true;
+    else if (token === "--yes") args.yes = true;
+    else if (token === "--stale-days") args.staleDays = Number(argv[++i]);
+    else if (token.startsWith("--stale-days=")) args.staleDays = Number(token.slice(13));
+    else if (token === "--profile") args.profile = argv[++i];
+    else if (token.startsWith("--profile=")) args.profile = token.slice(10);
     else args._.push(token);
   }
   return args;
@@ -44,6 +61,9 @@ Usage:
   stingyroute stats
   stingyroute doctor
   stingyroute sync
+  stingyroute add
+  stingyroute models <providerId-or-baseUrl> [--search <term>] [--dialect openai|gemini|anthropic]
+  stingyroute clean-memory <file> [--dry-run] [--apply] [--merge] [--allow-paid] [--stale-days 30] [--profile auto] [--yes]
 `);
 }
 
@@ -105,7 +125,7 @@ async function cmdInit() {
     enabled: Boolean(enabledByKey[provider.id]),
   }));
   const providersPath = path.join(stingyHome(), "providers.json");
-  fs.writeFileSync(providersPath, JSON.stringify(example, null, 2));
+  atomicWriteJson(providersPath, example);
 
   console.log(`\nWrote ${envPath}`);
   console.log(`Wrote ${providersPath}`);
@@ -125,31 +145,63 @@ function pad(value, width) {
   return String(value).padEnd(width);
 }
 
+function formatRate(rate) {
+  if (rate == null || !Number.isFinite(rate)) return "—";
+  return `${(rate * 100).toFixed(1)}%`;
+}
+
 function cmdStats() {
   loadDotEnv();
+  let shadowIn = 0.5;
+  let shadowOut = 2;
+  try {
+    const config = loadConfig();
+    shadowIn = config.runtime.shadowBillInputPer1M;
+    shadowOut = config.runtime.shadowBillOutputPer1M;
+  } catch {
+    // Stats can still print the ledger if providers.json is missing.
+  }
   const state = loadState({ reload: true });
   const t = state.totals;
+  const cache = cacheMetrics(t);
   const today = state.days[new Date().toISOString().slice(0, 10)] || { paidSpendUsd: 0, shadowBillUsd: 0, byAgent: {}, byProfile: {} };
   const freePct = t.requests ? ((t.freeHits / t.requests) * 100).toFixed(1) : "0.0";
-  const cachePct = t.requests ? ((t.cacheHits / t.requests) * 100).toFixed(1) : "0.0";
   const saved = (t.shadowBillUsd || 0) - (t.paidSpendUsd || 0);
   console.log("StingyRoute stats");
   console.log("---------------------------------------------");
   console.log(`${pad("Total Requests", 28)} ${t.requests}`);
   console.log(`${pad("Free-Tier Hit %", 28)} ${freePct}%`);
-  console.log(`${pad("Cache Hit %", 28)} ${cachePct}%`);
+  console.log(`${pad("Cache Hit %", 28)} ${formatRate(cache.cacheHitRate)}`);
+  console.log(`${pad("Paid Cached Tokens", 28)} ${cache.totalPaidCachedTokens}/${cache.totalPaidPromptTokens}`);
+  console.log(`${pad("All Cached Tokens", 28)} ${cache.allCachedTokens}/${cache.allPromptTokens} (${formatRate(cache.allCacheHitRate)})`);
+  console.log(`${pad("Cached Requests", 28)} ${cache.cachedRequestCount}`);
   console.log(`${pad("Raw Tokens", 28)} ${t.rawTokens}`);
   console.log(`${pad("Forwarded Tokens", 28)} ${t.forwardedTokens}`);
   console.log(`${pad("Tokens Stripped", 28)} ${t.tokensStripped}`);
-  console.log(`${pad("Today Paid Spend", 28)} $${Number(today.paidSpendUsd || 0).toFixed(4)}`);
-  console.log(`${pad("Actual Paid", 28)} $${Number(t.paidSpendUsd || 0).toFixed(4)}`);
-  console.log(`${pad("Shadow Bill", 28)} $${Number(t.shadowBillUsd || 0).toFixed(4)}`);
-  console.log(`${pad("USD Saved", 28)} $${saved.toFixed(4)}`);
+  console.log(`${pad("Today Paid Spend", 28)} ${formatUsd(today.paidSpendUsd)}`);
+  console.log(`${pad("Actual Paid", 28)} ${formatUsd(t.paidSpendUsd)}`);
+  console.log(`${pad("Shadow Bill", 28)} ${formatUsd(t.shadowBillUsd)}`);
+  console.log(`${pad("USD Saved", 28)} ${formatUsd(saved)} vs $${Number(shadowIn).toFixed(2)}/$${Number(shadowOut).toFixed(2)} per 1M`);
+  console.log(`${pad("Log Noise Tokens", 28)} ${t.logNoiseStrippedTokens || 0}`);
+  console.log(`${pad("Tail Dedup Text", 28)} ${t.tailDedupTextTokens || 0}`);
+  console.log(`${pad("Tail Dedup Images", 28)} ${t.tailDedupImagesCount || 0}`);
+  console.log(`${pad("Net Cache ROI", 28)} ${formatUsd(t.netCacheRoiUsd)}`);
+  console.log(`${pad("Image Cache Hits", 28)} ${t.imageCacheHits || 0}`);
+  console.log(`${pad("Image Cache Misses", 28)} ${t.imageCacheMisses || 0}`);
+  console.log(`${pad("Image Tokens Saved", 28)} ${t.imageTokensSavedEst || 0}`);
+  console.log(`${pad("Memory Sweep Tokens", 28)} ${t.memorySweepTokensSaved || 0}`);
   console.log("---------------------------------------------");
   console.log("Today by agent");
-  for (const [agent, usd] of Object.entries(today.byAgent || {})) console.log(`  ${agent}: $${Number(usd).toFixed(4)}`);
+  for (const [agent, usd] of Object.entries(today.byAgent || {})) console.log(`  ${agent}: ${formatUsd(usd)}`);
   console.log("Today by profile");
-  for (const [profile, usd] of Object.entries(today.byProfile || {})) console.log(`  ${profile}: $${Number(usd).toFixed(4)}`);
+  for (const [profile, usd] of Object.entries(today.byProfile || {})) console.log(`  ${profile}: ${formatUsd(usd)}`);
+}
+
+function formatUsd(value) {
+  const amount = Number(value || 0);
+  if (!amount) return "$0.00";
+  if (Math.abs(amount) < 0.0001) return `$${amount.toFixed(6)}`;
+  return `$${amount.toFixed(4)}`;
 }
 
 async function cmdStart(args) {
@@ -193,6 +245,75 @@ async function cmdSync() {
   await runSync(config);
 }
 
+async function cmdAdd() {
+  await runAddWizard();
+}
+
+async function cmdModels(args) {
+  await runModelsCommand({
+    target: args._[1],
+    search: args.search || "",
+    dialect: args.dialect || "",
+  });
+}
+
+async function mergeMemoryChunk(config, chunk, options) {
+  const profileName = options.profile || "auto";
+  const profile = config.profiles[profileName] || config.profiles.auto;
+  const waterfall = (profile.waterfall || []).filter((id) => {
+    const provider = config.providers.find((item) => item.id === id);
+    if (!provider || provider.enabled === false) return false;
+    if (!options.allowPaid && provider.isFree === false) return false;
+    return true;
+  });
+  if (!waterfall.length) throw new Error("clean-memory --merge needs a free provider unless --allow-paid is set");
+  const result = await routeChat({
+    config: { ...config, profiles: { ...config.profiles, [profileName]: { ...profile, waterfall } } },
+    body: {
+      model: profileName,
+      max_tokens: 1200,
+      stream: false,
+      messages: [
+        {
+          role: "system",
+          content: "Tighten and merge overlapping bullets. Do not invent facts. Do not drop unique entries. Return only the rewritten text.",
+        },
+        { role: "user", content: chunk },
+      ],
+    },
+    headers: { "x-stingy-profile": profileName, "x-stingy-agent": "clean-memory" },
+    log: null,
+  });
+  if (result.status !== 200) throw new Error("clean-memory merge failed");
+  const content = result.json?.choices?.[0]?.message?.content;
+  const text = typeof content === "string" ? content : "";
+  if (!text.trim()) throw new Error("clean-memory merge returned empty text");
+  return text.trim();
+}
+
+async function cmdCleanMemory(args) {
+  const file = args._[1];
+  if (!file) throw new Error("Usage: stingyroute clean-memory <file>");
+  const config = args.merge ? loadConfig() : null;
+  const result = await runCleanMemory({
+    file,
+    apply: Boolean(args.apply),
+    merge: Boolean(args.merge),
+    allowPaid: Boolean(args.allowPaid),
+    staleDays: args.staleDays ?? 30,
+    profile: args.profile || "auto",
+    yes: Boolean(args.yes),
+    mergeFn: args.merge ? (chunk, opts) => mergeMemoryChunk(config, chunk, opts) : undefined,
+  });
+  console.log(result.report);
+  if (result.diff) {
+    console.log("");
+    console.log(result.diff);
+  }
+  if (result.wrote) console.log(`Wrote ${file} (backup ${result.backup})`);
+  else console.log(args.apply ? "No changes written." : "Dry run. Re-run with --apply to write.");
+}
+
 const args = parseArgs(process.argv.slice(2));
 const command = args._[0] || "help";
 
@@ -202,6 +323,9 @@ try {
   else if (command === "stats") cmdStats();
   else if (command === "doctor") await cmdDoctor();
   else if (command === "sync") await cmdSync();
+  else if (command === "add") await cmdAdd();
+  else if (command === "models") await cmdModels(args);
+  else if (command === "clean-memory") await cmdCleanMemory(args);
   else printHelp();
 } catch (err) {
   console.error(err.message || err);

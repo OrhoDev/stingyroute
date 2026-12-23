@@ -4,6 +4,11 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>StingyRoute</title>
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml" />
+  <link rel="icon" href="/favicon.ico" sizes="48x48" />
+  <link rel="icon" href="/favicon.png" type="image/png" sizes="32x32" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+  <meta name="theme-color" content="#111419" />
   <style>
     :root {
       color-scheme: dark;
@@ -22,23 +27,50 @@
     body { font: 15px/1.45 system-ui, sans-serif; }
     main { max-width: 920px; margin: 0 auto; padding: 28px 20px 40px; }
     header {
-      display: flex; justify-content: space-between; align-items: baseline; gap: 12px;
+      display: flex; justify-content: space-between; align-items: center; gap: 12px;
     }
+    .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
+    .brand img { width: 28px; height: 28px; display: block; }
     h1 { margin: 0; font-size: 22px; font-weight: 400; }
     .meta { color: var(--text-muted); font-size: 13px; margin-top: 2px; }
-    .actions { display: flex; gap: 8px; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
     button {
       background: var(--surface); color: var(--text); border: 1px solid var(--border-strong);
       border-radius: 4px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 13px;
     }
     button:hover { background: var(--surface-hover); }
+    button:disabled { opacity: 0.45; cursor: not-allowed; }
+    button:disabled:hover { background: var(--surface); }
     .kpis {
       display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin: 28px 0 8px;
     }
     .kpi span { display: block; color: var(--text-muted); font-size: 13px; }
     .kpi b { display: block; margin-top: 2px; font-size: 22px; font-weight: 400; }
+    .kpi small { display: block; margin-top: 2px; color: var(--text-dim); font-size: 11px; }
+    .kpi.paid-zero b, td.cost-zero { color: #8fbf8f; }
+    td.cost-micro { color: #d6d0c4; }
+    .pill {
+      display: inline-block; margin-top: 14px; padding: 3px 8px;
+      border: 1px solid #8a4b4b; color: #e7b4b4; font-size: 12px; letter-spacing: 0.04em;
+    }
+    .pill[hidden] { display: none; }
     section { margin-top: 28px; }
     h2 { margin: 0 0 8px; font-size: 15px; font-weight: 400; color: var(--text-muted); }
+    .section-head {
+      display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 0 0 8px;
+    }
+    .section-head h2 { margin: 0; }
+    .section-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+    .section-actions button { padding: 4px 8px; font-size: 12px; }
+    #requestsBody[hidden] { display: none; }
+    #diagBody[hidden] { display: none; }
+    .diag { display: grid; grid-template-columns: 180px 1fr; gap: 6px 12px; margin: 0; padding: 10px; }
+    .diag dt { color: var(--text-dim); }
+    .diag dd { margin: 0; }
+    #cliff { margin-left: 8px; }
+    .feed .route {
+      max-width: 420px; overflow: hidden; text-overflow: ellipsis;
+    }
     .panel { background: var(--surface); border: 1px solid var(--border); overflow: hidden; }
     .scroll { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; }
@@ -60,27 +92,146 @@
     .empty { padding: 10px; color: var(--text-dim); }
     #note { min-height: 1.2em; margin: 12px 0 0; color: var(--text-muted); font-size: 13px; }
     a { color: var(--text); }
+    #configDrawer { margin-top: 18px; }
+    #configDrawer[hidden] { display: none; }
+    .cfg-head, .cfg-row, .cfg-actions, .wf-row, .cfg-grid {
+      display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
+    }
+    .cfg-head { justify-content: space-between; margin-bottom: 12px; }
+    .cfg-block { padding: 12px; border-top: 1px solid var(--border); }
+    .cfg-block:first-child { border-top: 0; }
+    .cfg-block h3 { margin: 0 0 10px; font-size: 13px; font-weight: 400; color: var(--text-muted); }
+    .cfg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+    .cfg-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+    .cfg-field label, .cfg-check { color: var(--text-dim); font-size: 12px; }
+    .cfg-check { display: flex; gap: 6px; align-items: center; color: var(--text); font-size: 13px; }
+    input, select {
+      background: var(--bg); color: var(--text); border: 1px solid var(--border-strong);
+      border-radius: 4px; padding: 5px 8px; font: inherit; font-size: 13px; min-width: 0;
+    }
+    input[type="number"] { width: 88px; }
+    input[type="checkbox"] { width: auto; }
+    .wf-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+    .wf-row { background: var(--bg); border: 1px solid var(--border); padding: 6px 8px; }
+    .wf-row span { flex: 1; min-width: 120px; }
+    .key-ok { color: #8fbf8f; }
+    .key-missing { color: #e7b4b4; }
+    #configStatus { min-height: 1.2em; color: var(--text-muted); font-size: 13px; }
+    #configStatus.err { color: #e7b4b4; }
+    #configPath { color: var(--text-dim); font-size: 12px; }
+    .cfg-providers input[type="text"] { width: 180px; }
     @media (max-width: 767px) {
       main { padding: 20px 14px 32px; }
       header { align-items: flex-start; }
       .kpis { grid-template-columns: repeat(2, 1fr); gap: 14px 12px; }
       .kpis .kpi:nth-child(5) { grid-column: 1 / -1; }
+      .cfg-grid { grid-template-columns: 1fr; }
+      .feed .route { max-width: 220px; }
     }
   </style>
 </head>
 <body>
   <main>
     <header>
-      <div>
-        <h1>StingyRoute</h1>
-        <div class="meta" id="clock">—</div>
+      <div class="brand">
+        <img src="/icon.svg" width="28" height="28" alt="" />
+        <div>
+          <h1>StingyRoute</h1>
+          <div class="meta" id="clock">—</div>
+        </div>
       </div>
       <div class="actions">
+        <button id="configBtn" type="button">Config</button>
         <button id="copy" type="button">Copy</button>
         <button id="reset" type="button">Reset Cooldowns</button>
       </div>
     </header>
+    <div id="alert" hidden class="pill">FREE-ONLY MODE</div>
+    <div id="cliff" hidden class="pill">LONG-CTX CLIFF</div>
+    <section id="configDrawer" hidden>
+      <div class="panel">
+        <div class="cfg-block">
+          <div class="cfg-head">
+            <h2>Config &amp; Profile Editor</h2>
+            <div class="cfg-actions">
+              <button id="configDiscard" type="button">Discard</button>
+              <button id="configSave" type="button">Save &amp; Apply Live</button>
+            </div>
+          </div>
+          <div id="configPath"></div>
+          <p id="configStatus"></p>
+        </div>
+        <div class="cfg-block">
+          <h3>Profiles</h3>
+          <div class="cfg-row">
+            <select id="profileSelect"></select>
+            <button id="profileNew" type="button">+ New Profile</button>
+            <button id="profileDelete" type="button">Delete</button>
+          </div>
+          <div class="cfg-grid" style="margin-top:12px">
+            <div class="cfg-field"><label for="profileCompression">compression</label><select id="profileCompression"></select></div>
+            <div class="cfg-field"><label for="profileOutputStyle">outputStyle</label><select id="profileOutputStyle"></select></div>
+            <div class="cfg-field"><label for="profileBudget">dailyBudgetUsd</label><input id="profileBudget" type="number" min="0" step="0.01" /></div>
+            <div class="cfg-field"><label for="profileMaxCost">maxRequestCostUsd</label><input id="profileMaxCost" type="number" min="0" step="0.0001" placeholder="off" /></div>
+            <div class="cfg-field"><label for="profileReasoning">defaultReasoningEffort</label><select id="profileReasoning"></select></div>
+            <label class="cfg-check"><input id="profileVision" type="checkbox" /> requireVision</label>
+            <label class="cfg-check"><input id="profileTraining" type="checkbox" /> excludeTrainingFree</label>
+            <div class="cfg-field"><label for="profileVisionOffload">visionOffload</label><select id="profileVisionOffload"></select></div>
+          </div>
+          <div class="cfg-field" style="margin-top:12px">
+            <label>waterfall</label>
+            <div class="wf-list" id="waterfallEditor"></div>
+            <div class="cfg-row">
+              <select id="waterfallAdd"></select>
+              <button id="waterfallAddBtn" type="button">+ Add provider</button>
+            </div>
+          </div>
+        </div>
+        <div class="cfg-block">
+          <h3>Providers (Toggles &amp; Limits)</h3>
+          <div class="scroll">
+            <table class="cfg-providers">
+              <thead>
+                <tr>
+                  <th>id</th><th>model</th><th>enabled</th><th>key</th>
+                  <th>rpmLimit</th><th>tpmLimit</th><th>rpdLimit</th><th>tpdLimit</th>
+                </tr>
+              </thead>
+              <tbody id="providerEditor"></tbody>
+            </table>
+          </div>
+        </div>
+        <div class="cfg-block">
+          <h3>Global Optimizer &amp; Safety Settings</h3>
+          <div class="cfg-grid">
+            <div class="cfg-field"><label for="setHistory">historyTruncation</label><select id="setHistory"></select></div>
+            <div class="cfg-field"><label for="setKeep">keepRecentToolMessages</label><input id="setKeep" type="number" min="0" step="1" /></div>
+            <div class="cfg-field"><label for="setOlder">olderToolMaxChars</label><input id="setOlder" type="number" min="0" step="1" /></div>
+            <div class="cfg-field"><label for="setSingle">singleToolMaxChars</label><input id="setSingle" type="number" min="0" step="1" /></div>
+            <div class="cfg-field"><label for="setLoop">loopThreshold</label><input id="setLoop" type="number" min="0" step="1" /></div>
+            <label class="cfg-check"><input id="setRedact" type="checkbox" /> redactSecretsOnFreeTiers</label>
+            <div class="cfg-field"><label for="setMaxCost">maxRequestCostUsd</label><input id="setMaxCost" type="number" min="0" step="0.0001" placeholder="off" /></div>
+            <div class="cfg-field"><label for="setMemorySweep">memorySweep</label><select id="setMemorySweep"></select></div>
+            <div class="cfg-field"><label for="setCompactAt">compactAtTokens</label><input id="setCompactAt" type="number" min="0" step="1" /></div>
+            <div class="cfg-field"><label for="setImageCacheMax">imageCacheMaxEntries</label><input id="setImageCacheMax" type="number" min="1" step="1" /></div>
+            <div class="cfg-field"><label for="setSidecarProfile">visionSidecarProfile</label><input id="setSidecarProfile" type="text" /></div>
+          </div>
+          <p class="meta">maxRequestCostUsd checks uncached worst-case input cost. Leave it blank to keep the cap off. Do not set it too low on large cached threads.</p>
+        </div>
+      </div>
+    </section>
     <div class="kpis" id="kpis"></div>
+    <section>
+      <div class="section-head">
+        <h2>Breakdown &amp; Diagnostics</h2>
+        <div class="section-actions">
+          <button id="diagToggle" type="button">Show</button>
+        </div>
+      </div>
+      <div class="panel" id="diagBody" hidden>
+        <dl class="diag" id="diag"></dl>
+      </div>
+    </section>
     <section>
       <h2>Waterfall</h2>
       <div class="panel scroll">
@@ -95,8 +246,14 @@
       </div>
     </section>
     <section>
-      <h2>Requests</h2>
-      <div class="panel scroll">
+      <div class="section-head">
+        <h2>Requests</h2>
+        <div class="section-actions">
+          <button id="feedMore" type="button" hidden>Show more</button>
+          <button id="feedToggle" type="button">Hide</button>
+        </div>
+      </div>
+      <div class="panel scroll" id="requestsBody">
         <table class="feed">
           <thead>
             <tr>
@@ -115,20 +272,99 @@
     const feed = document.getElementById("feed");
     const note = document.getElementById("note");
     const clock = document.getElementById("clock");
+    const alertPill = document.getElementById("alert");
+    const cliffPill = document.getElementById("cliff");
+    const diagToggle = document.getElementById("diagToggle");
+    const diagBody = document.getElementById("diagBody");
+    const diag = document.getElementById("diag");
+    let diagOpen = false;
+    const configBtn = document.getElementById("configBtn");
+    const configDrawer = document.getElementById("configDrawer");
+    const configStatus = document.getElementById("configStatus");
+    const configPath = document.getElementById("configPath");
     let latest = null;
     let openId = null;
+    let configOpen = false;
+    let configDraft = null;
+    let selectedProfile = "auto";
+    const FEED_PREVIEW = 5;
+    let feedExpanded = false;
+    let feedCollapsed = false;
+    const feedMore = document.getElementById("feedMore");
+    const feedToggle = document.getElementById("feedToggle");
+    const requestsBody = document.getElementById("requestsBody");
 
     function pct(n, d) { return d ? Math.round((n / d) * 100) : 0; }
+    function rateLabel(rate) {
+      if (rate == null || !Number.isFinite(Number(rate))) return "—";
+      return Math.round(Number(rate) * 100) + "%";
+    }
+    function compactCount(n) {
+      const v = Number(n || 0);
+      if (v >= 1000000) return (v / 1000000).toFixed(v % 1000000 ? 1 : 0) + "M";
+      if (v >= 1000) return (v / 1000).toFixed(v % 1000 ? 1 : 0) + "K";
+      return String(v);
+    }
+    function resetCountdown(resetAt) {
+      const ms = Number(resetAt || 0) - Date.now();
+      if (!resetAt || ms <= 0) return "reset soon";
+      const mins = Math.ceil(ms / 60000);
+      if (mins < 60) return "resets in " + mins + "m";
+      const hours = Math.floor(mins / 60);
+      const rem = mins % 60;
+      return "resets in " + hours + "h" + (rem ? " " + rem + "m" : "");
+    }
+    function shadowBaseline(data) {
+      const input = Number(data.shadowBillInputPer1M ?? 0.5);
+      const output = Number(data.shadowBillOutputPer1M ?? 2);
+      return "vs $" + input.toFixed(2) + "/$" + output.toFixed(2) + " per 1M";
+    }
     function money(n) {
       const v = Number(n || 0);
-      if (!v) return "$0.0000";
+      if (!v) return "$0.00";
+      if (Math.abs(v) < 0.0001) return "$" + v.toFixed(6);
       return "$" + v.toFixed(4);
+    }
+    function moneyTitle(n) {
+      const v = Number(n || 0);
+      return v && Math.abs(v) < 0.0001 ? "$" + v.toFixed(8) : "";
+    }
+    function costClass(n) {
+      const v = Number(n || 0);
+      if (!v) return "cost-zero";
+      if (Math.abs(v) < 0.0001) return "cost-micro";
+      return "";
+    }
+    function routeLabel(row) {
+      if (row.status === "budget_capped") return `${row.agent}/${row.profile} · CAPPED`;
+      const path = Array.isArray(row.route) && row.route.length ? row.route : [row.provider].filter(Boolean);
+      return `${row.agent}/${row.profile} · ${path.join(" ↪ ")}`;
+    }
+    function reasonText(items) {
+      if (!Array.isArray(items) || !items.length) return "—";
+      return items.map((item) => `${item.id}: ${item.reason}`).join(", ");
     }
     function tokens(n) {
       return Number(n || 0).toLocaleString("en-US");
     }
-    function esc(value) {
-      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[ch]));
+    function el(tag, attrs, text) {
+      const node = document.createElement(tag);
+      if (attrs) {
+        for (const [key, value] of Object.entries(attrs)) {
+          if (value == null || value === "") continue;
+          if (key === "className") node.className = value;
+          else if (key === "title") node.title = value;
+          else node.setAttribute(key, value);
+        }
+      }
+      if (text != null) node.textContent = String(text);
+      return node;
+    }
+    function td(text, className, title) {
+      return el("td", { className, title }, text);
+    }
+    function addReceipt(dl, label, value, title) {
+      dl.append(el("dt", null, label), el("dd", title ? { title } : null, value));
     }
     function authHeaders() {
       const headers = { "content-type": "application/json" };
@@ -153,11 +389,276 @@
       if (used != null && used >= 0.7) return "hot";
       return "ready";
     }
+    function dailyCap(q) {
+      if (q.rpdLimit && (q.rpd || 0) >= q.rpdLimit) {
+        return { kind: "RPD", used: q.rpd || 0, limit: q.rpdLimit, compact: false };
+      }
+      if (q.tpdLimit && (q.tpd || 0) >= q.tpdLimit) {
+        return { kind: "TPD", used: q.tpd || 0, limit: q.tpdLimit, compact: true };
+      }
+      return null;
+    }
     function limitLabel(q) {
+      const daily = dailyCap(q);
+      if (daily) {
+        const used = daily.compact ? compactCount(daily.used) : daily.used;
+        const limit = daily.compact ? compactCount(daily.limit) : daily.limit;
+        return daily.kind + " " + used + "/" + limit + " · " + resetCountdown(q.resetAt);
+      }
       if (q.rpmLimit) return (q.rpm || 0) + "/" + q.rpmLimit;
       if (q.rpdLimit) return (q.rpd || 0) + "/" + q.rpdLimit;
       if (q.tpdLimit) return tokens(q.tpd) + "/" + tokens(q.tpdLimit);
       return "—";
+    }
+    function pressureBar(q) {
+      const daily = dailyCap(q);
+      if (daily) {
+        const width = Math.round(Math.min(1, daily.used / daily.limit) * 100);
+        const bar = el("div", { className: "bar", title: daily.kind + " " + daily.used + "/" + daily.limit });
+        const fill = document.createElement("i");
+        fill.style.width = width + "%";
+        bar.append(fill);
+        return bar;
+      }
+      const used = pressure(q);
+      if (used == null) return document.createTextNode("—");
+      const bar = el("div", { className: "bar" });
+      const fill = document.createElement("i");
+      fill.style.width = Math.round(used * 100) + "%";
+      bar.append(fill);
+      return bar;
+    }
+    function fillSelect(select, values, current) {
+      select.replaceChildren();
+      for (const value of values) {
+        const option = document.createElement("option");
+        option.value = value;
+        option.textContent = value;
+        select.appendChild(option);
+      }
+      if (current != null) select.value = current;
+    }
+    function setConfigStatus(text, isError) {
+      configStatus.textContent = text || "";
+      configStatus.className = isError ? "err" : "";
+    }
+    function currentProfile() {
+      return configDraft && configDraft.profiles[selectedProfile];
+    }
+    function syncProfileFromForm() {
+      const profile = currentProfile();
+      if (!profile) return;
+      profile.compression = document.getElementById("profileCompression").value;
+      profile.outputStyle = document.getElementById("profileOutputStyle").value;
+      profile.dailyBudgetUsd = Number(document.getElementById("profileBudget").value);
+      const profileCap = document.getElementById("profileMaxCost").value;
+      profile.maxRequestCostUsd = profileCap === "" ? null : Number(profileCap);
+      const effort = document.getElementById("profileReasoning").value;
+      profile.defaultReasoningEffort = effort === "none" ? null : effort;
+      profile.requireVision = document.getElementById("profileVision").checked;
+      profile.excludeTrainingFree = document.getElementById("profileTraining").checked;
+      profile.visionOffload = document.getElementById("profileVisionOffload").value || "off";
+    }
+    function syncSettingsFromForm() {
+      if (!configDraft) return;
+      configDraft.settings.historyTruncation = document.getElementById("setHistory").value;
+      configDraft.settings.keepRecentToolMessages = Number(document.getElementById("setKeep").value);
+      configDraft.settings.olderToolMaxChars = Number(document.getElementById("setOlder").value);
+      configDraft.settings.singleToolMaxChars = Number(document.getElementById("setSingle").value);
+      configDraft.settings.loopThreshold = Number(document.getElementById("setLoop").value);
+      configDraft.settings.redactSecretsOnFreeTiers = document.getElementById("setRedact").checked;
+      const maxCost = document.getElementById("setMaxCost").value;
+      configDraft.settings.maxRequestCostUsd = maxCost === "" ? null : Number(maxCost);
+      configDraft.settings.memorySweep = document.getElementById("setMemorySweep").value || "free-only";
+      configDraft.settings.compactAtTokens = Number(document.getElementById("setCompactAt").value);
+      configDraft.settings.imageCacheMaxEntries = Number(document.getElementById("setImageCacheMax").value);
+      configDraft.settings.visionSidecarProfile = document.getElementById("setSidecarProfile").value || "cheap-vision";
+    }
+    function syncProvidersFromForm() {
+      if (!configDraft) return;
+      for (const row of document.querySelectorAll("#providerEditor tr")) {
+        const id = row.dataset.id;
+        const provider = configDraft.providers.find((item) => item.id === id);
+        if (!provider) continue;
+        provider.model = row.querySelector("[data-field=model]").value;
+        provider.enabled = row.querySelector("[data-field=enabled]").checked;
+        for (const field of ["rpmLimit", "tpmLimit", "rpdLimit", "tpdLimit"]) {
+          const raw = row.querySelector("[data-field=" + field + "]").value;
+          provider[field] = raw === "" ? null : Number(raw);
+        }
+      }
+    }
+    function renderWaterfallEditor() {
+      const list = document.getElementById("waterfallEditor");
+      const add = document.getElementById("waterfallAdd");
+      list.replaceChildren();
+      const profile = currentProfile();
+      const ids = profile ? profile.waterfall : [];
+      ids.forEach((id, index) => {
+        const row = document.createElement("div");
+        row.className = "wf-row";
+        const label = document.createElement("span");
+        label.textContent = id;
+        const up = document.createElement("button");
+        up.type = "button";
+        up.textContent = "↑";
+        up.disabled = index === 0;
+        up.onclick = () => {
+          syncProfileFromForm();
+          const next = currentProfile().waterfall;
+          [next[index - 1], next[index]] = [next[index], next[index - 1]];
+          renderWaterfallEditor();
+        };
+        const down = document.createElement("button");
+        down.type = "button";
+        down.textContent = "↓";
+        down.disabled = index === ids.length - 1;
+        down.onclick = () => {
+          syncProfileFromForm();
+          const next = currentProfile().waterfall;
+          [next[index + 1], next[index]] = [next[index], next[index + 1]];
+          renderWaterfallEditor();
+        };
+        const remove = document.createElement("button");
+        remove.type = "button";
+        remove.textContent = "Remove";
+        remove.onclick = () => {
+          syncProfileFromForm();
+          currentProfile().waterfall.splice(index, 1);
+          renderWaterfallEditor();
+        };
+        row.append(label, up, down, remove);
+        list.appendChild(row);
+      });
+      const unused = (configDraft.providers || []).map((item) => item.id).filter((id) => !ids.includes(id));
+      fillSelect(add, unused.length ? unused : [""], unused[0] || "");
+    }
+    function renderProfileForm() {
+      const names = Object.keys(configDraft.profiles || {});
+      if (!names.includes(selectedProfile)) selectedProfile = names[0] || "auto";
+      fillSelect(document.getElementById("profileSelect"), names, selectedProfile);
+      const profile = currentProfile() || {};
+      fillSelect(document.getElementById("profileCompression"), ["off", "light", "aggressive"], profile.compression || "off");
+      fillSelect(document.getElementById("profileOutputStyle"), ["off", "terse", "caveman", "minimal-code"], profile.outputStyle || "off");
+      fillSelect(document.getElementById("profileReasoning"), ["none", "low", "medium", "high"], profile.defaultReasoningEffort || "none");
+      document.getElementById("profileBudget").value = profile.dailyBudgetUsd ?? 0;
+      document.getElementById("profileMaxCost").value = profile.maxRequestCostUsd == null ? "" : String(profile.maxRequestCostUsd);
+      document.getElementById("profileVision").checked = Boolean(profile.requireVision);
+      document.getElementById("profileTraining").checked = Boolean(profile.excludeTrainingFree);
+      fillSelect(document.getElementById("profileVisionOffload"), ["off", "sidecar"], profile.visionOffload || "off");
+      document.getElementById("profileDelete").disabled = selectedProfile === "auto";
+      renderWaterfallEditor();
+    }
+    function renderProviderForm() {
+      const body = document.getElementById("providerEditor");
+      body.replaceChildren();
+      for (const provider of configDraft.providers || []) {
+        const row = document.createElement("tr");
+        row.dataset.id = provider.id;
+        const id = document.createElement("td");
+        id.textContent = provider.id;
+        const modelCell = document.createElement("td");
+        const model = document.createElement("input");
+        model.type = "text";
+        model.dataset.field = "model";
+        model.value = provider.model || "";
+        modelCell.appendChild(model);
+        const enabledCell = document.createElement("td");
+        const enabled = document.createElement("input");
+        enabled.type = "checkbox";
+        enabled.dataset.field = "enabled";
+        enabled.checked = provider.enabled !== false;
+        enabledCell.appendChild(enabled);
+        const keyCell = document.createElement("td");
+        keyCell.textContent = provider.hasKey ? "key ok" : "missing-key";
+        keyCell.className = provider.hasKey ? "key-ok" : "key-missing";
+        row.append(id, modelCell, enabledCell, keyCell);
+        for (const field of ["rpmLimit", "tpmLimit", "rpdLimit", "tpdLimit"]) {
+          const cell = document.createElement("td");
+          const input = document.createElement("input");
+          input.type = "number";
+          input.min = "0";
+          input.step = "1";
+          input.dataset.field = field;
+          input.value = provider[field] == null ? "" : String(provider[field]);
+          cell.appendChild(input);
+          row.appendChild(cell);
+        }
+        body.appendChild(row);
+      }
+    }
+    function renderSettingsForm() {
+      const settings = configDraft.settings || {};
+      fillSelect(document.getElementById("setHistory"), ["free-only", "always", "off"], settings.historyTruncation || "free-only");
+      document.getElementById("setKeep").value = settings.keepRecentToolMessages ?? 2;
+      document.getElementById("setOlder").value = settings.olderToolMaxChars ?? 600;
+      document.getElementById("setSingle").value = settings.singleToolMaxChars ?? 12000;
+      document.getElementById("setLoop").value = settings.loopThreshold ?? 3;
+      document.getElementById("setRedact").checked = Boolean(settings.redactSecretsOnFreeTiers);
+      document.getElementById("setMaxCost").value = settings.maxRequestCostUsd == null ? "" : String(settings.maxRequestCostUsd);
+      fillSelect(document.getElementById("setMemorySweep"), ["free-only", "milestone", "off"], settings.memorySweep || "free-only");
+      document.getElementById("setCompactAt").value = settings.compactAtTokens ?? 80000;
+      document.getElementById("setImageCacheMax").value = settings.imageCacheMaxEntries ?? 500;
+      document.getElementById("setSidecarProfile").value = settings.visionSidecarProfile || "cheap-vision";
+    }
+    function renderConfig() {
+      if (!configDraft) return;
+      configPath.textContent = configDraft.configPath || "";
+      renderProfileForm();
+      renderProviderForm();
+      renderSettingsForm();
+    }
+    async function loadConfigEditor() {
+      const res = await fetch("/api/config", { headers: authHeaders() });
+      if (res.status === 401) {
+        const entered = prompt("Key");
+        if (entered) localStorage.setItem("stingyroute.key", entered);
+        throw new Error("Key required");
+      }
+      const data = await res.json();
+      if (!res.ok) throw new Error((data.error && data.error.message) || "Config unavailable");
+      configDraft = data;
+      selectedProfile = configDraft.profiles.auto ? "auto" : Object.keys(configDraft.profiles)[0];
+      renderConfig();
+      setConfigStatus("");
+    }
+    function collectConfigPayload() {
+      syncProfileFromForm();
+      syncProvidersFromForm();
+      syncSettingsFromForm();
+      return {
+        settings: {
+          historyTruncation: configDraft.settings.historyTruncation,
+          keepRecentToolMessages: configDraft.settings.keepRecentToolMessages,
+          olderToolMaxChars: configDraft.settings.olderToolMaxChars,
+          singleToolMaxChars: configDraft.settings.singleToolMaxChars,
+          loopThreshold: configDraft.settings.loopThreshold,
+          redactSecretsOnFreeTiers: configDraft.settings.redactSecretsOnFreeTiers,
+          maxRequestCostUsd: configDraft.settings.maxRequestCostUsd,
+          memorySweep: configDraft.settings.memorySweep,
+          compactAtTokens: configDraft.settings.compactAtTokens,
+          imageCacheMaxEntries: configDraft.settings.imageCacheMaxEntries,
+          visionSidecarProfile: configDraft.settings.visionSidecarProfile,
+        },
+        profiles: configDraft.profiles,
+        providers: configDraft.providers.map((provider) => ({
+          id: provider.id,
+          model: provider.model,
+          enabled: provider.enabled !== false,
+          rpmLimit: provider.rpmLimit,
+          tpmLimit: provider.tpmLimit,
+          rpdLimit: provider.rpdLimit,
+          tpdLimit: provider.tpdLimit,
+        })),
+      };
+    }
+    function updateConfigButton(tunnel) {
+      configBtn.disabled = Boolean(tunnel);
+      configBtn.title = tunnel ? "Config editor disabled while --tunnel is active" : "";
+      if (tunnel && configOpen) {
+        configOpen = false;
+        configDrawer.hidden = true;
+      }
     }
 
     function render(data) {
@@ -166,64 +667,138 @@
       const today = data.today || {};
       const saved = (t.shadowBillUsd || 0) - (t.paidSpendUsd || 0);
       const paid = Number(today.paidSpendUsd || 0);
-      kpis.innerHTML = [
-        ["Saved", money(saved)],
-        ["Paid", money(paid)],
-        ["Tokens", tokens(t.forwardedTokens)],
-        ["Free", pct(t.freeHits, t.requests) + "%"],
-        ["Cache", pct(t.cacheHits, t.requests) + "%"]
-      ].map(([label, value]) => `<div class="kpi"><span>${label}</span><b>${value}</b></div>`).join("");
+      const cacheTitle = [
+        "Paid cached " + tokens(t.totalPaidCachedTokens) + "/" + tokens(t.totalPaidPromptTokens),
+        "All cached " + tokens(t.allCachedTokens || t.totalCachedTokens) + "/" + tokens(t.allPromptTokens) + " (" + rateLabel(t.allCacheHitRate) + ")",
+        "Cached requests " + (t.cachedRequestCount || t.cacheHits || 0)
+      ].join(" · ");
+      alertPill.hidden = !data.freeOnly;
+      cliffPill.hidden = !data.nearCliff;
+      diagToggle.textContent = diagOpen ? "Hide" : "Show";
+      diagBody.hidden = !diagOpen;
+      const diagRows = [
+        ["Log noise stripped", tokens(t.logNoiseStrippedTokens)],
+        ["Tail text dedup", tokens(t.tailDedupTextTokens)],
+        ["Tail image dedup", String(t.tailDedupImagesCount || 0)],
+        ["Cache read savings", money(t.cacheReadSavingsUsd)],
+        ["Cache write premium", money(t.cacheWritePremiumUsd)],
+        ["Net cache ROI", money(t.netCacheRoiUsd)],
+        ["Cache write tokens", tokens(t.cacheWriteTokens)],
+        ["Max request cost", data.maxRequestCostUsd == null ? "off" : money(data.maxRequestCostUsd) + " uncached worst-case"],
+        ["Image cache hits", String(t.imageCacheHits || 0)],
+        ["Image cache misses", String(t.imageCacheMisses || 0)],
+        ["Image cache size", String(data.imageCacheSize || t.imageCacheSize || 0)],
+        ["Image tokens saved", tokens(t.imageTokensSavedEst)],
+        ["Memory superseded", String(t.memorySupersededCount || 0)],
+        ["Memory errors collapsed", String(t.memoryErrorsCollapsedCount || 0)],
+        ["Memory sweep tokens", tokens(t.memorySweepTokensSaved)]
+      ];
+      diag.replaceChildren();
+      for (const [label, value] of diagRows) {
+        diag.append(el("dt", null, label), el("dd", null, value));
+      }
+      kpis.replaceChildren();
+      for (const [label, value, tone, sub, title] of [
+        ["Saved", money(saved), "", shadowBaseline(data), shadowBaseline(data)],
+        ["Paid", money(paid), paid ? "" : "paid-zero", "", moneyTitle(paid)],
+        ["Tokens", tokens(t.forwardedTokens), "", "", ""],
+        ["Free", pct(t.freeHits, t.requests) + "%", "", "", ""],
+        ["Cache", rateLabel(t.cacheHitRate), "", "paid tokens", cacheTitle]
+      ]) {
+        const card = el("div", { className: ("kpi " + tone).trim() });
+        card.append(el("span", null, label), el("b", title ? { title } : null, value));
+        if (sub) card.append(el("small", { title: title || sub }, sub));
+        kpis.append(card);
+      }
 
       const rows = Object.entries(data.quotas || {}).filter(([, q]) => q.enabled !== false);
-      waterfall.innerHTML = rows.length ? rows.map(([id, q]) => {
-        const label = statusOf(q);
-        const used = pressure(q);
-        const width = used == null ? 0 : Math.round(used * 100);
-        const bar = used == null ? "—" : `<div class="bar"><i style="width:${width}%"></i></div>`;
-        const caps = [
-          q.isFree ? "free" : "paid",
-          q.supportsTools ? "tools" : "",
-          q.supportsVision ? "vision" : ""
-        ].filter(Boolean).join(" · ");
-        return `<tr>
-          <td>${esc(id)}</td>
-          <td>${esc(label)}</td>
-          <td>${esc(q.model || "—")}</td>
-          <td class="tag">${esc(caps)}</td>
-          <td>${bar}</td>
-          <td>${esc(limitLabel(q))}</td>
-        </tr>`;
-      }).join("") : `<tr><td class="empty" colspan="6">No providers</td></tr>`;
+      waterfall.replaceChildren();
+      if (!rows.length) {
+        const empty = document.createElement("tr");
+        empty.append(el("td", { className: "empty", colspan: "6" }, "No providers"));
+        waterfall.append(empty);
+      } else {
+        for (const [id, q] of rows) {
+          const caps = [
+            q.isFree ? "free" : "paid",
+            q.supportsTools ? "tools" : "",
+            q.supportsVision ? "vision" : ""
+          ].filter(Boolean).join(" · ");
+          const tr = document.createElement("tr");
+          const barCell = document.createElement("td");
+          barCell.append(pressureBar(q));
+          tr.append(
+            td(id),
+            td(statusOf(q)),
+            td(q.model || "—"),
+            td(caps, "tag"),
+            barCell,
+            td(limitLabel(q))
+          );
+          waterfall.append(tr);
+        }
+      }
 
       const recent = data.recent || [];
+      const visible = feedExpanded ? recent : recent.slice(0, FEED_PREVIEW);
+      const hiddenCount = Math.max(0, recent.length - visible.length);
+      feedMore.hidden = feedCollapsed || recent.length <= FEED_PREVIEW;
+      feedMore.textContent = feedExpanded ? "Show less" : `Show more (${hiddenCount})`;
+      feedToggle.textContent = feedCollapsed ? "Show" : "Hide";
+      requestsBody.hidden = feedCollapsed;
+      feed.replaceChildren();
       if (!recent.length) {
-        feed.innerHTML = `<tr><td class="empty" colspan="5">No requests</td></tr>`;
+        const empty = document.createElement("tr");
+        empty.append(el("td", { className: "empty", colspan: "5" }, "No requests"));
+        feed.append(empty);
       } else {
-        feed.innerHTML = recent.map((row, index) => {
+        visible.forEach((row, index) => {
           const id = row.at + "-" + index;
           const time = new Date(row.at).toLocaleTimeString();
-          const route = `${row.agent}/${row.profile} · ${row.provider}`;
-          const main = `<tr class="data" data-id="${esc(id)}">
-            <td>${esc(time)}</td>
-            <td>${esc(route)}</td>
-            <td>${tokens(row.prompt)}${row.cached ? " · " + tokens(row.cached) : ""}</td>
-            <td>${tokens(row.completion)}</td>
-            <td>${money(row.costUsd)}</td>
-          </tr>`;
-          if (openId !== id) return main;
+          const route = routeLabel(row);
+          const tr = document.createElement("tr");
+          tr.className = "data";
+          tr.dataset.id = id;
+          tr.append(
+            td(time),
+            td(route, "route", route),
+            td(tokens(row.prompt) + (row.cached ? " · " + tokens(row.cached) : "")),
+            td(tokens(row.completion)),
+            td(money(row.costUsd), costClass(row.costUsd), moneyTitle(row.costUsd))
+          );
+          feed.append(tr);
+          if (openId !== id) return;
           const stripped = Math.max(0, (row.rawTokens || 0) - (row.forwardedTokens || 0));
-          return main + `<tr class="receipt"><td colspan="5"><dl>
-            <dt>Model</dt><dd>${esc(row.model || "—")}</dd>
-            <dt>Cached</dt><dd>${tokens(row.cached)}</dd>
-            <dt>Raw</dt><dd>${tokens(row.rawTokens)}</dd>
-            <dt>Sent</dt><dd>${tokens(row.forwardedTokens)}</dd>
-            <dt>Stripped</dt><dd>${tokens(stripped)}</dd>
-            <dt>Shadow</dt><dd>${money(row.shadowUsd)}</dd>
-            <dt>Tier</dt><dd>${row.isFree ? "free" : "paid"}</dd>
-          </dl></td></tr>`;
-        }).join("");
+          const receipt = document.createElement("tr");
+          receipt.className = "receipt";
+          const cell = el("td", { colspan: "5" });
+          const dl = document.createElement("dl");
+          addReceipt(dl, "Status", row.status || "ok");
+          addReceipt(dl, "Model", row.model || "—");
+          addReceipt(dl, "Cached", tokens(row.cached));
+          addReceipt(dl, "Raw", tokens(row.rawTokens));
+          addReceipt(dl, "Sent", tokens(row.forwardedTokens));
+          addReceipt(dl, "Stripped", tokens(stripped));
+          addReceipt(dl, "Log noise", tokens(row.logNoiseStrippedTokens));
+          addReceipt(dl, "Dedup text", tokens(row.tailDedupTextTokens));
+          addReceipt(dl, "Dedup images", tokens(row.tailDedupImagesCount));
+          addReceipt(dl, "Image cache", tokens(row.imageCacheHits) + " hit / " + tokens(row.imageCacheMisses) + " miss");
+          addReceipt(dl, "Memory sweep", tokens(row.memorySweepTokensSaved));
+          addReceipt(dl, "Cache ROI", money(row.netCacheRoiUsd), moneyTitle(row.netCacheRoiUsd));
+          if (row.cacheSkipReason) addReceipt(dl, "Cache skip", row.cacheSkipReason);
+          if (row.nearCliff) addReceipt(dl, "Cliff", "LONG-CTX CLIFF");
+          addReceipt(dl, "Shadow", money(row.shadowUsd), moneyTitle(row.shadowUsd));
+          addReceipt(dl, "Tier", row.status === "budget_capped" ? "capped" : row.isFree ? "free" : "paid");
+          addReceipt(dl, "Skipped", reasonText(row.skipReasons));
+          addReceipt(dl, "Failover", reasonText(row.failovers));
+          if (row.outputStyle && row.outputStyle !== "off") addReceipt(dl, "Style", row.outputStyle);
+          cell.append(dl);
+          receipt.append(cell);
+          feed.append(receipt);
+        });
       }
       clock.textContent = new Date().toLocaleTimeString();
+      updateConfigButton(data.tunnel);
     }
 
     async function tick() {
@@ -252,6 +827,20 @@
       openId = openId === row.dataset.id ? null : row.dataset.id;
       if (latest) render(latest);
     });
+    diagToggle.onclick = () => {
+      diagOpen = !diagOpen;
+      if (latest) render(latest);
+    };
+    feedMore.onclick = () => {
+      feedExpanded = !feedExpanded;
+      if (!feedExpanded) openId = null;
+      if (latest) render(latest);
+    };
+    feedToggle.onclick = () => {
+      feedCollapsed = !feedCollapsed;
+      if (feedCollapsed) openId = null;
+      if (latest) render(latest);
+    };
 
     document.getElementById("copy").onclick = async () => {
       if (!latest) return;
@@ -261,7 +850,7 @@
         `Paid ${money((latest.today || {}).paidSpendUsd)}`,
         `Tokens ${t.forwardedTokens || 0}`,
         `Free ${pct(t.freeHits, t.requests)}%`,
-        `Cache ${pct(t.cacheHits, t.requests)}%`
+        `Cache ${rateLabel(t.cacheHitRate)}`
       ].join("\n"));
       note.textContent = "Copied";
       note.className = "";
@@ -284,6 +873,77 @@
       render(await res.json());
       note.textContent = "";
       note.className = "";
+    };
+
+    configBtn.onclick = async () => {
+      if (configBtn.disabled) return;
+      configOpen = !configOpen;
+      configDrawer.hidden = !configOpen;
+      if (!configOpen) return;
+      try {
+        await loadConfigEditor();
+      } catch (err) {
+        setConfigStatus(err.message, true);
+      }
+    };
+    document.getElementById("configDiscard").onclick = async () => {
+      try {
+        await loadConfigEditor();
+      } catch (err) {
+        setConfigStatus(err.message, true);
+      }
+    };
+    document.getElementById("configSave").onclick = async () => {
+      try {
+        const res = await fetch("/api/config", {
+          method: "POST",
+          headers: authHeaders(),
+          body: JSON.stringify(collectConfigPayload()),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error((data.error && data.error.message) || "Save failed");
+        configDraft = data.config;
+        renderConfig();
+        setConfigStatus("Saved & applied live");
+      } catch (err) {
+        setConfigStatus(err.message, true);
+      }
+    };
+    document.getElementById("profileSelect").onchange = (event) => {
+      syncProfileFromForm();
+      selectedProfile = event.target.value;
+      renderProfileForm();
+    };
+    document.getElementById("profileNew").onclick = () => {
+      const name = prompt("Profile id");
+      if (!name) return;
+      const id = String(name).trim();
+      if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/.test(id)) {
+        setConfigStatus("invalid profile id", true);
+        return;
+      }
+      if (configDraft.profiles[id]) {
+        setConfigStatus("profile already exists", true);
+        return;
+      }
+      syncProfileFromForm();
+      const source = currentProfile() || configDraft.profiles.auto;
+      configDraft.profiles[id] = JSON.parse(JSON.stringify(source));
+      selectedProfile = id;
+      renderProfileForm();
+    };
+    document.getElementById("profileDelete").onclick = () => {
+      if (selectedProfile === "auto") return;
+      delete configDraft.profiles[selectedProfile];
+      selectedProfile = "auto";
+      renderProfileForm();
+    };
+    document.getElementById("waterfallAddBtn").onclick = () => {
+      const id = document.getElementById("waterfallAdd").value;
+      if (!id || !currentProfile()) return;
+      syncProfileFromForm();
+      if (!currentProfile().waterfall.includes(id)) currentProfile().waterfall.push(id);
+      renderWaterfallEditor();
     };
 
     tick();

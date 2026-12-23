@@ -1,5 +1,6 @@
 import { cloneJson } from "../optimizer.js";
 import { joinUrl, requestUpstream, readStream } from "./http.js";
+import { applyThoughtSignatures, extractThoughtSignature } from "./openai.js";
 
 function stripSchemaKeys(value) {
   if (Array.isArray(value)) return value.map(stripSchemaKeys);
@@ -35,9 +36,10 @@ function partsFromContent(content) {
 }
 
 export function openaiToGemini(body, provider) {
+  const prepared = applyThoughtSignatures(cloneJson(body || {}), { ...provider, dialect: provider?.dialect || "gemini" });
   const contents = [];
   let systemInstruction = null;
-  const messages = Array.isArray(body.messages) ? body.messages : [];
+  const messages = Array.isArray(prepared.messages) ? prepared.messages : [];
   for (const msg of messages) {
     if (msg.role === "system" || msg.role === "developer") {
       systemInstruction = { parts: [{ text: textOf(msg.content) }] };
@@ -66,9 +68,8 @@ export function openaiToGemini(body, provider) {
             id: call.id,
           },
         };
-        if (call.thoughtSignature || call.thought_signature) {
-          part.thoughtSignature = call.thoughtSignature || call.thought_signature;
-        }
+        const signature = extractThoughtSignature(call);
+        if (signature) part.thoughtSignature = signature;
         return part;
       });
       contents.push({ role: "model", parts });
@@ -82,10 +83,10 @@ export function openaiToGemini(body, provider) {
 
   const payload = { contents };
   if (systemInstruction) payload.systemInstruction = systemInstruction;
-  if (Array.isArray(body.tools) && body.tools.length) {
+  if (Array.isArray(prepared.tools) && prepared.tools.length) {
     payload.tools = [
       {
-        functionDeclarations: body.tools.map((tool) => {
+        functionDeclarations: prepared.tools.map((tool) => {
           const fn = tool.function || tool;
           let parameters = cloneJson(fn.parameters || { type: "object", properties: {} });
           if (provider.stripStrictSchema) parameters = stripSchemaKeys(parameters);
@@ -95,13 +96,13 @@ export function openaiToGemini(body, provider) {
     ];
   }
   const generationConfig = {};
-  if (body.max_tokens || body.max_completion_tokens || provider.maxOutputTokens) {
+  if (prepared.max_tokens || prepared.max_completion_tokens || provider.maxOutputTokens) {
     generationConfig.maxOutputTokens = Math.min(
-      Number(body.max_tokens || body.max_completion_tokens || provider.maxOutputTokens),
+      Number(prepared.max_tokens || prepared.max_completion_tokens || provider.maxOutputTokens),
       provider.maxOutputTokens || Number.POSITIVE_INFINITY,
     );
   }
-  if (body.temperature != null) generationConfig.temperature = body.temperature;
+  if (prepared.temperature != null) generationConfig.temperature = prepared.temperature;
   if (Object.keys(generationConfig).length) payload.generationConfig = generationConfig;
   return { ...payload, ...(provider.extraBody || {}) };
 }
@@ -131,7 +132,10 @@ export function geminiToOpenAI(gemini, model) {
           arguments: JSON.stringify(part.functionCall.args || {}),
         },
       };
-      if (part.thoughtSignature) call.thoughtSignature = part.thoughtSignature;
+      if (part.thoughtSignature) {
+        call.thoughtSignature = part.thoughtSignature;
+        call.extra_content = { google: { thought_signature: part.thoughtSignature } };
+      }
       toolCalls.push(call);
     }
   }
@@ -183,7 +187,7 @@ export function geminiChunkToOpenAI(chunk, model, state) {
   };
 }
 
-export async function callGemini(provider, body, { apiKey, timeoutMs, stream }) {
+export async function callGemini(provider, body, { apiKey, timeoutMs, stream, signal }) {
   const payload = openaiToGemini(body, provider);
   const method = stream ? "streamGenerateContent" : "generateContent";
   const suffix = `models/${encodeURIComponent(provider.model)}:${method}${stream ? "?alt=sse" : ""}`;
@@ -193,7 +197,7 @@ export async function callGemini(provider, body, { apiKey, timeoutMs, stream }) 
     "x-goog-api-key": apiKey,
     ...(provider.extraHeaders || {}),
   };
-  const { res } = await requestUpstream({ url, headers, body: payload, timeoutMs });
+  const { res } = await requestUpstream({ url, headers, body: payload, timeoutMs, signal });
   if (!stream) {
     const text = await readStream(res);
     let json = null;

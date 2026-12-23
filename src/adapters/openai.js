@@ -1,6 +1,122 @@
 import { cloneJson, sortKeysDeep } from "../optimizer.js";
 import { joinUrl, requestUpstream, readStream } from "./http.js";
 
+const THOUGHT_SIGNATURE_LIMIT = 2000;
+const THOUGHT_SIGNATURE_TTL_MS = 60 * 60 * 1000;
+const SKIP_THOUGHT_SIGNATURE = "skip_thought_signature_validator";
+const thoughtSignatures = new Map();
+
+export function resetThoughtSignatures() {
+  thoughtSignatures.clear();
+}
+
+function pruneThoughtSignatures(now = Date.now()) {
+  for (const [id, entry] of thoughtSignatures) {
+    if (!entry || now - (entry.at || 0) > THOUGHT_SIGNATURE_TTL_MS) thoughtSignatures.delete(id);
+  }
+  while (thoughtSignatures.size > THOUGHT_SIGNATURE_LIMIT) {
+    const oldest = thoughtSignatures.keys().next().value;
+    thoughtSignatures.delete(oldest);
+  }
+}
+
+export function lookupThoughtSignature(id) {
+  if (!id) return undefined;
+  pruneThoughtSignatures();
+  if (!thoughtSignatures.has(id)) return undefined;
+  return thoughtSignatures.get(id)?.value;
+}
+
+function rememberThoughtSignature(id, value) {
+  if (!id) return;
+  pruneThoughtSignatures();
+  if (!thoughtSignatures.has(id) && thoughtSignatures.size >= THOUGHT_SIGNATURE_LIMIT) {
+    const oldest = thoughtSignatures.keys().next().value;
+    thoughtSignatures.delete(oldest);
+  }
+  thoughtSignatures.delete(id);
+  thoughtSignatures.set(id, { value, at: Date.now() });
+}
+
+export function isGeminiProvider(provider) {
+  if (!provider) return false;
+  if (provider.dialect === "gemini") return true;
+  const model = String(provider.model || "");
+  const base = String(provider.baseUrl || "");
+  return /gemini/i.test(model) && /googleapis\.com|generativelanguage\.googleapis\.com/i.test(base);
+}
+
+export function extractThoughtSignature(call) {
+  const google = call?.extra_content?.google || {};
+  const value = google.thought_signature || call?.thoughtSignature || call?.thought_signature || "";
+  return typeof value === "string" ? value : "";
+}
+
+export function captureThoughtSignatures(toolCalls) {
+  if (!Array.isArray(toolCalls) || !toolCalls.length) return;
+  const firstSig = extractThoughtSignature(toolCalls[0]);
+  if (firstSig && toolCalls[0]?.id) rememberThoughtSignature(toolCalls[0].id, firstSig);
+  for (let i = 1; i < toolCalls.length; i += 1) {
+    const call = toolCalls[i];
+    if (!call?.id) continue;
+    const sig = extractThoughtSignature(call);
+    rememberThoughtSignature(call.id, sig || null);
+  }
+}
+
+export function captureThoughtSignaturesFromResponse(response, provider) {
+  if (provider && !isGeminiProvider(provider)) return;
+  const message = response?.choices?.[0]?.message || response?.choices?.[0]?.delta || response;
+  const calls = message?.tool_calls;
+  if (Array.isArray(calls) && calls.length) captureThoughtSignatures(calls);
+}
+
+function injectThoughtSignature(call, signature) {
+  return {
+    ...call,
+    extra_content: {
+      ...(call.extra_content || {}),
+      google: {
+        ...((call.extra_content || {}).google || {}),
+        thought_signature: signature,
+      },
+    },
+  };
+}
+
+export function applyThoughtSignatures(body, provider) {
+  if (!body || !Array.isArray(body.messages)) return body;
+  const gemini = isGeminiProvider(provider);
+  body.messages = body.messages.map((msg) => {
+    if (!Array.isArray(msg?.tool_calls) || !msg.tool_calls.length) return msg;
+    return {
+      ...msg,
+      tool_calls: msg.tool_calls.map((call) => {
+        if (!gemini) {
+          if (!call?.extra_content) return call;
+          const copy = { ...call };
+          delete copy.extra_content;
+          return copy;
+        }
+        const provided = extractThoughtSignature(call);
+        if (provided) {
+          if (call?.extra_content?.google?.thought_signature) return call;
+          return injectThoughtSignature(call, provided);
+        }
+        const cached = lookupThoughtSignature(call?.id);
+        if (typeof cached === "string" && cached) return injectThoughtSignature(call, cached);
+        if (cached === null) return call;
+        return injectThoughtSignature(call, SKIP_THOUGHT_SIGNATURE);
+      }),
+    };
+  });
+  return body;
+}
+
+export function isThoughtSignatureError(status, text) {
+  return Number(status) === 400 && /thought[_ ]signature/i.test(String(text || ""));
+}
+
 function stripSchemaKeys(value) {
   if (Array.isArray(value)) return value.map(stripSchemaKeys);
   if (!value || typeof value !== "object") return value;
@@ -86,6 +202,7 @@ export function prepareOpenAIBody(body, provider, profile) {
   }
   next.model = provider.model;
   next = { ...next, ...(provider.extraBody || {}) };
+  next = applyThoughtSignatures(next, provider);
   if (next.stream && provider.supportsStreamOptions && !next.stream_options) {
     next.stream_options = { include_usage: true };
   }
@@ -100,10 +217,10 @@ export function openaiHeaders(provider, apiKey) {
   };
 }
 
-export async function callOpenAI(provider, body, { apiKey, timeoutMs, stream }) {
+export async function callOpenAI(provider, body, { apiKey, timeoutMs, stream, signal }) {
   const url = joinUrl(provider.baseUrl, "chat/completions");
   const headers = openaiHeaders(provider, apiKey);
-  const { res } = await requestUpstream({ url, headers, body, timeoutMs });
+  const { res } = await requestUpstream({ url, headers, body, timeoutMs, signal });
   if (!stream) {
     const text = await readStream(res);
     return { status: res.statusCode, headers: res.headers, text, json: safeJson(text) };
@@ -119,6 +236,66 @@ function safeJson(text) {
   }
 }
 
+function choiceSawToolCalls(choice, streaming) {
+  if (streaming) return Array.isArray(choice?.delta?.tool_calls) && choice.delta.tool_calls.length > 0;
+  return Array.isArray(choice?.message?.tool_calls) && choice.message.tool_calls.length > 0;
+}
+
+export function normalizeOpenAIJson(json) {
+  if (!json || !Array.isArray(json.choices)) return json;
+  for (const choice of json.choices) {
+    if (choiceSawToolCalls(choice, false) && choice.finish_reason === "stop") {
+      choice.finish_reason = "tool_calls";
+    }
+  }
+  return json;
+}
+
+export function normalizeOpenAISse(text) {
+  const seenTools = new Map();
+  const source = String(text || "");
+  const blocks = source.split(/\n\n/);
+  const out = [];
+  for (const block of blocks) {
+    if (!block.trim()) continue;
+    const lines = block.split(/\r?\n/);
+    const dataLines = [];
+    const other = [];
+    for (const line of lines) {
+      if (line.startsWith("data:")) dataLines.push(line.slice(5).trimStart());
+      else if (line) other.push(line);
+    }
+    const data = dataLines.join("\n");
+    if (!data || data === "[DONE]") {
+      out.push(block);
+      continue;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(data);
+    } catch {
+      out.push(block);
+      continue;
+    }
+    let changed = false;
+    for (const choice of parsed.choices || []) {
+      const index = choice.index ?? 0;
+      if (choiceSawToolCalls(choice, true)) seenTools.set(index, true);
+      if (seenTools.get(index) && choice.finish_reason === "stop") {
+        choice.finish_reason = "tool_calls";
+        changed = true;
+      }
+    }
+    if (!changed) {
+      out.push(block);
+      continue;
+    }
+    out.push([...other, `data: ${JSON.stringify(parsed)}`].join("\n"));
+  }
+  const joined = out.join("\n\n");
+  return source.endsWith("\n") ? `${joined}\n` : joined;
+}
+
 export function parseUsage(usage = {}) {
   const prompt = Number(usage.prompt_tokens || usage.input_tokens || usage.prompt || 0);
   const completion = Number(usage.completion_tokens || usage.output_tokens || usage.completion || 0);
@@ -129,7 +306,12 @@ export function parseUsage(usage = {}) {
       usage.cached ??
       0,
   );
-  return { prompt, completion, cached };
+  const cacheWrite = Number(usage.cache_creation_input_tokens ?? usage.cache_write_tokens ?? usage.cacheWrite ?? 0);
+  let promptIncludesCached = true;
+  if (usage.promptIncludesCached === false || usage.anthropic_usage) promptIncludesCached = false;
+  else if (usage.promptIncludesCached === true) promptIncludesCached = true;
+  else if (usage.cache_read_input_tokens != null && usage.prompt_tokens == null && usage.input_tokens != null) promptIncludesCached = false;
+  return { prompt, completion, cached, cacheWrite, promptIncludesCached };
 }
 
 export { sortKeysDeep };

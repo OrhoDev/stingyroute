@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createProxyServer } from "../src/server.js";
-import { setStatePath, loadState, flushStateSync, resetMemoryForTests } from "../src/state.js";
+import { setStatePath, loadState, flushStateSync, resetMemoryForTests, setCooldown } from "../src/state.js";
 
 function listen(server) {
   return new Promise((resolve) => {
@@ -42,7 +42,7 @@ function makeConfig(portA, portB, extras = {}) {
       singleToolMaxChars: 12000,
     },
     profiles: {
-      auto: { compression: "off", dailyBudgetUsd: 1, waterfall: extras.waterfall || ["first", "second"] },
+      auto: { compression: "off", outputStyle: "off", dailyBudgetUsd: 1, waterfall: extras.waterfall || ["first", "second"] },
     },
     providers: [
       {
@@ -90,6 +90,7 @@ function makeConfig(portA, portB, extras = {}) {
       shadowBillInputPer1M: 0.5,
       shadowBillOutputPer1M: 2,
       dailyBudgetDefault: 1,
+      providersPath: extras.providersPath,
     },
   };
 }
@@ -113,6 +114,11 @@ describe("server", () => {
       fs.unlinkSync(path.join(home, "state.json"));
     } catch {
       // First test has no ledger yet.
+    }
+    try {
+      fs.unlinkSync(path.join(home, "providers.json"));
+    } catch {
+      // Config tests create this file on demand.
     }
     resetMemoryForTests();
   });
@@ -143,6 +149,10 @@ describe("server", () => {
     assert.equal(res.status, 200);
     assert.match(res.headers.get("content-type"), /text\/event-stream/);
     assert.match(text, /hello/);
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.deepEqual(health.recent[0].route, ["first", "second"]);
+    assert.equal(health.recent[0].failovers[0].id, "first");
+    assert.equal(health.recent[0].failovers[0].reason, "http-429");
     await close(proxy);
     await close(first.server);
     await close(second.server);
@@ -271,6 +281,98 @@ describe("server", () => {
     await close(second.server);
   });
 
+  it("normalizes Gemini-style streamed finish_reason stop to tool_calls", async () => {
+    const first = await startMock((req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.write(
+        `data: ${JSON.stringify({
+          id: "1",
+          choices: [
+            {
+              index: 0,
+              delta: {
+                tool_calls: [{ index: 0, id: "call_1", type: "function", function: { name: "lookup_sku", arguments: "{\"sku\":\"WIDGET-42\"}" } }],
+              },
+              finish_reason: null,
+            },
+          ],
+        })}\n\n`,
+      );
+      res.write(`data: ${JSON.stringify({ id: "1", choices: [{ index: 0, delta: {}, finish_reason: "stop" }] })}\n\n`);
+      res.end("data: [DONE]\n\n");
+    });
+    const second = await startMock((req, res) => {
+      res.writeHead(500);
+      res.end("no");
+    });
+    const proxy = createProxyServer(makeConfig(first.port, second.port, { blobDir, waterfall: ["first"] }));
+    const port = await listen(proxy);
+    const streamed = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "auto",
+        stream: true,
+        messages: [{ role: "user", content: "lookup" }],
+        tools: [{ type: "function", function: { name: "lookup_sku", parameters: { type: "object", properties: {} } } }],
+      }),
+    });
+    const sse = await streamed.text();
+    assert.equal(streamed.status, 200);
+    assert.match(sse, /"finish_reason":"tool_calls"/);
+    assert.doesNotMatch(sse, /"finish_reason":"stop"/);
+    assert.match(sse, /data: \[DONE\]/);
+
+    const anthropic = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        model: "auto",
+        stream: true,
+        max_tokens: 32,
+        messages: [{ role: "user", content: "lookup" }],
+        tools: [{ name: "lookup_sku", input_schema: { type: "object", properties: {} } }],
+      }),
+    });
+    const anthropicSse = await anthropic.text();
+    assert.equal(anthropic.status, 200);
+    assert.match(anthropicSse, /"stop_reason":"tool_use"/);
+    assert.doesNotMatch(anthropicSse, /"stop_reason":"end_turn"/);
+
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+  });
+
+  it("serves the StingyRoute favicon and icon assets", async () => {
+    const proxy = createProxyServer(makeConfig(1, 2, { blobDir, proxyApiKey: "sr_test_key_value_123456" }));
+    const port = await listen(proxy);
+    const dash = await fetch(`http://127.0.0.1:${port}/`);
+    assert.equal(dash.status, 200);
+    const html = await dash.text();
+    assert.match(html, /rel="icon"/);
+    assert.match(html, /\/favicon\.svg/);
+    assert.match(html, /src="\/icon\.svg"/);
+    const svg = await fetch(`http://127.0.0.1:${port}/favicon.svg`);
+    assert.equal(svg.status, 200);
+    assert.match(svg.headers.get("content-type"), /image\/svg\+xml/);
+    assert.match(await svg.text(), /viewBox="0 0 32 32"/);
+    const ico = await fetch(`http://127.0.0.1:${port}/favicon.ico`);
+    assert.equal(ico.status, 200);
+    assert.match(ico.headers.get("content-type"), /image\/x-icon/);
+    const icoBuf = Buffer.from(await ico.arrayBuffer());
+    assert.equal(icoBuf.readUInt16LE(2), 1);
+    assert.ok(icoBuf.readUInt16LE(4) >= 3);
+    const png = await fetch(`http://127.0.0.1:${port}/icon.png`);
+    assert.equal(png.status, 200);
+    assert.match(png.headers.get("content-type"), /image\/png/);
+    const pngBuf = Buffer.from(await png.arrayBuffer());
+    assert.equal(pngBuf.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+    const apple = await fetch(`http://127.0.0.1:${port}/apple-touch-icon.png`);
+    assert.equal(apple.status, 200);
+    await close(proxy);
+  });
+
   it("rejects cross-origin browser requests", async () => {
     const first = await startMock((req, res) => res.end("{}"));
     const second = await startMock((req, res) => res.end("{}"));
@@ -322,6 +424,37 @@ describe("server", () => {
     const anthropicJson = await anthropicAllowed.json();
     assert.equal(anthropicJson.type, "message");
 
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+  });
+
+  it("records a budget cap without adding spend", async () => {
+    const first = await startMock((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "1", choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    });
+    const second = await startMock((req, res) => res.end("{}"));
+    const config = makeConfig(first.port, second.port, { blobDir, waterfall: ["first"] });
+    config.providers[0].isFree = false;
+    config.providers[0].inputCostPer1M = 1;
+    config.providers[0].outputCostPer1M = 1;
+    config.profiles.auto.dailyBudgetUsd = 0;
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+    const chat = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-stingy-agent": "browser-agent" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+    });
+    assert.equal(chat.status, 429);
+    const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.equal(health.totals.paidSpendUsd, 0);
+    assert.equal(health.totals.requests, 0);
+    assert.equal(health.recent[0].status, "budget_capped");
+    assert.equal(health.recent[0].agent, "browser-agent");
+    assert.equal(health.freeOnly, true);
+    assert.equal(health.budgetCaps.some((cap) => cap.scope === "agent" && cap.id === "browser-agent"), false);
     await close(proxy);
     await close(first.server);
     await close(second.server);
@@ -380,5 +513,168 @@ describe("server", () => {
     await close(proxy);
     await close(first.server);
     await close(second.server);
+  });
+
+  it("GET /api/config never leaks secret key values", async () => {
+    const first = await startMock((req, res) => res.end("{}"));
+    const second = await startMock((req, res) => res.end("{}"));
+    const proxy = createProxyServer(makeConfig(first.port, second.port, { blobDir }));
+    const port = await listen(proxy);
+    const res = await fetch(`http://127.0.0.1:${port}/api/config`);
+    const body = await res.json();
+    const text = JSON.stringify(body);
+    assert.equal(res.status, 200);
+    assert.equal(body.providers[0].apiKeyEnv, "MOCK_KEY");
+    assert.equal(body.providers[0].hasKey, true);
+    assert.equal(Object.prototype.hasOwnProperty.call(body.providers[0], "apiKey"), false);
+    assert.doesNotMatch(text, /mock-secret/);
+    assert.doesNotMatch(text, /PROXY_API_KEY/);
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+  });
+
+  it("POST /api/config hot-reloads routing without wiping spend or cooldowns", async () => {
+    const first = await startMock((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "1", choices: [{ message: { role: "assistant", content: "first" }, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 1 } }));
+    });
+    const second = await startMock((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "2", choices: [{ message: { role: "assistant", content: "second" }, finish_reason: "stop" }], usage: { prompt_tokens: 3, completion_tokens: 1 } }));
+    });
+    const providersPath = path.join(home, "providers.json");
+    const config = makeConfig(first.port, second.port, { blobDir, providersPath, waterfall: ["first", "second"] });
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+
+    const initial = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+    });
+    assert.equal(initial.status, 200);
+    const until = Date.now() + 60_000;
+    setCooldown(loadState(), "first", until, 0);
+    const before = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.equal(before.recent.length >= 1, true);
+    assert.equal(before.quotas.first.cooldownUntil >= until - 5, true);
+    const rpmBefore = before.quotas.first.rpm;
+
+    const payload = {
+      settings: config.settings,
+      profiles: {
+        auto: {
+          compression: "aggressive",
+          outputStyle: "terse",
+          dailyBudgetUsd: 0.25,
+          waterfall: ["second", "first"],
+        },
+      },
+      providers: [
+        { id: "first", model: "mock-a", enabled: true },
+        { id: "second", model: "mock-b", enabled: true },
+      ],
+    };
+    const saved = await fetch(`http://127.0.0.1:${port}/api/config`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const savedBody = await saved.json();
+    assert.equal(saved.status, 200);
+    assert.equal(savedBody.ok, true);
+    assert.equal(savedBody.config.profiles.auto.compression, "aggressive");
+    assert.equal(savedBody.config.profiles.auto.outputStyle, "terse");
+    assert.deepEqual(savedBody.config.profiles.auto.waterfall, ["second", "first"]);
+    assert.equal(fs.existsSync(providersPath), true);
+    const disk = JSON.parse(fs.readFileSync(providersPath, "utf8"));
+    assert.equal(disk.profiles.auto.compression, "aggressive");
+    assert.equal(disk.profiles.auto.outputStyle, "terse");
+    assert.deepEqual(disk.profiles.auto.waterfall, ["second", "first"]);
+    assert.equal(fs.readdirSync(home).some((name) => name.endsWith(".tmp")), false);
+    assert.equal(config.profiles.auto.waterfall[0], "second");
+
+    const routed = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "again" }] }),
+    });
+    const routedJson = await routed.json();
+    assert.equal(routed.status, 200);
+    assert.equal(routedJson.choices[0].message.content, "second");
+
+    const after = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+    assert.equal(after.recent.length >= 2, true);
+    assert.equal(after.quotas.first.cooldownUntil >= until - 5, true);
+    assert.equal(after.quotas.first.rpm, rpmBefore);
+    assert.equal(after.recent.some((row) => row.provider === "first"), true);
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+  });
+
+  it("POST /api/config rejects invalid input and non-local writes", async () => {
+    const first = await startMock((req, res) => res.end("{}"));
+    const second = await startMock((req, res) => res.end("{}"));
+    const config = makeConfig(first.port, second.port, { blobDir, providersPath: path.join(home, "providers.json") });
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+
+    const invalid = await fetch(`http://127.0.0.1:${port}/api/config`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        profiles: { auto: { compression: "wild", outputStyle: "off", waterfall: ["first"] } },
+      }),
+    });
+    assert.equal(invalid.status, 400);
+
+    const unknown = await fetch(`http://127.0.0.1:${port}/api/config`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        profiles: { auto: { compression: "off", outputStyle: "off", waterfall: ["missing"] } },
+      }),
+    });
+    assert.equal(unknown.status, 400);
+
+    const secret = await fetch(`http://127.0.0.1:${port}/api/config`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({
+        profiles: { auto: { compression: "off", outputStyle: "off", waterfall: ["first"] } },
+        apiKey: "should-not-be-accepted",
+      }),
+    });
+    assert.equal(secret.status, 400);
+
+    const forwarded = await fetch(`http://127.0.0.1:${port}/api/config`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-forwarded-for": "8.8.8.8" },
+      body: JSON.stringify({ profiles: { auto: { compression: "off", outputStyle: "off", waterfall: ["first"] } } }),
+    });
+    assert.equal(forwarded.status, 403);
+
+    const origin = await fetch(`http://127.0.0.1:${port}/api/config`, {
+      method: "POST",
+      headers: { "content-type": "application/json", origin: "https://evil.example" },
+      body: JSON.stringify({ profiles: { auto: { compression: "off", outputStyle: "off", waterfall: ["first"] } } }),
+    });
+    assert.equal(origin.status, 403);
+
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+
+    const tunneled = createProxyServer(makeConfig(1, 2, { blobDir, tunnel: true, providersPath: path.join(home, "providers.json") }));
+    const tunnelPort = await listen(tunneled);
+    const blocked = await fetch(`http://127.0.0.1:${tunnelPort}/api/config`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ profiles: { auto: { compression: "off", outputStyle: "off", waterfall: ["first"] } } }),
+    });
+    assert.equal(blocked.status, 403);
+    await close(tunneled);
   });
 });

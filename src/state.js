@@ -1,6 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import { stingyHome, ensureHome } from "./config.js";
+import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
 
 const EMPTY = () => ({
   version: 1,
@@ -11,8 +11,32 @@ const EMPTY = () => ({
     rawTokens: 0,
     forwardedTokens: 0,
     tokensStripped: 0,
+    totalPromptTokens: 0,
+    totalCachedTokens: 0,
+    allPromptTokens: 0,
+    allCachedTokens: 0,
+    totalPaidPromptTokens: 0,
+    totalPaidCachedTokens: 0,
+    cachedRequestCount: 0,
     paidSpendUsd: 0,
     shadowBillUsd: 0,
+    domCuts: 0,
+    base64Cuts: 0,
+    secretsRedacted: 0,
+    loopsBlocked: 0,
+    logNoiseStrippedTokens: 0,
+    tailDedupTextTokens: 0,
+    tailDedupImagesCount: 0,
+    cacheReadSavingsUsd: 0,
+    cacheWritePremiumUsd: 0,
+    netCacheRoiUsd: 0,
+    cacheWriteTokens: 0,
+    imageCacheHits: 0,
+    imageCacheMisses: 0,
+    imageTokensSavedEst: 0,
+    memorySupersededCount: 0,
+    memoryErrorsCollapsedCount: 0,
+    memorySweepTokensSaved: 0,
   },
   days: {},
   quotas: {},
@@ -25,6 +49,45 @@ let dirty = false;
 let timer = null;
 let flushHooked = false;
 let statePathOverride = null;
+
+const PREFIX_TTL_MS = 10 * 60 * 1000;
+const PREFIX_MAX = 500;
+const prefixCache = new Map();
+
+export function resetPrefixCache() {
+  prefixCache.clear();
+}
+
+function prunePrefixCache(now = Date.now()) {
+  for (const [key, entry] of prefixCache) {
+    if (now - (entry.lastSeenMs || 0) > PREFIX_TTL_MS) prefixCache.delete(key);
+  }
+  while (prefixCache.size > PREFIX_MAX) {
+    const oldest = prefixCache.keys().next().value;
+    prefixCache.delete(oldest);
+  }
+}
+
+export function touchStaticPrefix(hash, now = Date.now()) {
+  prunePrefixCache(now);
+  let entry = prefixCache.get(hash);
+  if (!entry || now - (entry.lastSeenMs || 0) > PREFIX_TTL_MS) {
+    entry = { count: 0, enabled: false, lastSeenMs: now };
+  } else {
+    prefixCache.delete(hash);
+  }
+  entry.count += 1;
+  entry.lastSeenMs = now;
+  prefixCache.set(hash, entry);
+  prunePrefixCache(now);
+  return entry;
+}
+
+export function markStaticPrefixEnabled(hash) {
+  const entry = prefixCache.get(hash);
+  if (entry) entry.enabled = true;
+  return entry || null;
+}
 
 export function stateFilePath() {
   return statePathOverride || path.join(stingyHome(), "state.json");
@@ -51,10 +114,74 @@ export function dailyResetStart(resetUtcHour = 0, now = Date.now()) {
 function readDisk() {
   const file = stateFilePath();
   try {
-    return { ...EMPTY(), ...JSON.parse(fs.readFileSync(file, "utf8")) };
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    return migrateState({ ...EMPTY(), ...parsed, totals: { ...EMPTY().totals, ...(parsed.totals || {}) } }, parsed.totals || {});
   } catch {
     return EMPTY();
   }
+}
+
+export function cacheHitRate(cached, prompt) {
+  const den = Number(prompt || 0);
+  if (!den) return null;
+  return Number(cached || 0) / den;
+}
+
+export function cacheMetrics(totals = {}) {
+  const allPromptTokens = Number(totals.allPromptTokens ?? totals.totalPromptTokens ?? 0);
+  const allCachedTokens = Number(totals.allCachedTokens ?? totals.totalCachedTokens ?? 0);
+  const totalPaidPromptTokens = Number(totals.totalPaidPromptTokens || 0);
+  const totalPaidCachedTokens = Number(totals.totalPaidCachedTokens || 0);
+  const cachedRequestCount = Number(totals.cachedRequestCount || totals.cacheHits || 0);
+  return {
+    cacheHitRate: cacheHitRate(totalPaidCachedTokens, totalPaidPromptTokens),
+    allCacheHitRate: cacheHitRate(allCachedTokens, allPromptTokens),
+    totalCachedTokens: allCachedTokens,
+    totalPromptTokens: allPromptTokens,
+    allCachedTokens,
+    allPromptTokens,
+    totalPaidCachedTokens,
+    totalPaidPromptTokens,
+    cachedRequestCount,
+  };
+}
+
+function migrateState(state, rawTotals = state.totals || {}) {
+  const totals = { ...EMPTY().totals, ...(state.totals || {}) };
+  const needsBackfill = rawTotals.totalPaidPromptTokens == null && rawTotals.totalPromptTokens == null;
+  if (needsBackfill) {
+    let allPromptTokens = 0;
+    let allCachedTokens = 0;
+    let totalPaidPromptTokens = 0;
+    let totalPaidCachedTokens = 0;
+    for (const row of state.recent || []) {
+      if (row.status && row.status !== "ok") continue;
+      const prompt = Number(row.prompt || 0);
+      const cached = Number(row.cached || 0);
+      allPromptTokens += prompt;
+      allCachedTokens += cached;
+      if (!row.isFree) {
+        totalPaidPromptTokens += prompt;
+        totalPaidCachedTokens += cached;
+      }
+    }
+    totals.totalPromptTokens = allPromptTokens;
+    totals.totalCachedTokens = allCachedTokens;
+    totals.allPromptTokens = allPromptTokens;
+    totals.allCachedTokens = allCachedTokens;
+    totals.totalPaidPromptTokens = totalPaidPromptTokens;
+    totals.totalPaidCachedTokens = totalPaidCachedTokens;
+  } else {
+    totals.totalPromptTokens = Number(totals.totalPromptTokens ?? totals.allPromptTokens ?? 0);
+    totals.totalCachedTokens = Number(totals.totalCachedTokens ?? totals.allCachedTokens ?? 0);
+    totals.allPromptTokens = Number(totals.allPromptTokens ?? totals.totalPromptTokens ?? 0);
+    totals.allCachedTokens = Number(totals.allCachedTokens ?? totals.totalCachedTokens ?? 0);
+    totals.totalPaidPromptTokens = Number(totals.totalPaidPromptTokens || 0);
+    totals.totalPaidCachedTokens = Number(totals.totalPaidCachedTokens || 0);
+  }
+  totals.cachedRequestCount = Number(rawTotals.cachedRequestCount ?? rawTotals.cacheHits ?? totals.cacheHits ?? 0);
+  state.totals = totals;
+  return state;
 }
 
 export function loadState({ reload = false } = {}) {
@@ -64,10 +191,7 @@ export function loadState({ reload = false } = {}) {
 }
 
 function writeAtomic(file, data) {
-  fs.mkdirSync(path.dirname(file), { recursive: true });
-  const tmp = `${file}.${process.pid}.tmp`;
-  fs.writeFileSync(tmp, JSON.stringify(data, null, 2));
-  fs.renameSync(tmp, file);
+  atomicWriteJson(file, data);
 }
 
 export function flushStateSync() {
@@ -128,8 +252,8 @@ export function quotaBucket(state, key, resetUtcHour, now = Date.now()) {
   }
   const bucket = state.quotas[key];
   const cutoff = now - 60_000;
-  bucket.rpm = (bucket.rpm || []).filter((t) => t > cutoff);
-  bucket.tpm = (bucket.tpm || []).filter((e) => e.t > cutoff);
+  bucket.rpm = (bucket.rpm || []).filter((t) => t > cutoff).slice(-10000);
+  bucket.tpm = (bucket.tpm || []).filter((e) => e.t > cutoff).slice(-10000);
   return bucket;
 }
 
@@ -178,14 +302,47 @@ export function paidSpendToday(state, agent, profile, now = new Date()) {
   return Math.max(agentSpend, profileSpend);
 }
 
+function pushRecent(state, row) {
+  if (!Array.isArray(state.recent)) state.recent = [];
+  state.recent.unshift(row);
+  state.recent = state.recent.slice(0, 50);
+}
+
 export function recordCompletion(state, entry, now = new Date()) {
   const totals = state.totals;
   totals.requests += 1;
   if (entry.isFree) totals.freeHits += 1;
-  if (entry.cachedTokens > 0) totals.cacheHits += 1;
+  if (entry.cachedTokens > 0) {
+    totals.cacheHits += 1;
+    totals.cachedRequestCount = (totals.cachedRequestCount || 0) + 1;
+  }
   totals.rawTokens += entry.rawTokens || 0;
   totals.forwardedTokens += entry.forwardedTokens || 0;
+  totals.totalPromptTokens = (totals.totalPromptTokens || 0) + (entry.promptTokens || 0);
+  totals.totalCachedTokens = (totals.totalCachedTokens || 0) + (entry.cachedTokens || 0);
+  totals.allPromptTokens = totals.totalPromptTokens;
+  totals.allCachedTokens = totals.totalCachedTokens;
+  if (!entry.isFree) {
+    totals.totalPaidPromptTokens = (totals.totalPaidPromptTokens || 0) + (entry.promptTokens || 0);
+    totals.totalPaidCachedTokens = (totals.totalPaidCachedTokens || 0) + (entry.cachedTokens || 0);
+  }
   totals.tokensStripped += Math.max(0, (entry.rawTokens || 0) - (entry.forwardedTokens || 0));
+  totals.domCuts = (totals.domCuts || 0) + (entry.domCuts || 0);
+  totals.base64Cuts = (totals.base64Cuts || 0) + (entry.base64Cuts || 0);
+  totals.secretsRedacted = (totals.secretsRedacted || 0) + (entry.secretsRedacted || 0);
+  totals.logNoiseStrippedTokens = (totals.logNoiseStrippedTokens || 0) + (entry.logNoiseStrippedTokens || 0);
+  totals.tailDedupTextTokens = (totals.tailDedupTextTokens || 0) + (entry.tailDedupTextTokens || 0);
+  totals.tailDedupImagesCount = (totals.tailDedupImagesCount || 0) + (entry.tailDedupImagesCount || 0);
+  totals.cacheReadSavingsUsd = (totals.cacheReadSavingsUsd || 0) + (entry.cacheReadSavingsUsd || 0);
+  totals.cacheWritePremiumUsd = (totals.cacheWritePremiumUsd || 0) + (entry.cacheWritePremiumUsd || 0);
+  totals.netCacheRoiUsd = (totals.netCacheRoiUsd || 0) + (entry.netCacheRoiUsd || 0);
+  totals.cacheWriteTokens = (totals.cacheWriteTokens || 0) + (entry.cacheWriteTokens || 0);
+  totals.imageCacheHits = (totals.imageCacheHits || 0) + (entry.imageCacheHits || 0);
+  totals.imageCacheMisses = (totals.imageCacheMisses || 0) + (entry.imageCacheMisses || 0);
+  totals.imageTokensSavedEst = (totals.imageTokensSavedEst || 0) + (entry.imageTokensSavedEst || 0);
+  totals.memorySupersededCount = (totals.memorySupersededCount || 0) + (entry.memorySupersededCount || 0);
+  totals.memoryErrorsCollapsedCount = (totals.memoryErrorsCollapsedCount || 0) + (entry.memoryErrorsCollapsedCount || 0);
+  totals.memorySweepTokensSaved = (totals.memorySweepTokensSaved || 0) + (entry.memorySweepTokensSaved || 0);
   totals.paidSpendUsd += entry.costUsd || 0;
   totals.shadowBillUsd += entry.shadowUsd || 0;
 
@@ -194,9 +351,9 @@ export function recordCompletion(state, entry, now = new Date()) {
   day.shadowBillUsd += entry.shadowUsd || 0;
   day.byAgent[entry.agent] = (day.byAgent[entry.agent] || 0) + (entry.costUsd || 0);
   day.byProfile[entry.profile] = (day.byProfile[entry.profile] || 0) + (entry.costUsd || 0);
-  if (!Array.isArray(state.recent)) state.recent = [];
-  state.recent.unshift({
+  pushRecent(state, {
     at: now.toISOString(),
+    status: "ok",
     agent: entry.agent || "default",
     profile: entry.profile || "auto",
     provider: entry.provider || "",
@@ -209,8 +366,54 @@ export function recordCompletion(state, entry, now = new Date()) {
     costUsd: entry.costUsd || 0,
     shadowUsd: entry.shadowUsd || 0,
     isFree: Boolean(entry.isFree),
+    skipReasons: Array.isArray(entry.skipReasons) ? entry.skipReasons : [],
+    failovers: Array.isArray(entry.failovers) ? entry.failovers : [],
+    route: Array.isArray(entry.route) ? entry.route : [entry.provider].filter(Boolean),
+    outputStyle: entry.outputStyle && entry.outputStyle !== "off" ? entry.outputStyle : "off",
+    logNoiseStrippedTokens: entry.logNoiseStrippedTokens || 0,
+    tailDedupTextTokens: entry.tailDedupTextTokens || 0,
+    tailDedupImagesCount: entry.tailDedupImagesCount || 0,
+    cacheSkipReason: entry.cacheSkipReason || "",
+    cacheWriteTokens: entry.cacheWriteTokens || 0,
+    cacheReadSavingsUsd: entry.cacheReadSavingsUsd || 0,
+    cacheWritePremiumUsd: entry.cacheWritePremiumUsd || 0,
+    netCacheRoiUsd: entry.netCacheRoiUsd || 0,
+    nearCliff: Boolean(entry.nearCliff),
+    imageCacheHits: entry.imageCacheHits || 0,
+    imageCacheMisses: entry.imageCacheMisses || 0,
+    imageTokensSavedEst: entry.imageTokensSavedEst || 0,
+    memorySupersededCount: entry.memorySupersededCount || 0,
+    memoryErrorsCollapsedCount: entry.memoryErrorsCollapsedCount || 0,
+    memorySweepTokensSaved: entry.memorySweepTokensSaved || 0,
   });
-  state.recent = state.recent.slice(0, 40);
+  scheduleSave();
+}
+
+export function recordLoopBlock(state) {
+  state.totals.loopsBlocked = (state.totals.loopsBlocked || 0) + 1;
+  scheduleSave();
+}
+
+export function recordBudgetCap(state, entry, now = new Date()) {
+  pushRecent(state, {
+    at: now.toISOString(),
+    status: "budget_capped",
+    agent: entry.agent || "default",
+    profile: entry.profile || "auto",
+    provider: "",
+    model: "",
+    prompt: 0,
+    cached: 0,
+    completion: 0,
+    rawTokens: 0,
+    forwardedTokens: 0,
+    costUsd: 0,
+    shadowUsd: 0,
+    isFree: false,
+    skipReasons: Array.isArray(entry.skipReasons) ? entry.skipReasons : [],
+    failovers: [],
+    route: [],
+  });
   scheduleSave();
 }
 
@@ -226,13 +429,17 @@ export function snapshotHealth(state, config, now = Date.now()) {
       rpd: bucket.rpd,
       tpd: bucket.tpd,
       cooldownUntil: bucket.cooldownUntil || 0,
+      resetUtcHour: provider.resetUtcHour ?? 0,
+      dayStart: bucket.dayStart,
+      resetAt: bucket.dayStart + 24 * 60 * 60 * 1000,
     };
   }
   const day = dayBucket(state, new Date(now));
+  const totals = { ...EMPTY().totals, ...(state.totals || {}), ...cacheMetrics(state.totals || {}) };
   return {
     ok: true,
     uptimeSec: Math.round(process.uptime()),
-    totals: state.totals,
+    totals,
     today: day,
     quotas,
     calibration: state.calibration,
@@ -243,6 +450,7 @@ export function snapshotHealth(state, config, now = Date.now()) {
 export function resetMemoryForTests() {
   memory = null;
   dirty = false;
+  resetPrefixCache();
   if (timer) {
     clearTimeout(timer);
     timer = null;

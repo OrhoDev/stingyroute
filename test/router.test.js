@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setStatePath, loadState, resetMemoryForTests, quotaBucket, dailyResetStart } from "../src/state.js";
 import { skipReason, selectCandidates, computeCost, computeShadow, resolveAgent } from "../src/router.js";
+import { estimateInputTokens } from "../src/state.js";
 import { parseRetryAfter, looksLikeDailyQuota } from "../src/adapters/http.js";
 
 function baseConfig(providers, waterfall) {
@@ -127,6 +128,75 @@ describe("router", () => {
 
   it("never treats PROXY_API_KEY as an agent name", () => {
     assert.equal(resolveAgent({ authorization: "Bearer sr_not_an_agent" }), "default");
-    assert.equal(resolveAgent({ "x-stingy-agent": "pouncer" }), "pouncer");
+    assert.equal(resolveAgent({ "x-stingy-agent": "browser-agent" }), "browser-agent");
+  });
+
+  it("checks TPM and max body against the optimized payload, not the raw DOM dump", () => {
+    process.env.K = "test-key";
+    const blobDir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-blobs-"));
+    const noisy = `<html><head><style>${"x".repeat(2000)}</style><script>${"y".repeat(2000)}</script></head><body>${"<div>noise</div>".repeat(40000)}</body></html>`;
+    const body = {
+      messages: [
+        { role: "user", content: "read the page" },
+        { role: "assistant", tool_calls: [{ id: "c1", type: "function", function: { name: "read_page", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "c1", content: noisy },
+      ],
+    };
+    const rawTokens = estimateInputTokens(body, 1);
+    assert.equal(rawTokens > 180000, true);
+
+    const providers = [
+      {
+        id: "gemini",
+        enabled: true,
+        isFree: true,
+        mayLogOrTrain: true,
+        supportsVision: true,
+        supportsTools: true,
+        apiKeyEnv: "K",
+        resetUtcHour: 0,
+        tpmLimit: 180000,
+      },
+      {
+        id: "vaaya",
+        enabled: true,
+        isFree: true,
+        mayLogOrTrain: true,
+        supportsVision: false,
+        supportsTools: true,
+        apiKeyEnv: "K",
+        resetUtcHour: 18.5,
+        maxBodyBytes: 524288,
+      },
+    ];
+    const config = {
+      ...baseConfig(providers, ["gemini", "vaaya"]),
+      settings: {
+        redactSecretsOnFreeTiers: true,
+        historyTruncation: "free-only",
+        keepRecentToolMessages: 2,
+        olderToolMaxChars: 600,
+        singleToolMaxChars: 12000,
+      },
+      runtime: { dailyBudgetDefault: 0.5, blobSpilloverDir: blobDir },
+    };
+    config.profiles.auto.compression = "aggressive";
+    const state = loadState();
+    const picked = selectCandidates(config, body, config.profiles.auto, "auto", "default", state);
+    assert.deepEqual(picked.selected.map((p) => p.id), ["gemini", "vaaya"]);
+    assert.equal(picked.skipped.length, 0);
+
+    const huge = {
+      messages: [
+        { role: "user", content: "read the page" },
+        { role: "assistant", tool_calls: [{ id: "c1", type: "function", function: { name: "read_page", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "c1", content: `${noisy}${"Z".repeat(600 * 1024)}` },
+      ],
+    };
+    assert.equal(Buffer.byteLength(JSON.stringify(huge)) > 524288, true);
+    const sized = selectCandidates(config, huge, config.profiles.auto, "auto", "default", state);
+    assert.equal(sized.selected.some((p) => p.id === "vaaya"), true);
+    assert.equal(sized.skipped.some((s) => s.id === "vaaya" && s.reason === "max-body"), false);
+    fs.rmSync(blobDir, { recursive: true, force: true });
   });
 });
