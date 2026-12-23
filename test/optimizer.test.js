@@ -277,4 +277,26 @@ describe("optimizer", () => {
     );
     assert.equal(out.body.messages[0].content, code);
   });
+
+  it("does not fold nested closing braces and still folds repeated log lines", () => {
+    const code = "function a() {\n  if (x) {\n    for (;;) {\n      y();\n    }\n  }\n}\n";
+    const codeOut = optimizeRequest(
+      { messages: [{ role: "tool", tool_call_id: "1", content: code }] },
+      { isFree: true, mayLogOrTrain: false, explicitCacheControl: false },
+      { ...settings, singleToolMaxChars: 12000, olderToolMaxChars: 600, keepRecentToolMessages: 5 },
+      { compression: "light" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.equal(codeOut.body.messages[0].content, code);
+
+    const logs = "INFO ready\nINFO ready\nINFO ready\nok";
+    const logOut = optimizeRequest(
+      { messages: [{ role: "tool", content: logs }] },
+      { isFree: true, mayLogOrTrain: false, explicitCacheControl: false },
+      { ...settings, singleToolMaxChars: 12000, keepRecentToolMessages: 5 },
+      { compression: "light" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.match(logOut.body.messages[0].content, /\(\.\.\.repeated 3 times\)/);
+  });
 });
