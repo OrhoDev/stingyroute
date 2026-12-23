@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { setStatePath, loadState, resetMemoryForTests, quotaBucket, dailyResetStart } from "../src/state.js";
 import { skipReason, selectCandidates, computeCost, computeShadow, resolveAgent } from "../src/router.js";
+import { checkHistoryLoop } from "../src/loop-guard.js";
 import { estimateInputTokens } from "../src/state.js";
 import { parseRetryAfter, looksLikeDailyQuota } from "../src/adapters/http.js";
 
@@ -129,6 +130,24 @@ describe("router", () => {
   it("never treats PROXY_API_KEY as an agent name", () => {
     assert.equal(resolveAgent({ authorization: "Bearer sr_not_an_agent" }), "default");
     assert.equal(resolveAgent({ "x-stingy-agent": "browser-agent" }), "browser-agent");
+  });
+
+  it("stops counting a tool loop after a new user turn and treats threshold 0 as off", () => {
+    const call = (id) => ({ role: "assistant", tool_calls: [{ id, type: "function", function: { name: "read_file", arguments: "{\"path\":\"a\"}" } }] });
+    const looped = [
+      { role: "user", content: "go" },
+      call("1"),
+      { role: "tool", tool_call_id: "1", content: "x" },
+      call("2"),
+      { role: "tool", tool_call_id: "2", content: "x" },
+      call("3"),
+      { role: "tool", tool_call_id: "3", content: "x" },
+    ];
+    assert.equal(checkHistoryLoop(looped, { loopThreshold: 3, loopAllowlist: [] }).blocked, true);
+    assert.equal(checkHistoryLoop([...looped, { role: "assistant", content: "stopped" }, { role: "user", content: "stop and do something else" }], { loopThreshold: 3, loopAllowlist: [] }).blocked, false);
+    assert.equal(checkHistoryLoop([{ role: "user", content: "hi" }], { loopThreshold: 0, loopAllowlist: [] }).blocked, false);
+    const reminder = [...looped, { role: "user", content: "continue" }];
+    assert.equal(checkHistoryLoop(reminder, { loopThreshold: 3, loopAllowlist: [] }).blocked, true);
   });
 
   it("checks TPM and max body against the optimized payload, not the raw DOM dump", () => {
