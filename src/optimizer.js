@@ -476,19 +476,29 @@ function asContentBlocks(content) {
   return [{ type: "text", text: content == null ? "" : String(content) }];
 }
 
+function hasCacheableContent(msg) {
+  if (!msg) return false;
+  if (msg.role === "tool") return contentToText(msg.content).length > 0 || (Array.isArray(msg.content) && msg.content.length > 0);
+  if (typeof msg.content === "string") return msg.content.length > 0;
+  if (Array.isArray(msg.content)) return msg.content.some((part) => part && (part.text || part.image_url || part.type === "image_url"));
+  return false;
+}
+
 function attachCacheControl(messages) {
   const next = messages.map((msg) => ({ ...msg }));
-  const systemIdx = next.findIndex((m) => m.role === "system" || m.role === "developer");
-  if (systemIdx >= 0) {
-    const blocks = asContentBlocks(next[systemIdx].content);
-    if (blocks.length) blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: { type: "ephemeral" } };
-    next[systemIdx] = { ...next[systemIdx], content: blocks };
-  }
-  if (next.length >= 2) {
-    const idx = next.length - 2;
-    const blocks = asContentBlocks(next[idx].content);
-    if (blocks.length) blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: { type: "ephemeral" } };
+  const mark = (idx) => {
+    if (idx < 0) return;
+    const blocks = asContentBlocks(next[idx].content).filter((block) => block.type !== "text" || block.text);
+    if (!blocks.length) return;
+    blocks[blocks.length - 1] = { ...blocks[blocks.length - 1], cache_control: { type: "ephemeral" } };
     next[idx] = { ...next[idx], content: blocks };
+  };
+  const systemIdx = next.findIndex((m) => m.role === "system" || m.role === "developer");
+  if (systemIdx >= 0) mark(systemIdx);
+  if (next.length >= 2) {
+    let idx = next.length - 2;
+    while (idx >= 0 && !hasCacheableContent(next[idx])) idx -= 1;
+    if (idx !== systemIdx) mark(idx);
   }
   return next;
 }

@@ -11,7 +11,7 @@ import { openaiToGemini, geminiToOpenAI, geminiChunkToOpenAI } from "../src/adap
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "../src/adapters/anthropic-front.js";
 import { sseToOpenAIResponse } from "../src/router.js";
 import { normalizeOpenAIJson, normalizeOpenAISse } from "../src/adapters/openai.js";
-import { openaiToAnthropic, anthropicToOpenAI } from "../src/adapters/anthropic-up.js";
+import { openaiToAnthropic, anthropicToOpenAI, anthropicSseToOpenAIChunks } from "../src/adapters/anthropic-up.js";
 
 describe("adapters", () => {
   it("strips Groq quirks, forces n=1, caps output tokens, merges system, and strips strict schema", () => {
@@ -287,6 +287,35 @@ describe("adapters", () => {
     assert.equal(roundTrip.choices[0].message.content, "hello");
     assert.equal(roundTrip.usage.prompt_tokens_details.cached_tokens, 1);
     assert.equal(anthropicToOpenAI({ content: [{ type: "text", text: "cut" }], stop_reason: "max_tokens" }, "claude").choices[0].finish_reason, "length");
+
+    const toolPayload = openaiToAnthropic(
+      {
+        messages: [
+          { role: "assistant", content: null, tool_calls: [{ id: "t1", type: "function", function: { name: "r", arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "t1", content: [{ type: "text", text: "ok", cache_control: { type: "ephemeral" } }] },
+          { role: "user", content: [{ type: "image_url", image_url: { url: "https://example.com/a.png" } }] },
+        ],
+      },
+      { model: "claude" },
+    );
+    assert.equal(toolPayload.messages[0].content.some((block) => block.type === "text" && block.text === ""), false);
+    assert.equal(toolPayload.messages[1].content[0].cache_control.type, "ephemeral");
+    assert.equal(toolPayload.messages[2].content[0].type, "image");
+    assert.equal(toolPayload.messages[2].content[0].source.url, "https://example.com/a.png");
+
+    const streamState = {};
+    const firstTool = anthropicSseToOpenAIChunks(
+      { type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "a", name: "r1" } },
+      "claude",
+      streamState,
+    );
+    const secondTool = anthropicSseToOpenAIChunks(
+      { type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "b", name: "r2" } },
+      "claude",
+      streamState,
+    );
+    assert.equal(firstTool.choices[0].delta.tool_calls[0].index, 0);
+    assert.equal(secondTool.choices[0].delta.tool_calls[0].index, 1);
 
     const normalized = normalizeOpenAIJson({
       choices: [

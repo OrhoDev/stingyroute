@@ -16,12 +16,13 @@ function toAnthropicContent(content) {
       return block;
     }
     if (part?.type === "image_url" || part?.image_url) {
-      const url = part.image_url?.url || "";
+      const url = part.image_url?.url || part.image_url || "";
       const match = /^data:([^;]+);base64,(.+)$/.exec(url);
       if (match) return { type: "image", source: { type: "base64", media_type: match[1], data: match[2] } };
+      if (/^https?:\/\//i.test(url)) return { type: "image", source: { type: "url", url } };
     }
     return { type: "text", text: part?.text || "" };
-  });
+  }).filter((block) => block.type !== "text" || block.text);
 }
 
 export function openaiToAnthropic(body, provider) {
@@ -46,6 +47,9 @@ export function openaiToAnthropic(body, provider) {
             type: "tool_result",
             tool_use_id: msg.tool_call_id,
             content: typeof msg.content === "string" ? msg.content : textOf(msg.content),
+            ...(Array.isArray(msg.content) && msg.content.find((part) => part?.cache_control)?.cache_control
+              ? { cache_control: msg.content.find((part) => part.cache_control).cache_control }
+              : {}),
           },
         ],
       });
@@ -53,7 +57,8 @@ export function openaiToAnthropic(body, provider) {
     }
     if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
       const content = [];
-      if (msg.content) content.push({ type: "text", text: textOf(msg.content) });
+      const assistantText = textOf(msg.content);
+      if (assistantText) content.push({ type: "text", text: assistantText });
       for (const call of msg.tool_calls) {
         let input = {};
         try {
@@ -187,7 +192,11 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
     };
   }
   if (event.type === "content_block_start" && event.content_block?.type === "tool_use") {
-    state.tool = { id: event.content_block.id, name: event.content_block.name, arguments: "" };
+    if (!state.tools) state.tools = [];
+    const index = state.tools.length;
+    state.tools.push({ id: event.content_block.id, name: event.content_block.name, arguments: "", blockIndex: event.index });
+    state.tool = state.tools[index];
+    state.toolIndex = index;
     return {
       id: state.id,
       object: "chat.completion.chunk",
@@ -197,7 +206,7 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
         {
           index: 0,
           delta: {
-            tool_calls: [{ index: 0, id: state.tool.id, type: "function", function: { name: state.tool.name, arguments: "" } }],
+            tool_calls: [{ index, id: state.tool.id, type: "function", function: { name: state.tool.name, arguments: "" } }],
           },
           finish_reason: null,
         },
@@ -214,7 +223,9 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
     };
   }
   if (event.type === "content_block_delta" && event.delta?.type === "input_json_delta") {
-    if (state.tool) state.tool.arguments += event.delta.partial_json || "";
+    const tool = (state.tools || []).find((item) => item.blockIndex === event.index) || state.tool;
+    const index = tool && state.tools ? state.tools.indexOf(tool) : 0;
+    if (tool) tool.arguments += event.delta.partial_json || "";
     return {
       id: state.id,
       object: "chat.completion.chunk",
@@ -223,7 +234,7 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
       choices: [
         {
           index: 0,
-          delta: { tool_calls: [{ index: 0, function: { arguments: event.delta.partial_json || "" } }] },
+          delta: { tool_calls: [{ index: index < 0 ? 0 : index, function: { arguments: event.delta.partial_json || "" } }] },
           finish_reason: null,
         },
       ],
