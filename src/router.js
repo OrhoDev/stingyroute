@@ -36,7 +36,8 @@ export function resolveProfile(config, body, headers = {}) {
 
 export function resolveAgent(headers = {}) {
   const named = headers["x-stingy-agent"];
-  if (named && String(named).trim()) return String(named).trim();
+  const value = named && String(named).trim();
+  if (value && /^[A-Za-z0-9][A-Za-z0-9._-]{0,47}$/.test(value) && !(value in Object.prototype)) return value;
   return "default";
 }
 
