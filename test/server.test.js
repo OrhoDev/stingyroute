@@ -677,4 +677,68 @@ describe("server", () => {
     assert.equal(blocked.status, 403);
     await close(tunneled);
   });
+
+  it("keeps serving after a prototype model name, a null body, and a dropped upstream stream", async () => {
+    const first = await startMock((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.write(`data: ${JSON.stringify({ id: "1", choices: [{ delta: { content: "partial" }, finish_reason: null }] })}\n\n`);
+        setTimeout(() => res.socket.destroy(), 40);
+      });
+    });
+    const second = await startMock((req, res) => {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ id: "2", choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+    });
+    const proxy = createProxyServer(makeConfig(first.port, second.port, { blobDir, waterfall: ["first", "second"] }));
+    const port = await listen(proxy);
+
+    const timed = { signal: AbortSignal.timeout(4000) };
+    const proto = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "toString", messages: [{ role: "user", content: "hi" }] }),
+      ...timed,
+    });
+    assert.equal(proto.status, 200);
+    assert.equal((await proto.json()).choices[0].message.content, "ok");
+
+    const header = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-stingy-profile": "constructor" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+      ...timed,
+    });
+    assert.equal(header.status, 200);
+
+    const empty = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: "null",
+      ...timed,
+    });
+    assert.equal(empty.status, 400);
+
+    const dropped = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ model: "auto", stream: true, messages: [{ role: "user", content: "hi" }] }),
+      ...timed,
+    });
+    assert.equal(dropped.status, 502);
+
+    const again = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "still up" }] }),
+      ...timed,
+    });
+    assert.equal(again.status, 200);
+    assert.equal((await again.json()).choices[0].message.content, "ok");
+
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+  });
 });
