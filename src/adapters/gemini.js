@@ -37,6 +37,14 @@ function partsFromContent(content) {
 
 export function openaiToGemini(body, provider) {
   const prepared = applyThoughtSignatures(cloneJson(body || {}), { ...provider, dialect: provider?.dialect || "gemini" });
+  if (Array.isArray(prepared.messages)) {
+    prepared.messages = prepared.messages.map((msg) => {
+      if (!msg || msg.is_error == null) return msg;
+      const copy = { ...msg };
+      delete copy.is_error;
+      return copy;
+    });
+  }
   const contents = [];
   let systemInstruction = null;
   const messages = Array.isArray(prepared.messages) ? prepared.messages : [];
