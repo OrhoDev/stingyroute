@@ -245,8 +245,14 @@ export function collapseProgressBars(text) {
     .join("\n");
 }
 
-function compareKey(line) {
-  return String(line).trim().replace(ISO_TS, "").replace(CLOCK_TS, "");
+const LOG_LEVEL = /^(?:INFO|WARN|WARNING|ERROR|DEBUG|TRACE)\b/;
+
+function logFoldKey(line) {
+  const text = String(line);
+  const withoutTs = text.replace(ISO_TS, "").replace(CLOCK_TS, "");
+  const timestamped = withoutTs !== text;
+  if (!timestamped && !LOG_LEVEL.test(text)) return null;
+  return withoutTs;
 }
 
 export function collapseRepeatedLines(text) {
@@ -254,11 +260,13 @@ export function collapseRepeatedLines(text) {
   const out = [];
   let i = 0;
   while (i < lines.length) {
-    const key = compareKey(lines[i]);
+    const key = logFoldKey(lines[i]);
     let j = i + 1;
-    while (j < lines.length && compareKey(lines[j]) === key) j += 1;
+    if (key != null && key !== "") {
+      while (j < lines.length && logFoldKey(lines[j]) === key) j += 1;
+    }
     const run = j - i;
-    if (run >= 3 && key) {
+    if (key != null && key !== "" && run >= 3) {
       out.push(lines[i]);
       out.push(`(...repeated ${run} times)`);
     } else {
