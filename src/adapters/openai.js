@@ -201,6 +201,14 @@ export function prepareOpenAIBody(body, provider, profile) {
     next.reasoning_effort = profile.defaultReasoningEffort;
   }
   next.model = provider.model;
+  if (Array.isArray(next.messages)) {
+    next.messages = next.messages.map((msg) => {
+      if (!msg || msg.is_error == null) return msg;
+      const copy = { ...msg };
+      delete copy.is_error;
+      return copy;
+    });
+  }
   next = { ...next, ...(provider.extraBody || {}) };
   next = applyThoughtSignatures(next, provider);
   if (next.stream && provider.supportsStreamOptions && !next.stream_options) {

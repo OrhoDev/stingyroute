@@ -27,7 +27,13 @@ function toAnthropicContent(content) {
 export function openaiToAnthropic(body, provider) {
   const systemParts = [];
   const messages = [];
-  for (const msg of body.messages || []) {
+  const sourceMessages = (body.messages || []).map((msg) => {
+    if (!msg || msg.is_error == null) return msg;
+    const copy = { ...msg };
+    delete copy.is_error;
+    return copy;
+  });
+  for (const msg of sourceMessages) {
     if (msg.role === "system" || msg.role === "developer") {
       systemParts.push(toAnthropicContent(msg.content));
       continue;
@@ -81,6 +87,12 @@ export function openaiToAnthropic(body, provider) {
     });
   }
   if (body.temperature != null) payload.temperature = body.temperature;
+  if (body.top_p != null) payload.top_p = body.top_p;
+  if (body.stop != null) payload.stop_sequences = Array.isArray(body.stop) ? body.stop : [body.stop];
+  if (body.tool_choice === "auto") payload.tool_choice = { type: "auto" };
+  else if (body.tool_choice === "required") payload.tool_choice = { type: "any" };
+  else if (body.tool_choice === "none") payload.tool_choice = { type: "none" };
+  else if (body.tool_choice?.function?.name) payload.tool_choice = { type: "tool", name: body.tool_choice.function.name };
   return { ...payload, ...(provider.extraBody || {}) };
 }
 

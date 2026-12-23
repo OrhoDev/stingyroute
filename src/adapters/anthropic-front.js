@@ -12,6 +12,47 @@ function textOf(content) {
     .join("\n");
 }
 
+function imageUrlPart(part) {
+  if (part?.type !== "image" || !part.source) return null;
+  if (part.source.type === "base64" && part.source.data) {
+    return { type: "image_url", image_url: { url: `data:${part.source.media_type || "image/png"};base64,${part.source.data}` } };
+  }
+  if (part.source.type === "url" && part.source.url) {
+    return { type: "image_url", image_url: { url: part.source.url } };
+  }
+  return null;
+}
+
+function userContent(parts) {
+  const images = [];
+  const texts = [];
+  for (const part of parts || []) {
+    if (part?.type === "text" && part.text) texts.push(part.text);
+    const image = imageUrlPart(part);
+    if (image) images.push(image);
+    if (part?.type === "tool_result" && Array.isArray(part.content)) {
+      for (const inner of part.content) {
+        const nested = imageUrlPart(inner);
+        if (nested) images.push(nested);
+      }
+    }
+  }
+  if (!images.length) return texts.join("\n");
+  const content = [];
+  if (texts.length) content.push({ type: "text", text: texts.join("\n") });
+  content.push(...images);
+  return content;
+}
+
+function mapToolChoice(choice) {
+  if (!choice || typeof choice !== "object") return choice;
+  if (choice.type === "auto") return "auto";
+  if (choice.type === "any") return "required";
+  if (choice.type === "none") return "none";
+  if (choice.type === "tool" && choice.name) return { type: "function", function: { name: choice.name } };
+  return choice;
+}
+
 export function anthropicRequestToOpenAI(body) {
   const messages = [];
   if (body.system) {
@@ -36,21 +77,37 @@ export function anthropicRequestToOpenAI(body) {
             function: { name: part.name, arguments: JSON.stringify(part.input || {}) },
           })),
         });
-      } else if (texts.length) {
-        messages.push({ role: msg.role === "assistant" ? "assistant" : "user", content: texts.map((part) => part.text).join("\n") });
       }
       for (const result of toolResults) {
-        messages.push({
+        const toolMessage = {
           role: "tool",
           tool_call_id: result.tool_use_id,
           content: typeof result.content === "string" ? result.content : textOf(result.content),
-        });
+        };
+        if (result.is_error) toolMessage.is_error = true;
+        messages.push(toolMessage);
+      }
+      if (!toolUses.length) {
+        const follow = userContent(content.filter((part) => part?.type !== "tool_result"));
+        const resultImages = userContent(toolResults);
+        const images = Array.isArray(resultImages) ? resultImages.filter((part) => part.type === "image_url") : [];
+        if (follow || images.length) {
+          if (Array.isArray(follow)) messages.push({ role: "user", content: [...follow, ...images] });
+          else if (images.length) {
+            const next = [];
+            if (follow) next.push({ type: "text", text: follow });
+            next.push(...images);
+            messages.push({ role: "user", content: next });
+          } else {
+            messages.push({ role: msg.role === "assistant" ? "assistant" : "user", content: follow });
+          }
+        }
       }
       continue;
     }
     messages.push({
       role: msg.role === "assistant" ? "assistant" : "user",
-      content: typeof content === "string" ? content : textOf(content),
+      content: typeof content === "string" ? content : userContent(Array.isArray(content) ? content : []),
     });
   }
 
@@ -61,6 +118,9 @@ export function anthropicRequestToOpenAI(body) {
     max_tokens: body.max_tokens,
     temperature: body.temperature,
   };
+  if (body.top_p != null) openai.top_p = body.top_p;
+  if (Array.isArray(body.stop_sequences)) openai.stop = body.stop_sequences;
+  if (body.tool_choice != null) openai.tool_choice = mapToolChoice(body.tool_choice);
   if (Array.isArray(body.tools) && body.tools.length) {
     openai.tools = body.tools.map((tool) => ({
       type: "function",

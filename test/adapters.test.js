@@ -226,6 +226,28 @@ describe("adapters", () => {
     assert.equal(openai.messages[3].role, "tool");
     assert.equal(openai.tools[0].function.name, "lookup");
 
+    const pictured = anthropicRequestToOpenAI({
+      messages: [{ role: "user", content: [{ type: "text", text: "what is this" }, { type: "image", source: { type: "base64", media_type: "image/png", data: "AAAA" } }] }],
+    });
+    assert.equal(pictured.messages[0].content[1].type, "image_url");
+    assert.match(pictured.messages[0].content[1].image_url.url, /^data:image\/png;base64,AAAA$/);
+
+    const ordered = anthropicRequestToOpenAI({
+      messages: [
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "r", input: {} }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: "res", is_error: true }, { type: "text", text: "reminder" }] },
+      ],
+      tool_choice: { type: "tool", name: "r" },
+      stop_sequences: ["END"],
+      top_p: 0.5,
+    });
+    assert.deepEqual(ordered.messages.map((msg) => msg.role), ["assistant", "tool", "user"]);
+    assert.equal(ordered.messages[1].is_error, true);
+    assert.equal(ordered.messages[2].content, "reminder");
+    assert.deepEqual(ordered.stop, ["END"]);
+    assert.equal(ordered.top_p, 0.5);
+    assert.equal(ordered.tool_choice.function.name, "r");
+
     const anthropic = openaiResponseToAnthropic(
       {
         id: "chatcmpl-1",
