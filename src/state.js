@@ -445,6 +445,7 @@ export function recordCompletion(state, entry, now = new Date()) {
     failovers: Array.isArray(entry.failovers) ? entry.failovers : [],
     route: Array.isArray(entry.route) ? entry.route : [entry.provider].filter(Boolean),
     outputStyle: entry.outputStyle && entry.outputStyle !== "off" ? entry.outputStyle : "off",
+    routingMode: entry.routingMode || "",
     logNoiseStrippedTokens: entry.logNoiseStrippedTokens || 0,
     tailDedupTextTokens: entry.tailDedupTextTokens || 0,
     tailDedupImagesCount: entry.tailDedupImagesCount || 0,
@@ -533,6 +534,7 @@ export function recordBudgetCap(state, entry, now = new Date()) {
     skipReasons: Array.isArray(entry.skipReasons) ? entry.skipReasons : [],
     failovers: [],
     route: [],
+    routingMode: entry.routingMode || "",
   });
   scheduleSave();
 }

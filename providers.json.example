@@ -16,7 +16,9 @@
     "visionSidecarProfile": "cheap-vision",
     "memorySweep": "free-only",
     "compactAtTokens": 80000,
-    "schemaMaxDescChars": null
+    "schemaMaxDescChars": null,
+    "globalFreeTierMode": "profile",
+    "allowFreeVisionSidecar": true
   },
   "profiles": {
     "auto": {
@@ -27,6 +29,7 @@
       "defaultReasoningEffort": null,
       "outputStyle": "off",
       "visionOffload": "off",
+      "routingMode": "free-first",
       "waterfall": ["gemini-free", "vaaya-free", "groq-free", "openrouter-free", "openrouter-paid"]
     },
     "auto-terse": {
@@ -36,6 +39,7 @@
       "requireVision": false,
       "defaultReasoningEffort": null,
       "outputStyle": "terse",
+      "routingMode": "free-first",
       "waterfall": ["gemini-free", "vaaya-free", "groq-free", "openrouter-free", "openrouter-paid"]
     },
     "cheap-fast": {
@@ -49,6 +53,7 @@
       "outputStyle": "terse",
       "dailyBudgetUsd": 0.25,
       "requireVision": false,
+      "routingMode": "free-first",
       "waterfall": ["gemini-free", "vaaya-free", "groq-free", "openrouter-free", "openrouter-paid"]
     },
     "cheap-vision": {
@@ -56,12 +61,14 @@
       "dailyBudgetUsd": 0.25,
       "requireVision": true,
       "outputStyle": "terse",
+      "routingMode": "free-first",
       "waterfall": ["gemini-free", "vaaya-vision-free", "openrouter-free", "openrouter-paid"]
     },
     "cheap-smart": {
       "compression": "light",
       "dailyBudgetUsd": 1.00,
       "outputStyle": "off",
+      "routingMode": "paid-only",
       "waterfall": ["openrouter-paid", "deepseek-paid"]
     },
     "cheap-high": {
@@ -69,6 +76,7 @@
       "dailyBudgetUsd": 1.00,
       "defaultReasoningEffort": "high",
       "outputStyle": "off",
+      "routingMode": "paid-only",
       "waterfall": ["openrouter-paid", "deepseek-paid"]
     },
     "coding": {
@@ -76,6 +84,7 @@
       "dailyBudgetUsd": 1.00,
       "excludeTrainingFree": true,
       "outputStyle": "off",
+      "routingMode": "paid-only",
       "waterfall": ["openrouter-paid", "deepseek-paid"]
     }
   },

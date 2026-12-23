@@ -12,6 +12,8 @@ import {
   deepCleanDom,
   filterToolsForProfile,
   looksLikeBotChallenge,
+  jsonRawHasUnsafeInteger,
+  jsonUnsafeToRewrite,
   packJsonTables,
   pruneToolsDynamically,
   trimOlderNarration,
@@ -160,8 +162,10 @@ export function relocateVolatileSystem(messages, settings = {}) {
 function minifyJsonIfPossible(text) {
   const trimmed = String(text).trim();
   if (!(trimmed.startsWith("{") || trimmed.startsWith("["))) return text;
+  if (jsonRawHasUnsafeInteger(trimmed)) return text;
   try {
     const parsed = JSON.parse(trimmed);
+    if (jsonUnsafeToRewrite(trimmed, parsed)) return text;
     if (parsed && typeof parsed === "object") return JSON.stringify(parsed);
   } catch {
     return text;

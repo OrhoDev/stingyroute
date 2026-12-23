@@ -11,7 +11,7 @@ Requires Node.js 20 or newer. There are no npm dependencies.
 
 ## What it does
 
-- OpenAI-compatible `POST /v1/chat/completions` and Anthropic-compatible `POST /v1/messages`
+- OpenAI-compatible `POST /v1/chat/completions`, Anthropic-compatible `POST /v1/messages`, and stateless `POST /v1/responses`
 - Profile waterfalls such as `auto`, `auto-terse`, `browser`, `cheap-vision`, `cheap-smart`, `cheap-high`, and `coding`
 - Free-tier RPM/TPM/RPD/TPD sliding windows, shared `quotaGroup` pools, and `Retry-After` cooldowns
 - Cache-safe request cleanup: stable tool order, narrow volatile-line relocation, secret redaction on logging free tiers
@@ -73,6 +73,8 @@ stingyroute models https://api.cerebras.ai/v1 --dialect openai --search qwen
 The local dashboard **Config** drawer can edit profiles, waterfalls, provider enable/limits, and optimizer settings, then save and hot-reload them without a restart. `GET /api/config` returns only `apiKeyEnv` names and a `hasKey` boolean. `POST /api/config` and `POST /api/keys` are loopback-only and are refused while `--tunnel` is active.
 
 ## Profiles and headers
+
+Each profile has a `routingMode`: `free-first` (default), `free-only`, or `paid-only`. `settings.globalFreeTierMode` can override every profile with `free-only` or `paid-only`; `profile` respects each profile. `X-Stingy-Free-Only: 1` always wins and locks the request to free providers.
 
 The request `model` may be a profile name (`auto`, `coding`, `cheap-vision`, `browser`, …). You can also send:
 
@@ -139,6 +141,23 @@ Override OpenAI Base URL currently strips `reasoning_effort`. Use the `cheap-hig
 ### Cline, OpenCode, Aider
 
 Point the OpenAI-compatible base URL at `http://127.0.0.1:8787/v1`, set the API key to `PROXY_API_KEY`, and choose a profile name as the model.
+
+### Codex CLI
+
+Codex talks to `POST {base_url}/responses` when `wire_api = "responses"`. StingyRoute accepts that route in stateless mode: send the full `input[]` on every turn. `previous_response_id` and OpenAI-hosted tools such as `web_search` are rejected. `openai`, `ollama`, and `lmstudio` are reserved built-in provider IDs in Codex, so the custom provider must use another id such as `stingyroute`.
+
+```toml
+model = "coding"
+model_provider = "stingyroute"
+
+[model_providers.stingyroute]
+name = "StingyRoute"
+base_url = "http://127.0.0.1:8787/v1"
+wire_api = "responses"
+env_key = "STINGYROUTE_API_KEY"
+```
+
+Set `STINGYROUTE_API_KEY` to the same value as `PROXY_API_KEY` when the proxy requires a key.
 
 ## Providers and quirks
 
@@ -219,7 +238,7 @@ StingyRoute can save tokens for consumer and flat-rate subscriptions without pro
 | OpenCode | Use the stdio MCP server; do not point OpenCode at a subscription OAuth session |
 | Web chats | `stingyroute clip` for Claude.ai, ChatGPT, and Gemini |
 
-`stingyroute hook --target <name> --print-config` and `stingyroute mcp --print-config` print paste-ready snippets. Config still loads from `~/.stingyroute/` unless `--local` is passed. OpenAI single-user `Sign in with ChatGPT` and `/v1/responses` stay on the v2.0 roadmap.
+`stingyroute hook --target <name> --print-config` and `stingyroute mcp --print-config` print paste-ready snippets. Config still loads from `~/.stingyroute/` unless `--local` is passed. OpenAI single-user `Sign in with ChatGPT` stays on the v2.0 roadmap. Incoming `POST /v1/responses` is available in stateless mode and does not support `previous_response_id` or OpenAI-hosted server tools.
 
 ## Comparisons
 
@@ -245,7 +264,6 @@ This release adds log-noise stripping, tail-only duplicate stubs, ROI-gated `cac
 
 Still not in this release:
 
-- Incoming `POST /v1/responses` for OpenAI Codex CLI `wire_api = "responses"`
 - Unconditional mid-conversation tool pruning. Optional `dynamicToolPruning: "free-only"` is off by default because changing `tools[]` can bust upstream KV prefix caches.
 
 ## Development

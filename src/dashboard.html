@@ -33,7 +33,14 @@
     .brand img { width: 28px; height: 28px; display: block; }
     h1 { margin: 0; font-size: 22px; font-weight: 400; }
     .meta { color: var(--text-muted); font-size: 13px; margin-top: 2px; }
-    .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+    .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+    .mode-switch { display: flex; gap: 4px; }
+    .mode-switch button { padding: 4px 8px; }
+    .mode-switch button.active { border-color: var(--text); }
+    .mode-tag.free-only { color: #8fbf8f; }
+    .mode-tag.paid-only { color: #8fb4e0; }
+    .mode-tag.free-first { color: var(--text-muted); }
+    .cfg-hint { margin: 4px 0 0; color: var(--text-dim); font-size: 12px; }
     button {
       background: var(--surface); color: var(--text); border: 1px solid var(--border-strong);
       border-radius: 4px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 13px;
@@ -147,6 +154,11 @@
         </div>
       </div>
       <div class="actions">
+        <div class="mode-switch" id="modeSwitch" role="group" aria-label="Routing mode">
+          <button type="button" data-mode="profile">Profile</button>
+          <button type="button" data-mode="free-only">Free-Only</button>
+          <button type="button" data-mode="paid-only">Paid-Only</button>
+        </div>
         <button id="configBtn" type="button">Config</button>
         <button id="copy" type="button">Copy</button>
         <button id="reset" type="button">Reset Cooldowns</button>
@@ -183,6 +195,7 @@
             <label class="cfg-check"><input id="profileVision" type="checkbox" /> requireVision</label>
             <label class="cfg-check"><input id="profileTraining" type="checkbox" /> excludeTrainingFree</label>
             <div class="cfg-field"><label for="profileVisionOffload">visionOffload</label><select id="profileVisionOffload"></select></div>
+            <div class="cfg-field"><label for="profileRoutingMode">routingMode</label><select id="profileRoutingMode"></select><p class="cfg-hint" id="profileRoutingHint"></p></div>
             <div class="cfg-field"><label for="profileDynamicPrune">dynamicToolPruning</label><select id="profileDynamicPrune"></select></div>
             <div class="cfg-field"><label for="profileIncludeTools">includeTools</label><input id="profileIncludeTools" placeholder="browser_*, fetch_*" /></div>
             <div class="cfg-field"><label for="profileExcludeTools">excludeTools</label><input id="profileExcludeTools" placeholder="github_*, sql_*" /></div>
@@ -225,6 +238,7 @@
             <div class="cfg-field"><label for="setCompactAt">compactAtTokens</label><input id="setCompactAt" type="number" min="0" step="1" /></div>
             <div class="cfg-field"><label for="setImageCacheMax">imageCacheMaxEntries</label><input id="setImageCacheMax" type="number" min="1" step="1" /></div>
             <div class="cfg-field"><label for="setSidecarProfile">visionSidecarProfile</label><input id="setSidecarProfile" type="text" /></div>
+            <label class="cfg-check"><input id="setAllowFreeVisionSidecar" type="checkbox" /> allowFreeVisionSidecar</label>
           </div>
           <p class="meta">maxRequestCostUsd checks uncached worst-case input cost. Leave it blank to keep the cap off. Do not set it too low on large cached threads.</p>
         </div>
@@ -473,6 +487,7 @@
       profile.dynamicToolPruning = document.getElementById("profileDynamicPrune").value || "off";
       profile.includeTools = document.getElementById("profileIncludeTools").value.split(",").map((item) => item.trim()).filter(Boolean);
       profile.excludeTools = document.getElementById("profileExcludeTools").value.split(",").map((item) => item.trim()).filter(Boolean);
+      profile.routingMode = document.getElementById("profileRoutingMode").value || "free-first";
     }
     function syncSettingsFromForm() {
       if (!configDraft) return;
@@ -488,6 +503,7 @@
       configDraft.settings.compactAtTokens = Number(document.getElementById("setCompactAt").value);
       configDraft.settings.imageCacheMaxEntries = Number(document.getElementById("setImageCacheMax").value);
       configDraft.settings.visionSidecarProfile = document.getElementById("setSidecarProfile").value || "cheap-vision";
+      configDraft.settings.allowFreeVisionSidecar = document.getElementById("setAllowFreeVisionSidecar").checked;
     }
     function syncProvidersFromForm() {
       if (!configDraft) return;
@@ -564,6 +580,14 @@
       fillSelect(document.getElementById("profileDynamicPrune"), ["off", "free-only"], profile.dynamicToolPruning || "off");
       document.getElementById("profileIncludeTools").value = (profile.includeTools || []).join(", ");
       document.getElementById("profileExcludeTools").value = (profile.excludeTools || []).join(", ");
+      fillSelect(document.getElementById("profileRoutingMode"), ["free-first", "free-only", "paid-only"], profile.routingMode || "free-first");
+      const routingHint = document.getElementById("profileRoutingHint");
+      const mode = profile.routingMode || "free-first";
+      routingHint.textContent = mode === "free-only"
+        ? "Uses only free providers and never spends."
+        : mode === "paid-only"
+          ? "Skips free tiers so the paid model is not silently downgraded."
+          : "Tries free providers first, then paid fallback.";
       document.getElementById("profileDelete").disabled = selectedProfile === "auto";
       renderWaterfallEditor();
     }
@@ -747,6 +771,7 @@
       document.getElementById("setCompactAt").value = settings.compactAtTokens ?? 80000;
       document.getElementById("setImageCacheMax").value = settings.imageCacheMaxEntries ?? 500;
       document.getElementById("setSidecarProfile").value = settings.visionSidecarProfile || "cheap-vision";
+      document.getElementById("setAllowFreeVisionSidecar").checked = settings.allowFreeVisionSidecar !== false;
     }
     function renderConfig() {
       if (!configDraft) return;
@@ -786,6 +811,8 @@
           compactAtTokens: configDraft.settings.compactAtTokens,
           imageCacheMaxEntries: configDraft.settings.imageCacheMaxEntries,
           visionSidecarProfile: configDraft.settings.visionSidecarProfile,
+          globalFreeTierMode: configDraft.settings.globalFreeTierMode || "profile",
+          allowFreeVisionSidecar: configDraft.settings.allowFreeVisionSidecar !== false,
         },
         profiles: configDraft.profiles,
         providers: configDraft.providers.map((provider) => ({
@@ -798,6 +825,30 @@
           tpdLimit: provider.tpdLimit,
         })),
       };
+    }
+    function updateModeSwitch(data) {
+      const tunnel = Boolean(data && data.tunnel);
+      const mode = (data && data.globalFreeTierMode) || "profile";
+      for (const button of document.querySelectorAll("#modeSwitch button")) {
+        button.disabled = tunnel;
+        button.title = tunnel ? "Config editor disabled while --tunnel is active" : "";
+        button.classList.toggle("active", button.dataset.mode === mode);
+      }
+    }
+    async function saveGlobalMode(mode) {
+      const res = await fetch("/api/config", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ settings: { globalFreeTierMode: mode } }),
+      });
+      const data = await res.json();
+      if (res.status === 401) {
+        const entered = prompt("Key");
+        if (entered) localStorage.setItem("stingyroute.key", entered);
+        throw new Error("Key required");
+      }
+      if (!res.ok) throw new Error((data.error && data.error.message) || "Mode save failed");
+      if (configDraft && data.config) configDraft = data.config;
     }
     function updateConfigButton(tunnel) {
       configBtn.disabled = Boolean(tunnel);
@@ -986,6 +1037,12 @@
           addReceipt(dl, "Shadow", money(row.shadowUsd), moneyTitle(row.shadowUsd));
           addReceipt(dl, "Cost source", row.costSource || "estimated");
           addReceipt(dl, "Tier", row.status === "budget_capped" ? "capped" : row.isFree ? "free" : "paid");
+          if (row.routingMode) {
+            const modeTag = el("span", { className: "mode-tag " + row.routingMode }, row.routingMode);
+            const modeDd = document.createElement("dd");
+            modeDd.append(modeTag);
+            dl.append(el("dt", null, "Mode"), modeDd);
+          }
           addReceipt(dl, "Skipped", reasonText(row.skipReasons));
           addReceipt(dl, "Failover", reasonText(row.failovers));
           if (row.outputStyle && row.outputStyle !== "off") addReceipt(dl, "Style", row.outputStyle);
@@ -995,6 +1052,7 @@
         });
       }
       clock.textContent = new Date().toLocaleTimeString();
+      updateModeSwitch(data);
       updateConfigButton(data.tunnel);
       if (configOpen) setKeyControlsLocked(Boolean(data.tunnel) || Boolean(configDraft && configDraft.tunnelActive));
     }
@@ -1110,6 +1168,20 @@
       } catch (err) {
         setConfigStatus(err.message, true);
       }
+    };
+    document.getElementById("modeSwitch").onclick = async (event) => {
+      const button = event.target.closest("button[data-mode]");
+      if (!button || button.disabled) return;
+      try {
+        await saveGlobalMode(button.dataset.mode);
+        await tick();
+      } catch (err) {
+        clock.textContent = err.message;
+      }
+    };
+    document.getElementById("profileRoutingMode").onchange = () => {
+      syncProfileFromForm();
+      renderProfileForm();
     };
     document.getElementById("profileSelect").onchange = (event) => {
       syncProfileFromForm();

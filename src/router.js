@@ -113,6 +113,31 @@ function sidecarVisionPending(profile, headers = {}) {
   return (profile?.visionOffload || "off") === "sidecar" && !rawVisionRequested(headers);
 }
 
+export function effectiveRoutingMode(config, profile, headers = {}) {
+  const headerFreeOnly = String(headers?.["x-stingy-free-only"] || "") === "1" || Boolean(config?.runtime?.freeOnly);
+  const globalMode = config?.settings?.globalFreeTierMode || "profile";
+  const profileMode = profile?.routingMode || "free-first";
+  const sidecar = String(headers?.["x-stingy-sidecar"] || "") === "1";
+  if (headerFreeOnly || globalMode === "free-only" || profileMode === "free-only") return "free-only";
+  if (sidecar && config?.settings?.allowFreeVisionSidecar !== false) return "free-first";
+  if (sidecar && config?.settings?.allowFreeVisionSidecar === false) return "paid-only";
+  if (globalMode === "paid-only" || profileMode === "paid-only") return "paid-only";
+  return "free-first";
+}
+
+function orderedWaterfall(config, profile, routingMode) {
+  const ids = Array.isArray(profile?.waterfall) ? profile.waterfall : [];
+  if (routingMode !== "free-first") return ids;
+  const free = [];
+  const paid = [];
+  for (const id of ids) {
+    const provider = providerById(config, id);
+    if (provider?.isFree === true) free.push(id);
+    else paid.push(id);
+  }
+  return free.concat(paid);
+}
+
 function bodyStillHasImages(body) {
   return detectCapabilities(body).hasImages;
 }
@@ -120,7 +145,8 @@ function bodyStillHasImages(body) {
 export function skipReason(provider, ctx) {
   if (!provider || provider.enabled === false) return "disabled";
   if (!resolveApiKey(provider)) return "missing-key";
-  if (ctx.freeOnly && provider.isFree !== true) return "paid";
+  if ((ctx.routingMode === "free-only" || ctx.freeOnly) && provider.isFree !== true) return "free_only";
+  if (ctx.routingMode === "paid-only" && provider.isFree === true) return "paid_only_mode";
   if (ctx.profile.requireVision && !provider.supportsVision) return "vision";
   if (ctx.hasImages && !provider.supportsVision && !sidecarVisionPending(ctx.profile, ctx.headers)) return "vision";
   if (ctx.hasTools && !provider.supportsTools) return "tools";
@@ -162,7 +188,8 @@ export function selectCandidates(config, body, profile, profileName, agent, stat
   const caps = detectCapabilities(body);
   const selected = [];
   const skipped = [];
-  for (const id of profile.waterfall) {
+  const routingMode = effectiveRoutingMode(config, profile, headers);
+  for (const id of orderedWaterfall(config, profile, routingMode)) {
     const provider = providerById(config, id);
     if (!provider || provider.enabled === false || !resolveApiKey(provider)) {
       skipped.push({ id, reason: !provider || provider.enabled === false ? "disabled" : "missing-key" });
@@ -179,14 +206,15 @@ export function selectCandidates(config, body, profile, profileName, agent, stat
       headers,
       estimatedTokens: sized.estimatedTokens,
       bodyBytes: sized.bodyBytes,
-      freeOnly: Boolean(config.runtime?.freeOnly),
+      freeOnly: routingMode === "free-only" || Boolean(config.runtime?.freeOnly),
+      routingMode,
       ...caps,
     };
     const reason = skipReason(provider, ctx);
     if (reason) skipped.push({ id, reason });
     else selected.push(provider);
   }
-  return { selected, skipped, caps, estimatedTokens: estimateInputTokens(body, 1) };
+  return { selected, skipped, caps, estimatedTokens: estimateInputTokens(body, 1), routingMode };
 }
 
 function shouldFailover(status, text) {
@@ -440,15 +468,16 @@ async function describeImageWithSidecar(config, payload, parentHeaders = {}, sig
 export async function routeChat({ config, body, headers, log, signal }) {
   const state = loadState();
   const sidecar = String(headers?.["x-stingy-sidecar"] || "") === "1";
-  const freeOnly = String(headers?.["x-stingy-free-only"] || "") === "1";
+  const headerFreeOnly = String(headers?.["x-stingy-free-only"] || "") === "1";
   const { name: profileName, profile } = resolveProfile(config, body, headers);
   const agent = resolveAgent(headers);
-  const routedConfig = freeOnly ? { ...config, runtime: { ...config.runtime, freeOnly: true } } : config;
-  const { selected, skipped, estimatedTokens } = selectCandidates(routedConfig, body, profile, profileName, agent, state, Date.now(), headers);
+  const routedConfig = headerFreeOnly ? { ...config, runtime: { ...config.runtime, freeOnly: true } } : config;
+  const { selected, skipped, estimatedTokens, routingMode } = selectCandidates(routedConfig, body, profile, profileName, agent, state, Date.now(), headers);
+  const freeOnly = routingMode === "free-only";
   if (!selected.length) {
     const budgetHit = skipped.some((s) => s.reason === "budget");
     const costHit = skipped.some((s) => s.reason === "max-request-cost");
-    const freeOnlyHit = freeOnly && skipped.some((s) => s.reason === "paid");
+    const freeOnlyHit = freeOnly && skipped.some((s) => s.reason === "free_only" || s.reason === "paid");
     const error = {
       status: budgetHit || costHit || freeOnlyHit ? 429 : 503,
       json: {
@@ -466,7 +495,7 @@ export async function routeChat({ config, body, headers, log, signal }) {
       },
     };
     if (budgetHit || costHit) {
-      recordBudgetCap(state, { agent, profile: profileName, skipReasons: skipped });
+      recordBudgetCap(state, { agent, profile: profileName, skipReasons: skipped, routingMode });
     }
     error.agent = agent;
     error.profileName = profileName;
@@ -632,6 +661,7 @@ export async function routeChat({ config, body, headers, log, signal }) {
         failovers,
         route: routePath(profile.waterfall, skipped, failovers, provider.id),
         outputStyle: profile.outputStyle || "off",
+        routingMode,
       };
     }
 
@@ -764,6 +794,7 @@ export async function routeChat({ config, body, headers, log, signal }) {
       failovers,
       route: routePath(profile.waterfall, skipped, failovers, provider.id),
       outputStyle: profile.outputStyle || "off",
+      routingMode,
     });
     maybeReconcileOpenRouterCost({ config, provider, usage, generationId: usage.id || openai.id || "" });
     if (log) {
@@ -907,6 +938,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     failovers: result.failovers,
     route: result.route,
     outputStyle: result.outputStyle || "off",
+    routingMode: result.routingMode || "",
   });
   maybeReconcileOpenRouterCost({ config, provider: result.provider, usage: parsed, generationId: parsed.id || "" });
   if (log) {

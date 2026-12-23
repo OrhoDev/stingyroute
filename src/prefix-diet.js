@@ -260,8 +260,14 @@ function uniformRows(items) {
   return { keys, rows: items.map((item) => keys.map((key) => item[key])) };
 }
 
-function jsonUnsafeToRewrite(text, value) {
-  if (/(?:^|[^0-9.])-?\d{16,}(?:[^0-9.]|$)/.test(text)) return true;
+const UNSAFE_JSON_INTEGER = /(?:^|[^0-9.])-?\d{16,}(?:[^0-9.]|$)/;
+
+export function jsonRawHasUnsafeInteger(text) {
+  return UNSAFE_JSON_INTEGER.test(String(text || ""));
+}
+
+export function jsonUnsafeToRewrite(text, value) {
+  if (jsonRawHasUnsafeInteger(text)) return true;
   const stack = [value];
   while (stack.length) {
     const current = stack.pop();
@@ -299,6 +305,7 @@ export function packJsonTables(text) {
   const trimmed = String(text || "").trim();
   if (!(trimmed.startsWith("{") || trimmed.startsWith("["))) return { text, saved: 0 };
   try {
+    if (jsonRawHasUnsafeInteger(trimmed)) return { text, saved: 0 };
     const parsed = JSON.parse(trimmed);
     if (jsonUnsafeToRewrite(trimmed, parsed)) return { text, saved: 0 };
     const packed = packValue(parsed);

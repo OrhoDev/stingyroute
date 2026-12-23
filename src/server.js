@@ -10,6 +10,7 @@ import { imageCacheSize } from "./image-cache.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
+import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { handleHookEvent, readHookState } from "./hook.js";
 
@@ -212,6 +213,7 @@ function healthPayload(config) {
   snap.freeOnly = snap.budgetCaps.length > 0;
   snap.nearCliff = Boolean(snap.recent?.[0]?.nearCliff);
   snap.maxRequestCostUsd = config.settings?.maxRequestCostUsd ?? null;
+  snap.globalFreeTierMode = config.settings?.globalFreeTierMode || "profile";
   snap.imageCacheSize = imageCacheSize();
   snap.totals.imageCacheSize = snap.imageCacheSize;
   return snap;
@@ -402,6 +404,124 @@ async function handleChat(req, res, config, { anthropic }) {
   res.end();
 }
 
+async function handleResponses(req, res, config) {
+  const abort = new AbortController();
+  const onClose = () => {
+    if (!res.writableEnded) abort.abort();
+  };
+  req.on("aborted", onClose);
+  res.on("close", onClose);
+  let raw;
+  try {
+    raw = await readBody(req, config.runtime.maxBodyBytes);
+  } catch (err) {
+    json(res, err.status || 400, { error: { message: err.message } });
+    if (err.status === 413) req.destroy();
+    return;
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(raw || "{}");
+  } catch {
+    return json(res, 400, { error: { message: "Malformed JSON body" } });
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return json(res, 400, { error: { message: "Request body must be a JSON object" } });
+  }
+
+  let openaiBody;
+  try {
+    openaiBody = responsesRequestToChat(parsed);
+  } catch (err) {
+    return json(res, err.status || 400, { error: { message: err.message } });
+  }
+  if (!Array.isArray(openaiBody.messages) || openaiBody.messages.some((msg) => !msg || typeof msg !== "object" || Array.isArray(msg))) {
+    return json(res, 400, { error: { message: "input must produce an array of message objects" } });
+  }
+
+  const stream = Boolean(parsed.stream);
+  const history = checkHistoryLoop(openaiBody.messages, config.settings);
+  if (history.blocked) {
+    recordLoopBlock(loadState());
+    const blocked = openaiBlockedJson(openaiBody.model, history.message);
+    if (stream) {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.end(streamChatToResponsesSse(blocked, parsed.model || openaiBody.model));
+      return;
+    }
+    return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
+  }
+
+  const result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
+  if (abort.signal.aborted) {
+    if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
+    else res.end();
+    return;
+  }
+  if (!result.stream) {
+    if (result.status !== 200) {
+      if (result.status === 429) {
+        const agent = result.agent || "default";
+        const profileName = result.profileName || "auto";
+        console.log(`[${agent}/${profileName}] CAPPED`);
+      }
+      return json(res, result.status, result.json);
+    }
+    const loop = checkResponseLoop(openaiBody.messages, result.json, config.settings);
+    if (loop.blocked) {
+      recordLoopBlock(loadState());
+      const blocked = openaiBlockedJson(openaiBody.model, loop.message);
+      if (stream) {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end(streamChatToResponsesSse(blocked, parsed.model || openaiBody.model));
+        return;
+      }
+      return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
+    }
+    return json(res, 200, chatResponseToResponses(result.json, parsed.model || openaiBody.model));
+  }
+
+  let sseText;
+  try {
+    sseText = await collectUpstreamText(result.upstream);
+  } catch (err) {
+    if (abort.signal.aborted) {
+      const partial = err.partialText || "";
+      const assembled = partial ? sseToOpenAIResponse(result.provider, partial, result.provider.model) : { id: "", usage: {} };
+      finalizeStreamAccounting({
+        config,
+        result,
+        usage: {
+          ...(assembled.usage || {}),
+          prompt_tokens: assembled.usage?.prompt_tokens || result.estimated || result.rawEstimate || 0,
+          completion_tokens: assembled.usage?.completion_tokens || 0,
+          id: assembled.id || "",
+        },
+        log: null,
+      });
+      if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
+      else res.end();
+      return;
+    }
+    return json(res, 502, { error: { message: err.message || "upstream stream failed", type: "upstream_error" } });
+  }
+  if (result.dialect === "openai") sseText = normalizeOpenAISse(sseText);
+  const assembled = sseToOpenAIResponse(result.provider, sseText, result.provider.model);
+  const usage = parseUsage(assembled.usage || {});
+  if (assembled.id) usage.id = assembled.id;
+  finalizeStreamAccounting({ config, result, usage, log: logLine });
+  const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
+  if (loop.blocked) {
+    recordLoopBlock(loadState());
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    res.end(streamChatToResponsesSse(openaiBlockedJson(openaiBody.model, loop.message), parsed.model || openaiBody.model));
+    return;
+  }
+
+  res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
+  res.end(streamChatToResponsesSse(assembled, parsed.model || openaiBody.model));
+}
+
 export function createProxyServer(config) {
   const server = http.createServer(async (req, res) => {
     try {
@@ -559,6 +679,9 @@ export function createProxyServer(config) {
       }
       if (req.method === "POST" && pathname === "/v1/messages") {
         return await handleChat(req, res, config, { anthropic: true });
+      }
+      if (req.method === "POST" && pathname === "/v1/responses") {
+        return await handleResponses(req, res, config);
       }
       json(res, 404, { error: { message: "Not found" } });
     } catch (err) {

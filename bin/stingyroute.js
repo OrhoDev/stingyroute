@@ -117,6 +117,7 @@ async function cmdInit() {
       return;
     }
   }
+  const modeAnswer = await ask(rl, "How will you mainly use StingyRoute? (1) Free-first + paid fallback [default]  (2) Free-only ($0 hard lock)  (3) Paid-only (same model for less): ");
   rl.close();
 
   const proxyKey = generateProxyApiKey();
@@ -134,6 +135,8 @@ async function cmdInit() {
   writeSecretFile(envPath, envLines.join("\n"));
 
   const example = JSON.parse(fs.readFileSync(defaultExamplePath(), "utf8"));
+  example.settings = example.settings || {};
+  example.settings.globalFreeTierMode = modeAnswer === "2" ? "free-only" : modeAnswer === "3" ? "paid-only" : "profile";
   const enabledByKey = {
     "gemini-free": Boolean(keys.GEMINI_API_KEY),
     "vaaya-free": Boolean(keys.VAAYA_API_KEY),

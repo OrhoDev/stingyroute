@@ -76,7 +76,7 @@ describe("mcp", () => {
     };
     const picked = selectCandidates(cfg, { messages: [{ role: "user", content: "hi" }] }, cfg.profiles.auto, "auto", "mcp-delegate", loadState());
     assert.deepEqual(picked.selected.map((provider) => provider.id), ["free"]);
-    assert.equal(picked.skipped.some((item) => item.id === "paid" && item.reason === "paid"), true);
+    assert.equal(picked.skipped.some((item) => item.id === "paid" && item.reason === "free_only"), true);
   });
 
   it("reads a local image from cache and rejects URLs", async () => {
