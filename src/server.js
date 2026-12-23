@@ -102,11 +102,17 @@ function keysMatch(provided, expected) {
   return crypto.timingSafeEqual(a, b) && Boolean(expected) && Boolean(provided);
 }
 
+function bindIsLoopback(host) {
+  const value = String(host || "").trim().toLowerCase();
+  return value === "127.0.0.1" || value === "localhost" || value === "::1" || value === "[::1]";
+}
+
 function authRequired(config, pathname) {
   const key = config.runtime.proxyApiKey;
   if (!key) return false;
   if (pathname.startsWith("/v1/")) return true;
   if (config.runtime.tunnel && (pathname === "/" || pathname === "/health")) return true;
+  if (!bindIsLoopback(config.runtime.host) && (pathname === "/health" || pathname.startsWith("/api/") || pathname === "/dashboard/cooldowns/reset")) return true;
   return false;
 }
 
@@ -354,7 +360,7 @@ export function createProxyServer(config) {
       const url = new URL(req.url || "/", "http://127.0.0.1");
       const pathname = url.pathname;
 
-      if (!config.runtime.tunnel && !hostIsLocal(req.headers.host)) {
+      if (!config.runtime.tunnel && bindIsLoopback(config.runtime.host) && !hostIsLocal(req.headers.host)) {
         return json(res, 403, { error: { message: "Forbidden host" } });
       }
       if (authRequired(config, pathname) && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
@@ -437,6 +443,9 @@ export function createProxyServer(config) {
 }
 
 export function listenProxy(config) {
+  if (!bindIsLoopback(config.runtime.host) && !config.runtime.proxyApiKey) {
+    return Promise.reject(new Error("PROXY_API_KEY is required when binding to a non-loopback host"));
+  }
   const server = createProxyServer(config);
   return new Promise((resolve) => {
     server.listen(config.runtime.port, config.runtime.host, () => resolve(server));
