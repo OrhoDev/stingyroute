@@ -741,4 +741,47 @@ describe("server", () => {
     await close(first.server);
     await close(second.server);
   });
+
+  it("fails over a streamed 404 the same way as a non-streamed 404", async () => {
+    const first = await startMock((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(404, { "content-type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "model not found" } }));
+      });
+    });
+    const second = await startMock((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        const parsed = JSON.parse(body || "{}");
+        if (parsed.stream) {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          res.end(`data: ${JSON.stringify({ id: "2", choices: [{ delta: { content: "second" }, finish_reason: "stop" }] })}\n\ndata: [DONE]\n\n`);
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ id: "2", choices: [{ message: { role: "assistant", content: "second" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } }));
+      });
+    });
+    const proxy = createProxyServer(makeConfig(first.port, second.port, { blobDir, waterfall: ["first", "second"] }));
+    const port = await listen(proxy);
+    const plain = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "hi" }] }),
+    });
+    assert.equal(plain.status, 200);
+    assert.equal((await plain.json()).choices[0].message.content, "second");
+    const streamed = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ stream: true, messages: [{ role: "user", content: "hi" }] }),
+    });
+    assert.equal(streamed.status, 200);
+    assert.match(await streamed.text(), /second/);
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+  });
 });

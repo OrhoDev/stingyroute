@@ -21,7 +21,6 @@ import {
   parseRetryAfter,
   looksLikeDailyQuota,
   isCapabilityRejection,
-  isFailoverStatus,
 } from "./adapters/http.js";
 
 export function applyConfig(live, next) {
@@ -157,6 +156,14 @@ export function selectCandidates(config, body, profile, profileName, agent, stat
     else selected.push(provider);
   }
   return { selected, skipped, caps, estimatedTokens: estimateInputTokens(body, 1) };
+}
+
+function shouldFailover(status, text) {
+  if (status >= 200 && status < 300) return false;
+  if (status === 400) {
+    return isThoughtSignatureError(status, text) || isCapabilityRejection(status, text) || /stream_options/i.test(String(text || ""));
+  }
+  return true;
 }
 
 function applyCooldown(state, provider, settings, status, headers, text) {
@@ -479,11 +486,8 @@ export async function routeChat({ config, body, headers, log, signal }) {
           continue;
         }
         if (result.status === 429) applyCooldown(state, provider, config.settings, result.status, result.headers, text);
-        if (isThoughtSignatureError(result.status, text) || isFailoverStatus(result.status) || isCapabilityRejection(result.status, text) || result.status === 400) {
+        if (shouldFailover(result.status, text)) {
           lastError = { status: result.status, text };
-          if (result.status === 400 && !isThoughtSignatureError(result.status, text) && !isCapabilityRejection(result.status, text) && !/stream_options/i.test(text)) {
-            return { status: result.status, json: safeError(text) };
-          }
           failovers.push({ id: provider.id, reason: `http-${result.status}` });
           continue;
         }
@@ -529,15 +533,12 @@ export async function routeChat({ config, body, headers, log, signal }) {
 
     if (result.status < 200 || result.status >= 300) {
       if (result.status === 429) applyCooldown(state, provider, config.settings, result.status, result.headers, result.text);
-      if (isThoughtSignatureError(result.status, result.text) || isFailoverStatus(result.status) || isCapabilityRejection(result.status, result.text)) {
+      if (shouldFailover(result.status, result.text)) {
         lastError = { status: result.status, text: result.text };
         failovers.push({ id: provider.id, reason: `http-${result.status}` });
         continue;
       }
-      if (result.status === 400) return { status: 400, json: safeError(result.text) };
-      lastError = { status: result.status, text: result.text };
-      failovers.push({ id: provider.id, reason: `http-${result.status}` });
-      continue;
+      return { status: result.status, json: safeError(result.text) };
     }
 
     const openai = normalizeSuccess(provider, result, provider.model);
