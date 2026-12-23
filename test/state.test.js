@@ -62,6 +62,18 @@ describe("state cache metrics", () => {
     assert.equal(snap.totals.cachedRequestCount, 4);
   });
 
+  it("repairs null state fields instead of crashing", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-null-state-"));
+    const file = path.join(dir, "state.json");
+    fs.writeFileSync(file, JSON.stringify({ quotas: null, days: null, recent: null, calibration: null, totals: null }));
+    setStatePath(file);
+    resetMemoryForTests();
+    const state = loadState({ reload: true });
+    assert.equal(typeof state.quotas, "object");
+    assert.equal(Array.isArray(state.recent), true);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
   it("returns a null cacheHitRate when there are no paid prompt tokens", () => {
     const metrics = cacheMetrics({ totalPaidCachedTokens: 0, totalPaidPromptTokens: 0 });
     assert.equal(metrics.cacheHitRate, null);

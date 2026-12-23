@@ -56,7 +56,8 @@ export function billedUsageParts(usage = {}) {
   const cacheWrite = usage.cacheWrite || 0;
   const prompt = usage.prompt || 0;
   const uncached = usage.promptIncludesCached === false ? prompt : Math.max(0, prompt - cached);
-  return { uncached, cached, cacheWrite, completion: usage.completion || 0 };
+  const promptTokens = usage.promptIncludesCached === false ? uncached + cached + cacheWrite : prompt;
+  return { uncached, cached, cacheWrite, completion: usage.completion || 0, promptTokens };
 }
 
 export function cacheRoi(provider, usage) {
@@ -124,10 +125,15 @@ export function skipReason(provider, ctx) {
 }
 
 export function optimizedSizeFor(config, body, provider, profile) {
-  const optimized = optimizeRequest(body, provider, config.settings || {}, profile, { ...(config.runtime || {}), observePrefix: false });
+  const optimized = optimizeRequest(body, provider, config.settings || {}, profile, { ...(config.runtime || {}), observePrefix: false, writeBlobs: false });
+  let estimatedTokens = estimateInputTokens(optimized.body, 1);
+  if ((profile?.visionOffload || "off") === "sidecar" && provider?.isFree === false) {
+    const images = JSON.stringify(optimized.body).match(/data:image\//gi) || [];
+    estimatedTokens = Math.max(1, estimatedTokens - images.length * 700);
+  }
   return {
     optimized,
-    estimatedTokens: estimateInputTokens(optimized.body, 1),
+    estimatedTokens,
     bodyBytes: Buffer.byteLength(JSON.stringify(optimized.body)),
   };
 }
@@ -138,9 +144,11 @@ export function selectCandidates(config, body, profile, profileName, agent, stat
   const skipped = [];
   for (const id of profile.waterfall) {
     const provider = providerById(config, id);
-    const sized = provider
-      ? optimizedSizeFor(config, body, provider, profile)
-      : { estimatedTokens: estimateInputTokens(body, 1), bodyBytes: Buffer.byteLength(JSON.stringify(body || {})) };
+    if (!provider || provider.enabled === false || !resolveApiKey(provider)) {
+      skipped.push({ id, reason: !provider || provider.enabled === false ? "disabled" : "missing-key" });
+      continue;
+    }
+    const sized = optimizedSizeFor(config, body, provider, profile);
     const ctx = {
       config,
       profile,
@@ -377,9 +385,14 @@ async function describeImageWithSidecar(config, payload, parentHeaders = {}, sig
   }
   const profileName = config.settings?.visionSidecarProfile || "cheap-vision";
   if (!config.profiles?.[profileName]) throw new Error("vision sidecar profile missing");
+  const parentProfile = resolveProfile(config, { model: parentHeaders["x-stingy-profile"] }, parentHeaders).profile;
+  const sidecarProfile = {
+    ...config.profiles[profileName],
+    excludeTrainingFree: Boolean(parentProfile?.excludeTrainingFree || config.profiles[profileName].excludeTrainingFree),
+  };
   const image = sidecarImagePart(payload.image, payload.source);
   const result = await routeChat({
-    config,
+    config: { ...config, profiles: { ...config.profiles, [profileName]: sidecarProfile } },
     body: {
       model: profileName,
       max_tokens: payload.maxTokens || 300,
@@ -448,7 +461,7 @@ export async function routeChat({ config, body, headers, log, signal }) {
       headers,
       sidecar: sidecar,
       skipVisionOffload: sidecar,
-      sidecarDescribe: sidecar ? null : (payload) => describeImageWithSidecar(config, payload, headers, signal),
+      sidecarDescribe: sidecar ? null : (payload) => describeImageWithSidecar(config, payload, { ...headers, "x-stingy-profile": profileName }, signal),
     });
     const preparedSize = Buffer.byteLength(JSON.stringify(optimized.body));
     if (provider.maxBodyBytes && preparedSize > provider.maxBodyBytes) {
@@ -543,6 +556,11 @@ export async function routeChat({ config, body, headers, log, signal }) {
     }
 
     const openai = normalizeSuccess(provider, result, provider.model);
+    if (openai?.error && !Array.isArray(openai.choices)) {
+      lastError = { status: 502, text: openai.error.message || "upstream error" };
+      failovers.push({ id: provider.id, reason: "upstream-error" });
+      continue;
+    }
     if (!openai) {
       lastError = { status: 502, text: "invalid json" };
       failovers.push({ id: provider.id, reason: "invalid-json" });
@@ -550,7 +568,8 @@ export async function routeChat({ config, body, headers, log, signal }) {
     }
     captureThoughtSignaturesFromResponse(openai, provider);
     const usage = parseUsage(openai.usage || {});
-    if (usage.prompt) updateCalibration(state, provider.id, estimated, usage.prompt);
+    const billed = billedUsageParts(usage);
+    if (billed.promptTokens) updateCalibration(state, provider.id, estimated, billed.promptTokens);
     const costUsd = computeCost(provider, usage);
     const shadowUsd = computeShadow(config.runtime, rawEstimate, usage.completion);
     const roi = cacheRoi(provider, usage);
@@ -584,7 +603,7 @@ export async function routeChat({ config, body, headers, log, signal }) {
       profile: profileName,
       provider: provider.id,
       model: provider.model,
-      promptTokens: usage.prompt,
+      promptTokens: billed.promptTokens,
       completionTokens: usage.completion,
       skipReasons: skipped,
       failovers,
@@ -673,7 +692,8 @@ function safeError(text) {
 export function finalizeStreamAccounting({ config, result, usage, log }) {
   const state = loadState();
   const parsed = parseUsage(usage || {});
-  if (parsed.prompt) updateCalibration(state, result.provider.id, result.estimated, parsed.prompt);
+  const billed = billedUsageParts(parsed);
+  if (billed.promptTokens) updateCalibration(state, result.provider.id, result.estimated, billed.promptTokens);
   const costUsd = computeCost(result.provider, parsed);
   const shadowUsd = computeShadow(config.runtime, result.rawEstimate, parsed.completion);
   const roi = cacheRoi(result.provider, parsed);
@@ -707,7 +727,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     profile: result.profileName,
     provider: result.provider.id,
     model: result.provider.model,
-    promptTokens: parsed.prompt,
+    promptTokens: billed.promptTokens,
     completionTokens: parsed.completion,
     skipReasons: result.skipReasons,
     failovers: result.failovers,

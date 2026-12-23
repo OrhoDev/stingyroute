@@ -17,7 +17,7 @@ export const DEFAULT_SETTINGS = {
   defaultCooldownSeconds: 60,
   dailyQuotaCooldownSeconds: 3600,
   requestTimeoutMs: 60000,
-  safeTrailingRuntimeNote: false,
+  safeTrailingRuntimeNote: true,
   maxRequestCostUsd: null,
   imageCacheMaxEntries: 500,
   visionSidecarProfile: "cheap-vision",
@@ -100,6 +100,14 @@ export function validateConfig(raw) {
   if (!["free-only", "milestone", "off"].includes(settings.memorySweep || "free-only")) {
     throw new Error('settings.memorySweep must be "free-only", "milestone", or "off"');
   }
+  for (const key of ["keepRecentToolMessages", "olderToolMaxChars", "singleToolMaxChars", "loopThreshold", "defaultCooldownSeconds", "dailyQuotaCooldownSeconds", "requestTimeoutMs", "imageCacheMaxEntries", "compactAtTokens"]) {
+    if (settings[key] != null && (!Number.isFinite(Number(settings[key])) || Number(settings[key]) < 0)) {
+      throw new Error(`settings.${key} must be a non-negative number`);
+    }
+  }
+  if (settings.loopAllowlist != null && (!Array.isArray(settings.loopAllowlist) || settings.loopAllowlist.some((item) => typeof item !== "string"))) {
+    throw new Error("settings.loopAllowlist must be an array of strings");
+  }
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -140,7 +148,9 @@ const HISTORY_TRUNCATION = new Set(["free-only", "always", "off"]);
 const REASONING = new Set(["low", "medium", "high"]);
 
 export function restrictDir(dir) {
+  const existed = fs.existsSync(dir);
   fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (existed) return;
   try {
     fs.chmodSync(dir, 0o700);
   } catch {
@@ -288,6 +298,9 @@ export function mergeEditableConfig(live, payload) {
     throw new Error('settings.memorySweep must be "free-only", "milestone", or "off"');
   }
   settings.memorySweep = settings.memorySweep || "free-only";
+  if (settings.loopAllowlist != null && (!Array.isArray(settings.loopAllowlist) || settings.loopAllowlist.some((item) => typeof item !== "string"))) {
+    throw new Error("settings.loopAllowlist must be an array of strings");
+  }
 
   const incomingProviders = Array.isArray(payload.providers) ? payload.providers : live.providers;
   const byId = new Map(live.providers.map((provider) => [provider.id, provider]));

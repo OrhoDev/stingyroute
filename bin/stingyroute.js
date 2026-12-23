@@ -84,8 +84,6 @@ async function cmdInit() {
     ["GROQ_API_KEY", "Groq API key"],
     ["OPENROUTER_API_KEY", "OpenRouter API key"],
     ["DEEPSEEK_API_KEY", "DeepSeek API key"],
-    ["ANTHROPIC_API_KEY", "Anthropic API key"],
-    ["OPENAI_API_KEY", "OpenAI API key"],
     ["OLLAMA_API_KEY", "Ollama key (optional, local Ollama usually needs none)"],
   ];
   for (const [envName, label] of prompts) {
@@ -93,6 +91,17 @@ async function cmdInit() {
   }
   const enableOllama = (await ask(rl, "Enable local Ollama at http://127.0.0.1:11434/v1? [y/N]: ")).toLowerCase() === "y";
   rl.close();
+
+  const envPath = path.join(stingyHome(), ".env");
+  const providersPath = path.join(stingyHome(), "providers.json");
+  if (fs.existsSync(envPath) || fs.existsSync(providersPath)) {
+    const overwrite = (await ask(rl, "Config already exists. Overwrite? [y/N]: ")).toLowerCase();
+    if (overwrite !== "y" && overwrite !== "yes") {
+      rl.close();
+      console.log("Init cancelled.");
+      return;
+    }
+  }
 
   const proxyKey = generateProxyApiKey();
   const envLines = [
@@ -106,7 +115,6 @@ async function cmdInit() {
     ...Object.entries(keys).map(([k, v]) => `${k}=${v}`),
     "",
   ];
-  const envPath = path.join(stingyHome(), ".env");
   writeSecretFile(envPath, envLines.join("\n"));
 
   const example = JSON.parse(fs.readFileSync(defaultExamplePath(), "utf8"));
@@ -125,7 +133,6 @@ async function cmdInit() {
     ...provider,
     enabled: Boolean(enabledByKey[provider.id]),
   }));
-  const providersPath = path.join(stingyHome(), "providers.json");
   atomicWriteJson(providersPath, example);
 
   console.log(`\nWrote ${envPath}`);

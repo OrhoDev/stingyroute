@@ -115,7 +115,16 @@ function readDisk() {
   const file = stateFilePath();
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    return migrateState({ ...EMPTY(), ...parsed, totals: { ...EMPTY().totals, ...(parsed.totals || {}) } }, parsed.totals || {});
+    const base = EMPTY();
+    return migrateState({
+      ...base,
+      ...parsed,
+      totals: { ...base.totals, ...(parsed.totals && typeof parsed.totals === "object" ? parsed.totals : {}) },
+      days: parsed.days && typeof parsed.days === "object" ? parsed.days : {},
+      quotas: parsed.quotas && typeof parsed.quotas === "object" ? parsed.quotas : {},
+      calibration: parsed.calibration && typeof parsed.calibration === "object" ? parsed.calibration : {},
+      recent: Array.isArray(parsed.recent) ? parsed.recent : [],
+    }, parsed.totals || {});
   } catch {
     return EMPTY();
   }
@@ -209,7 +218,12 @@ export function scheduleSave() {
   if (timer) return;
   timer = setTimeout(() => {
     timer = null;
-    if (dirty) flushStateSync();
+    if (!dirty) return;
+    try {
+      flushStateSync();
+    } catch {
+      dirty = true;
+    }
   }, 250);
   if (typeof timer.unref === "function") timer.unref();
 }
@@ -270,8 +284,22 @@ export function updateCalibration(state, providerId, estimated, actual) {
   state.calibration[providerId] = Math.min(1.8, Math.max(0.6, next));
 }
 
+const IMAGE_TOKEN_ESTIMATE = 800;
+
+function estimatePayload(payload) {
+  return JSON.stringify(payload, (_key, value) => {
+    if (typeof value === "string" && /^data:image\//i.test(value)) return `[image:${IMAGE_TOKEN_ESTIMATE}]`;
+    if (value && typeof value === "object" && (value.type === "image_url" || value.image_url || value.type === "image")) {
+      return { type: "image_estimate", tokens: IMAGE_TOKEN_ESTIMATE };
+    }
+    return value;
+  });
+}
+
 export function estimateInputTokens(payload, factor = 1) {
-  const raw = Math.ceil(JSON.stringify(payload).length / 3);
+  const text = estimatePayload(payload);
+  const images = (text.match(/\[image:800\]|"type":"image_estimate"/g) || []).length;
+  const raw = Math.ceil(text.length / 3) + images * IMAGE_TOKEN_ESTIMATE;
   return Math.max(1, Math.ceil(raw * factor));
 }
 

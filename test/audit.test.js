@@ -78,7 +78,7 @@ describe("production audit regressions", () => {
       prompt_tokens_details: { cached_tokens: 400 },
     });
     assert.equal(openai.promptIncludesCached, true);
-    assert.deepEqual(billedUsageParts(openai), { uncached: 600, cached: 400, cacheWrite: 0, completion: 10 });
+    assert.deepEqual(billedUsageParts(openai), { uncached: 600, cached: 400, cacheWrite: 0, completion: 10, promptTokens: 1000 });
 
     const anthropic = parseUsage({
       prompt_tokens: 200,

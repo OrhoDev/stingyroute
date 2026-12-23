@@ -224,6 +224,8 @@ node ./bin/stingyroute.js start --port 8787
 
 Tests use Node's built-in test runner and local mock HTTP upstreams. No network keys are required.
 
+Streaming responses are buffered until the upstream finishes, then sent to the client. The proxy does not forward tokens as they arrive.
+
 ## License
 
 MIT. See [LICENSE](LICENSE).
