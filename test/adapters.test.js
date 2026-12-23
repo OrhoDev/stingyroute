@@ -8,7 +8,8 @@ import {
   applyThoughtSignatures,
 } from "../src/adapters/openai.js";
 import { openaiToGemini, geminiToOpenAI, geminiChunkToOpenAI } from "../src/adapters/gemini.js";
-import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse, openaiChunkToAnthropicEvents } from "../src/adapters/anthropic-front.js";
+import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "../src/adapters/anthropic-front.js";
+import { sseToOpenAIResponse } from "../src/router.js";
 import { normalizeOpenAIJson, normalizeOpenAISse } from "../src/adapters/openai.js";
 import { openaiToAnthropic, anthropicToOpenAI } from "../src/adapters/anthropic-up.js";
 
@@ -301,13 +302,48 @@ describe("adapters", () => {
     );
     assert.match(normalizedSse, /"finish_reason":"tool_calls"/);
 
-    const state = {};
-    openaiChunkToAnthropicEvents(
-      { id: "1", choices: [{ delta: { tool_calls: [{ id: "c1", function: { name: "lookup", arguments: "{}" } }] }, finish_reason: null }] },
-      state,
+    const assembledTools = sseToOpenAIResponse(
+      { dialect: "openai" },
+      [
+        `data: ${JSON.stringify({ id: "1", choices: [{ delta: { content: "hi" } }] })}`,
+        `data: ${JSON.stringify({ id: "1", choices: [{ delta: { tool_calls: [{ index: 0, id: "a", function: { name: "r1", arguments: "{\"p\":1}" } }] } }] })}`,
+        `data: ${JSON.stringify({ id: "1", choices: [{ delta: { tool_calls: [{ index: 1, id: "b", function: { name: "r2", arguments: "{\"p\":2}" } }] } }] })}`,
+        `data: ${JSON.stringify({ id: "1", choices: [{ delta: {}, finish_reason: "tool_calls" }] })}`,
+        "data: [DONE]",
+      ].join("\n\n"),
+      "mock",
     );
-    const events = openaiChunkToAnthropicEvents({ id: "1", choices: [{ delta: {}, finish_reason: "stop" }] }, state);
-    const delta = events.find((event) => event.type === "message_delta");
-    assert.equal(delta.delta.stop_reason, "tool_use");
+    assert.equal(assembledTools.choices[0].message.tool_calls.length, 2);
+    const anthropicStream = sseToOpenAIResponse(
+      { dialect: "anthropic" },
+      [
+        `data: ${JSON.stringify({ type: "message_start", message: { id: "m", usage: { input_tokens: 1 } } })}`,
+        `data: ${JSON.stringify({ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } })}`,
+        `data: ${JSON.stringify({ type: "content_block_delta", index: 0, delta: { type: "text_delta", text: "hi" } })}`,
+        `data: ${JSON.stringify({ type: "content_block_start", index: 1, content_block: { type: "tool_use", id: "a", name: "r1" } })}`,
+        `data: ${JSON.stringify({ type: "content_block_delta", index: 1, delta: { type: "input_json_delta", partial_json: "{\"p\":1}" } })}`,
+        `data: ${JSON.stringify({ type: "content_block_start", index: 2, content_block: { type: "tool_use", id: "b", name: "r2" } })}`,
+        `data: ${JSON.stringify({ type: "content_block_delta", index: 2, delta: { type: "input_json_delta", partial_json: "{\"p\":2}" } })}`,
+        `data: ${JSON.stringify({ type: "message_delta", delta: { stop_reason: "tool_use" }, usage: { output_tokens: 2 } })}`,
+      ].join("\n\n"),
+      "claude",
+    );
+    assert.equal(anthropicStream.choices[0].message.tool_calls.length, 2);
+    assert.equal(anthropicStream.choices[0].message.tool_calls[1].function.arguments, "{\"p\":2}");
+    assert.equal(assembledTools.choices[0].finish_reason, "tool_calls");
+    const anthropicSse = openaiJsonToAnthropicSse(openaiResponseToAnthropic(assembledTools, "auto"));
+    const starts = [...anthropicSse.matchAll(/"type":"content_block_start"/g)];
+    assert.equal(starts.length, 3);
+    assert.match(anthropicSse, /"name":"r1"/);
+    assert.match(anthropicSse, /"name":"r2"/);
+    assert.match(anthropicSse, /"partial_json":"\{\\"p\\":1\}"/);
+    assert.match(anthropicSse, /"partial_json":"\{\\"p\\":2\}"/);
+    assert.match(anthropicSse, /"stop_reason":"tool_use"/);
+
+    const truncated = openaiResponseToAnthropic(
+      { choices: [{ message: { role: "assistant", content: "cut" }, finish_reason: "length" }], usage: {} },
+      "auto",
+    );
+    assert.equal(truncated.stop_reason, "max_tokens");
   });
 });

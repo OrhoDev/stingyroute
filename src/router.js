@@ -234,14 +234,18 @@ function sseToOpenAIResponse(provider, sseText, model) {
     }
     const openai = geminiToOpenAI(last || {}, model);
     if (content) openai.choices[0].message.content = content;
-    if (toolCalls.length) openai.choices[0].message.tool_calls = toolCalls;
+    if (toolCalls.length) {
+      openai.choices[0].message.tool_calls = toolCalls;
+      openai.choices[0].finish_reason = "tool_calls";
+    }
     captureThoughtSignaturesFromResponse(openai, provider);
     return openai;
   }
   if (provider.dialect === "anthropic") {
     const state = { usage: { prompt_tokens: 0, completion_tokens: 0, cached: 0 } };
     let content = "";
-    const tool = { id: "", name: "", arguments: "" };
+    const tools = [];
+    let finish = "stop";
     for (const event of events) {
       if (!event.data) continue;
       try {
@@ -249,24 +253,26 @@ function sseToOpenAIResponse(provider, sseText, model) {
         const chunk = anthropicSseToOpenAIChunks(parsed, model, state);
         if (chunk?.choices?.[0]?.delta?.content) content += chunk.choices[0].delta.content;
         if (parsed.type === "content_block_start" && parsed.content_block?.type === "tool_use") {
-          tool.id = parsed.content_block.id;
-          tool.name = parsed.content_block.name;
+          tools[parsed.index ?? tools.length] = { id: parsed.content_block.id, type: "function", function: { name: parsed.content_block.name, arguments: "" } };
         }
-        if (parsed.delta?.partial_json) tool.arguments += parsed.delta.partial_json;
+        if (parsed.type === "content_block_delta" && parsed.delta?.partial_json) {
+          const tool = tools[parsed.index] || tools[tools.length - 1];
+          if (tool) tool.function.arguments += parsed.delta.partial_json;
+        }
+        if (chunk?.choices?.[0]?.finish_reason) finish = chunk.choices[0].finish_reason;
       } catch {
         // ignore
       }
     }
+    const toolCalls = tools.filter(Boolean).map((tool) => ({ ...tool, function: { ...tool.function, arguments: tool.function.arguments || "{}" } }));
     const message = { role: "assistant", content: content || null };
-    if (tool.name) {
-      message.tool_calls = [{ id: tool.id, type: "function", function: { name: tool.name, arguments: tool.arguments || "{}" } }];
-    }
+    if (toolCalls.length) message.tool_calls = toolCalls;
     const assembled = {
       id: state.id || "chatcmpl-anthropic",
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
       model,
-      choices: [{ index: 0, message, finish_reason: tool.name ? "tool_calls" : "stop" }],
+      choices: [{ index: 0, message, finish_reason: toolCalls.length ? "tool_calls" : finish }],
       usage: {
         prompt_tokens: state.usage.prompt_tokens,
         completion_tokens: state.usage.completion_tokens,
@@ -285,11 +291,13 @@ function sseToOpenAIResponse(provider, sseText, model) {
   let toolCalls = [];
   let usage = {};
   let id = "chatcmpl-openai";
+  let finish = "stop";
   for (const event of events) {
     if (!event.data || event.data === "[DONE]") continue;
     try {
       const parsed = JSON.parse(event.data);
       id = parsed.id || id;
+      if (parsed.choices?.[0]?.finish_reason) finish = parsed.choices[0].finish_reason;
       const delta = parsed.choices?.[0]?.delta || {};
       if (delta.content) content += delta.content;
       if (delta.tool_calls) {
@@ -316,7 +324,7 @@ function sseToOpenAIResponse(provider, sseText, model) {
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
     model,
-    choices: [{ index: 0, message, finish_reason: toolCalls.length ? "tool_calls" : "stop" }],
+    choices: [{ index: 0, message, finish_reason: toolCalls.length ? "tool_calls" : finish }],
     usage,
   };
   captureThoughtSignaturesFromResponse(assembled, provider);
