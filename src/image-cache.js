@@ -232,12 +232,17 @@ export function sidecarRequested(headers = {}, runtime = {}) {
   return String(value || "") === "1";
 }
 
-export function shouldVisionOffload({ provider, profile, headers, runtime }) {
+export function shouldVisionOffload({ provider, profile, headers, runtime, settings }) {
   if (sidecarRequested(headers, runtime)) return false;
   if (rawVisionRequested(headers)) return false;
   if ((profile?.visionOffload || "off") !== "sidecar") return false;
   if (provider?.isFree !== false) return false;
+  if (settings?.allowFreeVisionSidecar === false) return false;
   return true;
+}
+
+export function freeVisionSidecarAllowed(settings = {}) {
+  return settings?.allowFreeVisionSidecar !== false;
 }
 
 async function describeWithSidecar(slot, sidecar) {

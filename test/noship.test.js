@@ -176,6 +176,23 @@ describe("noship regressions", () => {
     assert.equal(packJsonTables(proto).text.includes("_table"), false);
     const safe = optimizeText(JSON.stringify(Array.from({ length: 6 }, (_, i) => ({ id: i, name: `item-${i}` }))), { contentKind: "json", redact: false });
     assert.match(safe.text, /_table/);
+    assert.equal(optimizeText(raw, { contentKind: "json", redact: false }).text.includes("12345678901234567890"), true);
+    for (const compression of ["light", "aggressive"]) {
+      const web = optimizeRequest(
+        {
+          messages: [
+            { role: "assistant", tool_calls: [{ id: "w", type: "function", function: { name: "browser_fetch", arguments: "{}" } }] },
+            { role: "tool", tool_call_id: "w", content: raw },
+          ],
+        },
+        { isFree: compression === "aggressive" },
+        {},
+        { compression },
+        { writeBlobs: false },
+      );
+      assert.equal(web.body.messages[1].content.includes("12345678901234567890"), true);
+      assert.equal(web.body.messages[1].content.includes("12345678901234567000"), false);
+    }
   });
 
   it("H3 keeps excludeTools on retry and records both dynamic-prune calls", async () => {
@@ -281,7 +298,7 @@ describe("noship regressions", () => {
       loadState(),
     );
     assert.equal(picked.selected.length, 0);
-    assert.equal(picked.skipped[0].reason, "paid");
+    assert.equal(picked.skipped[0].reason, "free_only");
   });
 
   it("H4 and M6 block rebinding and non-global addresses", async () => {

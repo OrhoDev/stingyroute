@@ -25,7 +25,12 @@ export const DEFAULT_SETTINGS = {
   compactAtTokens: 80000,
   schemaMaxDescChars: null,
   reconcileOpenRouterCosts: true,
+  globalFreeTierMode: "profile",
+  allowFreeVisionSidecar: true,
 };
+
+const ROUTING_MODES = new Set(["free-first", "free-only", "paid-only"]);
+const GLOBAL_FREE_TIER_MODES = new Set(["profile", "free-only", "paid-only"]);
 
 export function stingyHome() {
   return process.env.STINGYROUTE_HOME || path.join(os.homedir(), ".stingyroute");
@@ -117,6 +122,14 @@ export function validateConfig(raw) {
     throw new Error("settings.reconcileOpenRouterCosts must be a boolean");
   }
   settings.reconcileOpenRouterCosts = settings.reconcileOpenRouterCosts !== false;
+  if (settings.globalFreeTierMode == null || settings.globalFreeTierMode === "") settings.globalFreeTierMode = "profile";
+  if (!GLOBAL_FREE_TIER_MODES.has(settings.globalFreeTierMode)) {
+    throw new Error('settings.globalFreeTierMode must be "profile", "free-only", or "paid-only"');
+  }
+  if (settings.allowFreeVisionSidecar != null && typeof settings.allowFreeVisionSidecar !== "boolean") {
+    throw new Error("settings.allowFreeVisionSidecar must be a boolean");
+  }
+  settings.allowFreeVisionSidecar = settings.allowFreeVisionSidecar !== false;
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -153,6 +166,10 @@ export function validateConfig(raw) {
     }
     if (profile.dynamicToolPruning != null && !["off", "free-only"].includes(profile.dynamicToolPruning)) {
       throw new Error(`profile ${name} dynamicToolPruning must be "off" or "free-only"`);
+    }
+    if (profile.routingMode == null || profile.routingMode === "") profile.routingMode = "free-first";
+    if (!ROUTING_MODES.has(profile.routingMode)) {
+      throw new Error(`profile ${name} routingMode must be "free-first", "free-only", or "paid-only"`);
     }
   }
   return { settings, profiles: raw.profiles, providers: raw.providers };
@@ -312,6 +329,16 @@ export function mergeEditableConfig(live, payload) {
   settings.compactAtTokens = nonNegative(settings.compactAtTokens ?? 80000, "settings.compactAtTokens");
   settings.visionSidecarProfile = String(settings.visionSidecarProfile || "cheap-vision");
   settings.reconcileOpenRouterCosts = settings.reconcileOpenRouterCosts !== false;
+  if (settings.globalFreeTierMode == null || settings.globalFreeTierMode === "") settings.globalFreeTierMode = "profile";
+  if (!GLOBAL_FREE_TIER_MODES.has(settings.globalFreeTierMode)) {
+    throw new Error('settings.globalFreeTierMode must be "profile", "free-only", or "paid-only"');
+  }
+  if (Object.prototype.hasOwnProperty.call(payload.settings || {}, "allowFreeVisionSidecar")) {
+    if (typeof payload.settings.allowFreeVisionSidecar !== "boolean") {
+      throw new Error("settings.allowFreeVisionSidecar must be a boolean");
+    }
+  }
+  settings.allowFreeVisionSidecar = settings.allowFreeVisionSidecar !== false;
   if (!["free-only", "milestone", "off"].includes(settings.memorySweep || "free-only")) {
     throw new Error('settings.memorySweep must be "free-only", "milestone", or "off"');
   }
@@ -370,6 +397,10 @@ export function mergeEditableConfig(live, payload) {
     if (!["off", "sidecar"].includes(next.visionOffload)) throw new Error(`profile ${name} has invalid visionOffload`);
     if (next.dynamicToolPruning == null || next.dynamicToolPruning === "") next.dynamicToolPruning = "off";
     if (!["off", "free-only"].includes(next.dynamicToolPruning)) throw new Error(`profile ${name} dynamicToolPruning must be "off" or "free-only"`);
+    if (next.routingMode == null || next.routingMode === "") next.routingMode = "free-first";
+    if (!ROUTING_MODES.has(next.routingMode)) {
+      throw new Error(`profile ${name} routingMode must be "free-first", "free-only", or "paid-only"`);
+    }
     for (const key of ["includeTools", "excludeTools"]) {
       if (next[key] != null && (!Array.isArray(next[key]) || next[key].some((item) => typeof item !== "string"))) {
         throw new Error(`profile ${name} ${key} must be an array of glob strings`);
