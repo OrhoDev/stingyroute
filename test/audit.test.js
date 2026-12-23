@@ -143,7 +143,8 @@ describe("production audit regressions", () => {
         { role: "system", content: "Stay stable.\nCurrent time: 12:01" },
         { role: "user", content: `use ${secret}` },
         { role: "assistant", content: "<think>plan</think>ok" },
-        { role: "tool", content: html },
+        { role: "assistant", content: null, tool_calls: [{ id: "w1", type: "function", function: { name: "browser_snapshot", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "w1", content: html },
         { role: "user", content: "continue" },
       ],
     };
@@ -167,7 +168,7 @@ describe("production audit regressions", () => {
 
     const optimized = optimizeRequest(input, provider, settings, profile, { blobSpilloverDir: blobDir });
     assert.doesNotMatch(optimized.body.messages[2].content, /<think>/);
-    assert.doesNotMatch(optimized.body.messages[3].content, /<script/);
+    assert.doesNotMatch(optimized.body.messages[4].content, /<script/);
     assert.equal(optimized.forwardedTokens, Math.ceil(JSON.stringify({ messages: optimized.body.messages, tools: optimized.body.tools, system: optimized.body.system }).length / 3));
 
     const spilled = optimizeRequest(

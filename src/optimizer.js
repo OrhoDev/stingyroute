@@ -198,8 +198,32 @@ function spillBlob(raw, blobDir) {
   return writeBlob(raw, blobDir);
 }
 
-function compressToolText(text, compression) {
-  if (compression === "off") return text;
+const FILE_TOOL = /file|grep|glob|edit|write|patch|diff|^(read|cat|view)$/i;
+const WEB_TOOL = /browser|web|fetch|scrape|crawl|page|snapshot|dom|html|navigate/i;
+
+function toolNameForMessage(messages, index) {
+  const msg = messages[index];
+  if (msg?.name) return String(msg.name);
+  const id = msg?.tool_call_id;
+  if (!id || !Array.isArray(messages)) return "";
+  for (let i = index - 1; i >= 0; i -= 1) {
+    const calls = messages[i]?.tool_calls;
+    if (!Array.isArray(calls)) continue;
+    const hit = calls.find((call) => call?.id === id);
+    if (hit) return String(hit.function?.name || hit.name || "");
+  }
+  return "";
+}
+
+function toolCompressionKind(name) {
+  if (FILE_TOOL.test(name)) return "file";
+  if (WEB_TOOL.test(name)) return "web";
+  return "other";
+}
+
+function compressToolText(text, compression, kind) {
+  if (compression === "off" || kind === "file") return text;
+  if (kind !== "web") return text;
   if (compression === "light") return minifyJsonIfPossible(text);
   return slimAggressive(text);
 }
@@ -538,9 +562,15 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
   if (Array.isArray(body.messages) && compression !== "off") {
     body.messages = body.messages.map((msg, index) => {
       if (msg.role !== "tool") return msg;
+      const kind = toolCompressionKind(toolNameForMessage(body.messages, index));
       const original = contentToText(msg.content);
-      let text = compressToolText(original, compression);
-      if (compression === "aggressive") {
+      if (kind === "file") {
+        cleanedText[index] = original;
+        if (original.length >= DEDUP_MIN_CHARS) textHashes[index] = sha256Hex12(original);
+        return msg;
+      }
+      let text = compressToolText(original, compression, kind);
+      if (compression === "aggressive" && kind === "web") {
         const measured = measureCuts(original, text);
         cuts.dom += measured.dom;
         cuts.base64 += measured.base64;
@@ -550,6 +580,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
       cuts.logNoiseStrippedTokens += noise.savedTokens;
       cleanedText[index] = text;
       if (text.length >= DEDUP_MIN_CHARS) textHashes[index] = sha256Hex12(text);
+      if (text === original) return msg;
       return { ...msg, content: typeof msg.content === "string" || msg.content == null ? text : mapTextContent(msg.content, () => text) };
     });
   } else if (Array.isArray(body.messages)) {
