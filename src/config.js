@@ -23,6 +23,8 @@ export const DEFAULT_SETTINGS = {
   visionSidecarProfile: "cheap-vision",
   memorySweep: "free-only",
   compactAtTokens: 80000,
+  schemaMaxDescChars: null,
+  reconcileOpenRouterCosts: true,
 };
 
 export function stingyHome() {
@@ -108,6 +110,13 @@ export function validateConfig(raw) {
   if (settings.loopAllowlist != null && (!Array.isArray(settings.loopAllowlist) || settings.loopAllowlist.some((item) => typeof item !== "string"))) {
     throw new Error("settings.loopAllowlist must be an array of strings");
   }
+  if (settings.schemaMaxDescChars != null && (!Number.isFinite(Number(settings.schemaMaxDescChars)) || Number(settings.schemaMaxDescChars) < 0)) {
+    throw new Error("settings.schemaMaxDescChars must be a non-negative number or null");
+  }
+  if (settings.reconcileOpenRouterCosts != null && typeof settings.reconcileOpenRouterCosts !== "boolean") {
+    throw new Error("settings.reconcileOpenRouterCosts must be a boolean");
+  }
+  settings.reconcileOpenRouterCosts = settings.reconcileOpenRouterCosts !== false;
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -136,6 +145,14 @@ export function validateConfig(raw) {
     if (profile.outputStyle == null || profile.outputStyle === "") profile.outputStyle = "off";
     if (!["off", "terse", "caveman", "minimal-code"].includes(profile.outputStyle)) {
       throw new Error(`profile ${name} has invalid outputStyle`);
+    }
+    for (const key of ["includeTools", "excludeTools"]) {
+      if (profile[key] != null && (!Array.isArray(profile[key]) || profile[key].some((item) => typeof item !== "string" || !item.trim()))) {
+        throw new Error(`profile ${name} ${key} must be an array of glob strings`);
+      }
+    }
+    if (profile.dynamicToolPruning != null && !["off", "free-only"].includes(profile.dynamicToolPruning)) {
+      throw new Error(`profile ${name} dynamicToolPruning must be "off" or "free-only"`);
     }
   }
   return { settings, profiles: raw.profiles, providers: raw.providers };
@@ -294,12 +311,18 @@ export function mergeEditableConfig(live, payload) {
   settings.imageCacheMaxEntries = nonNegative(settings.imageCacheMaxEntries ?? 500, "settings.imageCacheMaxEntries");
   settings.compactAtTokens = nonNegative(settings.compactAtTokens ?? 80000, "settings.compactAtTokens");
   settings.visionSidecarProfile = String(settings.visionSidecarProfile || "cheap-vision");
+  settings.reconcileOpenRouterCosts = settings.reconcileOpenRouterCosts !== false;
   if (!["free-only", "milestone", "off"].includes(settings.memorySweep || "free-only")) {
     throw new Error('settings.memorySweep must be "free-only", "milestone", or "off"');
   }
   settings.memorySweep = settings.memorySweep || "free-only";
   if (settings.loopAllowlist != null && (!Array.isArray(settings.loopAllowlist) || settings.loopAllowlist.some((item) => typeof item !== "string"))) {
     throw new Error("settings.loopAllowlist must be an array of strings");
+  }
+  if (Object.prototype.hasOwnProperty.call(payload.settings || {}, "schemaMaxDescChars")) {
+    settings.schemaMaxDescChars = payload.settings.schemaMaxDescChars == null || payload.settings.schemaMaxDescChars === ""
+      ? null
+      : nonNegative(payload.settings.schemaMaxDescChars, "settings.schemaMaxDescChars", { allowNull: true });
   }
 
   const incomingProviders = Array.isArray(payload.providers) ? payload.providers : live.providers;
@@ -345,6 +368,13 @@ export function mergeEditableConfig(live, payload) {
     next.excludeTrainingFree = Boolean(next.excludeTrainingFree);
     if (next.visionOffload == null || next.visionOffload === "") next.visionOffload = "off";
     if (!["off", "sidecar"].includes(next.visionOffload)) throw new Error(`profile ${name} has invalid visionOffload`);
+    if (next.dynamicToolPruning == null || next.dynamicToolPruning === "") next.dynamicToolPruning = "off";
+    if (!["off", "free-only"].includes(next.dynamicToolPruning)) throw new Error(`profile ${name} dynamicToolPruning must be "off" or "free-only"`);
+    for (const key of ["includeTools", "excludeTools"]) {
+      if (next[key] != null && (!Array.isArray(next[key]) || next[key].some((item) => typeof item !== "string"))) {
+        throw new Error(`profile ${name} ${key} must be an array of glob strings`);
+      }
+    }
     if (next.defaultReasoningEffort == null || next.defaultReasoningEffort === "" || next.defaultReasoningEffort === "none") {
       next.defaultReasoningEffort = null;
     } else if (!REASONING.has(next.defaultReasoningEffort)) {
@@ -428,4 +458,100 @@ export function ensureHome() {
 
 export function writeSecretFile(file, contents) {
   atomicWriteFile(file, contents, { mode: 0o600 });
+}
+
+const PROVIDER_KEY_ENV_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
+const BLOCKED_KEY_ENV = new Set(["PATH", "NODE_OPTIONS", "HOST", "PORT", "PROXY_API_KEY"]);
+
+export function writableEnvPath(config) {
+  if (config?.runtime?.envFile) return config.runtime.envFile;
+  ensureHome();
+  return path.join(stingyHome(), ".env");
+}
+
+function envAssignmentName(line) {
+  const trimmed = String(line || "").trim();
+  if (!trimmed || trimmed.startsWith("#")) return "";
+  const eq = line.indexOf("=");
+  if (eq <= 0) return "";
+  return line.slice(0, eq).trim();
+}
+
+function envNewline(text) {
+  return String(text || "").includes("\r\n") ? "\r\n" : "\n";
+}
+
+export function upsertEnvAssignment(text, name, value) {
+  const raw = String(text || "");
+  const newline = envNewline(raw);
+  const lines = raw.length ? raw.split(/\r?\n/) : [];
+  if (lines.length && lines[lines.length - 1] === "") lines.pop();
+  let found = false;
+  const next = lines.map((line) => {
+    if (envAssignmentName(line) !== name) return line;
+    found = true;
+    return `${name}=${value}`;
+  });
+  if (!found) next.push(`${name}=${value}`);
+  return `${next.join(newline)}${newline}`;
+}
+
+export function removeEnvAssignment(text, name) {
+  const raw = String(text || "");
+  if (!raw) return "";
+  const newline = envNewline(raw);
+  const lines = raw.split(/\r?\n/);
+  const hadTrailing = lines.length && lines[lines.length - 1] === "";
+  if (hadTrailing) lines.pop();
+  const next = lines.filter((line) => envAssignmentName(line) !== name);
+  if (!next.length) return "";
+  return `${next.join(newline)}${newline}`;
+}
+
+function hasControlChars(value) {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+function allowedProviderKeyEnv(config, envVar) {
+  if (!PROVIDER_KEY_ENV_RE.test(envVar) || BLOCKED_KEY_ENV.has(envVar)) return false;
+  return (config.providers || []).some((provider) => provider.apiKeyEnv === envVar);
+}
+
+function keyWriteError(message) {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+export function applyProviderApiKey(config, payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    throw keyWriteError("Request body must be a JSON object");
+  }
+  const envVar = typeof payload.envVar === "string" ? payload.envVar : "";
+  if (!allowedProviderKeyEnv(config, envVar)) {
+    throw keyWriteError("envVar is not an allowed provider key");
+  }
+  const clearing = payload.action === "clear" || payload.value === "";
+  let nextValue = "";
+  if (!clearing) {
+    if (typeof payload.value !== "string") throw keyWriteError("value must be a string");
+    if (payload.value.includes("\n") || payload.value.includes("\r") || hasControlChars(payload.value)) {
+      throw keyWriteError("value contains invalid characters");
+    }
+    nextValue = payload.value.trim();
+    if (!nextValue) throw keyWriteError("value must be a non-empty string");
+  }
+
+  const file = writableEnvPath(config);
+  const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
+  const nextText = clearing ? removeEnvAssignment(current, envVar) : upsertEnvAssignment(current, envVar, nextValue);
+  writeSecretFile(file, nextText);
+  if (clearing) delete process.env[envVar];
+  else process.env[envVar] = nextValue;
+  if (config.runtime) config.runtime.envFile = file;
+
+  const provider = (config.providers || []).find((item) => item.apiKeyEnv === envVar) || { apiKeyEnv: envVar };
+  return { ok: true, envVar, hasKey: Boolean(resolveApiKey(provider)) };
 }

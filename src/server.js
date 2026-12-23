@@ -4,12 +4,14 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock } from "./state.js";
-import { resolveApiKey, sanitizeConfig, saveLiveConfig } from "./config.js";
+import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey } from "./config.js";
+import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
+import { handleHookEvent, readHookState } from "./hook.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD = path.join(SRC_DIR, "dashboard.html");
@@ -74,7 +76,10 @@ export function parseHostHeader(hostHeader) {
   if (!raw) return "";
   if (raw.startsWith("[")) {
     const end = raw.indexOf("]");
-    return end === -1 ? raw.slice(1) : raw.slice(1, end);
+    if (end === -1) return "";
+    const rest = raw.slice(end + 1);
+    if (rest && !/^:\d+$/.test(rest)) return "";
+    return raw.slice(1, end);
   }
   const colon = raw.lastIndexOf(":");
   if (colon !== -1 && raw.indexOf(":") === colon) return raw.slice(0, colon);
@@ -94,7 +99,7 @@ function remoteIsLoopback(req) {
 }
 
 function hasForwardingHeaders(req) {
-  return Boolean(req.headers["x-forwarded-for"] || req.headers["cf-connecting-ip"] || req.headers.forwarded);
+  return Boolean(req.headers["x-forwarded-for"] || req.headers["cf-connecting-ip"] || req.headers["x-real-ip"] || req.headers.forwarded);
 }
 
 function configWriteBlocked(req, config) {
@@ -126,8 +131,8 @@ function authRequired(config, pathname) {
   const key = config.runtime.proxyApiKey;
   if (!key) return false;
   if (pathname.startsWith("/v1/")) return true;
-  if (config.runtime.tunnel && (pathname === "/" || pathname === "/health")) return true;
-  if (!bindIsLoopback(config.runtime.host) && (pathname === "/health" || pathname.startsWith("/api/") || pathname === "/dashboard/cooldowns/reset")) return true;
+  if (config.runtime.tunnel && (pathname === "/" || pathname === "/health" || pathname === "/api/balances")) return true;
+  if (!bindIsLoopback(config.runtime.host) && (pathname === "/health" || pathname === "/api/balances" || pathname.startsWith("/api/") || pathname === "/dashboard/cooldowns/reset")) return true;
   return false;
 }
 
@@ -170,8 +175,13 @@ function formatUsd(value) {
 
 async function collectUpstreamText(stream) {
   const chunks = [];
-  for await (const piece of stream) chunks.push(piece);
-  return Buffer.concat(chunks).toString("utf8");
+  try {
+    for await (const piece of stream) chunks.push(piece);
+    return Buffer.concat(chunks).toString("utf8");
+  } catch (err) {
+    err.partialText = Buffer.concat(chunks).toString("utf8");
+    throw err;
+  }
 }
 
 function healthPayload(config) {
@@ -191,6 +201,9 @@ function healthPayload(config) {
     quota.supportsVision = Boolean(provider.supportsVision);
     quota.mayLogOrTrain = Boolean(provider.mayLogOrTrain);
   }
+  const hookFile = readHookState();
+  snap.totals.hookCallsCount = (snap.totals.hookCallsCount || 0) + hookFile.hookCallsCount;
+  snap.totals.hookTokensSaved = (snap.totals.hookTokensSaved || 0) + hookFile.hookTokensSaved;
   snap.budgetUsd = config.runtime.dailyBudgetDefault;
   snap.shadowBillInputPer1M = config.runtime.shadowBillInputPer1M;
   snap.shadowBillOutputPer1M = config.runtime.shadowBillOutputPer1M;
@@ -313,6 +326,14 @@ async function handleChat(req, res, config, { anthropic }) {
       }
       return json(res, 200, openaiBlockedJson(openaiBody.model, loop.message));
     }
+    if (result.json && typeof result.json === "object") {
+      result.json.stingyroute = {
+        provider: result.provider?.id || "",
+        model: result.provider?.model || result.json.model || "",
+        costUsd: Number(result.costUsd || 0),
+        costSource: result.costSource || "estimated",
+      };
+    }
     if (anthropic) return json(res, 200, openaiResponseToAnthropic(result.json, parsed.model));
     return json(res, 200, result.json);
   }
@@ -322,10 +343,17 @@ async function handleChat(req, res, config, { anthropic }) {
     sseText = await collectUpstreamText(result.upstream);
   } catch (err) {
     if (abort.signal.aborted) {
+      const partial = err.partialText || "";
+      const assembled = partial ? sseToOpenAIResponse(result.provider, partial, result.provider.model) : { id: "", usage: {} };
       finalizeStreamAccounting({
         config,
         result,
-        usage: { prompt_tokens: result.estimated || result.rawEstimate || 0, completion_tokens: 0 },
+        usage: {
+          ...(assembled.usage || {}),
+          prompt_tokens: assembled.usage?.prompt_tokens || result.estimated || result.rawEstimate || 0,
+          completion_tokens: assembled.usage?.completion_tokens || 0,
+          id: assembled.id || "",
+        },
         log: null,
       });
       if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
@@ -337,6 +365,7 @@ async function handleChat(req, res, config, { anthropic }) {
   if (result.dialect === "openai") sseText = normalizeOpenAISse(sseText);
   const assembled = sseToOpenAIResponse(result.provider, sseText, result.provider.model);
   const usage = parseUsage(assembled.usage || {});
+  if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
   if (loop.blocked) {
@@ -397,6 +426,9 @@ export function createProxyServer(config) {
       if (req.method === "GET" && pathname === "/health") {
         return json(res, 200, healthPayload(config));
       }
+      if (req.method === "GET" && pathname === "/api/balances") {
+        return json(res, 200, await readOpenRouterBalance(config));
+      }
       if (pathname === "/api/config") {
         const blocked = configWriteBlocked(req, config);
         if (blocked) return json(res, 403, { error: { message: blocked } });
@@ -427,6 +459,49 @@ export function createProxyServer(config) {
         }
         return json(res, 405, { error: { message: "Method not allowed" } });
       }
+      if (pathname === "/api/keys") {
+        const blocked = configWriteBlocked(req, config);
+        if (blocked) return json(res, 403, { error: { message: blocked } });
+        if (config.runtime.proxyApiKey && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
+          return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
+        }
+        if (req.method !== "POST") return json(res, 405, { error: { message: "Method not allowed" } });
+        if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
+        const contentType = String(req.headers["content-type"] || "");
+        if (!/^application\/json\b/i.test(contentType)) {
+          return json(res, 400, { error: { message: "Content-Type must be application/json" } });
+        }
+        let raw;
+        try {
+          raw = await readBody(req, config.runtime.maxBodyBytes);
+        } catch (err) {
+          return json(res, err.status || 400, { error: { message: err.message } });
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(raw || "{}");
+        } catch {
+          return json(res, 400, { error: { message: "Malformed JSON body" } });
+        }
+        if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+          return json(res, 400, { error: { message: "Request body must be a JSON object" } });
+        }
+        try {
+          const saved = applyProviderApiKey(config, parsed);
+          const touchesOpenRouter = (config.providers || []).some((provider) => {
+            if (provider.apiKeyEnv !== saved.envVar) return false;
+            try {
+              return new URL(String(provider.baseUrl || "")).hostname === "openrouter.ai";
+            } catch {
+              return false;
+            }
+          });
+          if (touchesOpenRouter) invalidateBalanceCache();
+          return json(res, 200, saved);
+        } catch (err) {
+          return json(res, err.status || 400, { error: { message: err.message || "invalid key update" } });
+        }
+      }
       if (req.method === "POST" && (pathname === "/dashboard/cooldowns/reset" || pathname === "/api/reset-cooldowns")) {
         if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
         if (config.runtime.proxyApiKey && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
@@ -449,6 +524,36 @@ export function createProxyServer(config) {
         sendStatic(res, STATIC_ASSETS[pathname]);
         return;
       }
+      if (req.method === "POST" && pathname === "/hook/post-tool") {
+        const blocked = configWriteBlocked(req, config);
+        if (blocked || (req.headers.origin && !hostIsLocal(req.headers.host))) {
+          return json(res, 403, { error: { message: blocked || "Hook endpoint is local-only" } });
+        }
+        if (!hostIsLocal(req.headers.host) || !remoteIsLoopback(req)) {
+          return json(res, 403, { error: { message: "Hook endpoint is local-only" } });
+        }
+        if (config.runtime.proxyApiKey && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
+          return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
+        }
+        let raw;
+        try {
+          raw = await readBody(req, config.runtime.maxBodyBytes);
+        } catch (err) {
+          return json(res, err.status || 400, { error: { message: err.message } });
+        }
+        let parsed;
+        try {
+          parsed = JSON.parse(raw || "{}");
+        } catch {
+          return json(res, 200, {});
+        }
+        const result = handleHookEvent({ target: "claude", event: "post-tool", payload: parsed, config, persistMetrics: false });
+        const state = loadState();
+        state.totals.hookCallsCount = (state.totals.hookCallsCount || 0) + 1;
+        state.totals.hookTokensSaved = (state.totals.hookTokensSaved || 0) + Math.max(0, result.stats?.savedChars ? Math.ceil(result.stats.savedChars / 3) : 0);
+        flushStateSync();
+        return json(res, 200, result.stdout || {});
+      }
       if (req.method === "POST" && pathname === "/v1/chat/completions") {
         return await handleChat(req, res, config, { anthropic: false });
       }
@@ -469,7 +574,11 @@ export function listenProxy(config) {
     return Promise.reject(new Error("PROXY_API_KEY is required when binding to a non-loopback host"));
   }
   const server = createProxyServer(config);
-  return new Promise((resolve) => {
+  return new Promise((resolve, reject) => {
+    server.once("error", (err) => {
+      const where = `${config.runtime.host}:${config.runtime.port}`;
+      reject(new Error(err.code === "EADDRINUSE" ? `Port already in use at ${where}` : `Could not listen on ${where}: ${err.message}`));
+    });
     server.listen(config.runtime.port, config.runtime.host, () => resolve(server));
   });
 }

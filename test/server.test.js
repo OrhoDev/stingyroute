@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { createProxyServer, listenProxy } from "../src/server.js";
 import { setStatePath, loadState, flushStateSync, resetMemoryForTests, setCooldown } from "../src/state.js";
+import { resetImageCacheForTests, setImageCachePath } from "../src/image-cache.js";
 
 function listen(server) {
   return new Promise((resolve) => {
@@ -815,6 +816,341 @@ describe("server", () => {
     await close(proxy);
     await close(first.server);
     await close(second.server);
+  });
+
+  it("POST /api/keys writes a provider key, hot-reloads hasKey, and never echoes the secret", async () => {
+    const first = await startMock((req, res) => res.end("{}"));
+    const second = await startMock((req, res) => res.end("{}"));
+    const envFile = path.join(home, ".env");
+    fs.writeFileSync(envFile, "# keep-me\nOTHER_SETTING=1\nSETTER_KEY=old-value\n");
+    delete process.env.SETTER_KEY;
+    const config = makeConfig(first.port, second.port, { blobDir, envFile });
+    config.runtime.envFile = envFile;
+    config.providers[0].apiKeyEnv = "SETTER_KEY";
+    config.providers[0].baseUrl = "https://example.invalid/v1";
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+    const secret = "setter-secret-value-do-not-echo";
+    const logs = [];
+    const origLog = console.log;
+    const origError = console.error;
+    console.log = (...args) => {
+      logs.push(args.map(String).join(" "));
+    };
+    console.error = (...args) => {
+      logs.push(args.map(String).join(" "));
+    };
+    try {
+      const before = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+      assert.equal(before.quotas.first.hasKey, false);
+
+      const saved = await fetch(`http://127.0.0.1:${port}/api/keys`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ envVar: "SETTER_KEY", value: secret }),
+      });
+      const savedText = await saved.text();
+      const savedBody = JSON.parse(savedText);
+      assert.equal(saved.status, 200);
+      assert.deepEqual(savedBody, { ok: true, envVar: "SETTER_KEY", hasKey: true });
+      assert.equal(savedText.includes(secret), false);
+      assert.equal(savedText.includes("setter-secret"), false);
+
+      const disk = fs.readFileSync(envFile, "utf8");
+      assert.match(disk, /# keep-me/);
+      assert.match(disk, /OTHER_SETTING=1/);
+      assert.match(disk, /^SETTER_KEY=setter-secret-value-do-not-echo$/m);
+      assert.equal(disk.includes("\r"), false);
+      assert.equal(fs.readdirSync(home).some((name) => name.endsWith(".tmp")), false);
+
+      const after = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+      assert.equal(after.quotas.first.hasKey, true);
+      const cfg = await (await fetch(`http://127.0.0.1:${port}/api/config`)).json();
+      assert.equal(cfg.providers[0].hasKey, true);
+      assert.equal(JSON.stringify(cfg).includes(secret), false);
+      assert.equal(logs.join("\n").includes(secret), false);
+    } finally {
+      console.log = origLog;
+      console.error = origError;
+      delete process.env.SETTER_KEY;
+      await close(proxy);
+      await close(first.server);
+      await close(second.server);
+    }
+  });
+
+  it("POST /api/keys rejects injection, arbitrary env vars, and non-local writes", async () => {
+    const first = await startMock((req, res) => res.end("{}"));
+    const second = await startMock((req, res) => res.end("{}"));
+    const envFile = path.join(home, ".env");
+    fs.writeFileSync(envFile, "SETTER_KEY=\n");
+    delete process.env.SETTER_KEY;
+    const config = makeConfig(first.port, second.port, { blobDir });
+    config.runtime.envFile = envFile;
+    config.providers[0].apiKeyEnv = "SETTER_KEY";
+    config.providers[0].baseUrl = "https://example.invalid/v1";
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+
+    const post = (body, headers = {}) =>
+      fetch(`http://127.0.0.1:${port}/api/keys`, {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: typeof body === "string" ? body : JSON.stringify(body),
+      });
+
+    const newline = await post({ envVar: "SETTER_KEY", value: "abc\nPATH=hacked" });
+    assert.equal(newline.status, 400);
+    const cr = await post({ envVar: "SETTER_KEY", value: "abc\rHOST=evil" });
+    assert.equal(cr.status, 400);
+    assert.equal(fs.readFileSync(envFile, "utf8").includes("PATH=hacked"), false);
+    assert.equal(fs.readFileSync(envFile, "utf8").includes("HOST=evil"), false);
+
+    for (const envVar of ["PATH", "NODE_OPTIONS", "PROXY_API_KEY", "UNKNOWN_KEY"]) {
+      const denied = await post({ envVar, value: "nope" });
+      assert.equal(denied.status, 400);
+    }
+
+    const plain = await fetch(`http://127.0.0.1:${port}/api/keys`, {
+      method: "POST",
+      headers: { "content-type": "text/plain" },
+      body: JSON.stringify({ envVar: "SETTER_KEY", value: "x" }),
+    });
+    assert.equal(plain.status, 400);
+
+    const arrayBody = await post("[1,2]");
+    assert.equal(arrayBody.status, 400);
+
+    const forwarded = await post({ envVar: "SETTER_KEY", value: "x" }, { "x-forwarded-for": "8.8.8.8" });
+    assert.equal(forwarded.status, 403);
+    const cf = await post({ envVar: "SETTER_KEY", value: "x" }, { "cf-connecting-ip": "1.1.1.1" });
+    assert.equal(cf.status, 403);
+    const fwd = await post({ envVar: "SETTER_KEY", value: "x" }, { forwarded: "for=8.8.8.8" });
+    assert.equal(fwd.status, 403);
+
+    const origin = await post({ envVar: "SETTER_KEY", value: "x" }, { origin: "https://evil.example" });
+    assert.equal(origin.status, 403);
+
+    const host = await rawRequest(port, {
+      path: "/api/keys",
+      headers: { host: "evil.example", "content-type": "application/json" },
+    });
+    assert.equal(host.status, 403);
+
+    await close(proxy);
+
+    const locked = makeConfig(first.port, second.port, { blobDir, proxyApiKey: "sr_test_key_value_123456" });
+    locked.runtime.envFile = envFile;
+    locked.providers[0].apiKeyEnv = "SETTER_KEY";
+    const lockedProxy = createProxyServer(locked);
+    const lockedPort = await listen(lockedProxy);
+    const unauthorized = await fetch(`http://127.0.0.1:${lockedPort}/api/keys`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ envVar: "SETTER_KEY", value: "x" }),
+    });
+    assert.equal(unauthorized.status, 401);
+    await close(lockedProxy);
+    await close(first.server);
+    await close(second.server);
+
+    const tunnelConfig = makeConfig(1, 2, { blobDir, tunnel: true });
+    tunnelConfig.runtime.envFile = envFile;
+    tunnelConfig.providers[0].apiKeyEnv = "SETTER_KEY";
+    const tunnelServer = createProxyServer(tunnelConfig);
+    const tunnelPort = await listen(tunnelServer);
+    const blocked = await fetch(`http://127.0.0.1:${tunnelPort}/api/keys`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ envVar: "SETTER_KEY", value: "x" }),
+    });
+    assert.equal(blocked.status, 403);
+    await close(tunnelServer);
+    delete process.env.SETTER_KEY;
+  });
+
+  it("POST /api/keys clears a provider key and hot-reloads hasKey false", async () => {
+    const first = await startMock((req, res) => res.end("{}"));
+    const second = await startMock((req, res) => res.end("{}"));
+    const envFile = path.join(home, ".env");
+    fs.writeFileSync(envFile, "# keep-me\nSETTER_KEY=present-secret\nOTHER_SETTING=1\n");
+    process.env.SETTER_KEY = "present-secret";
+    const config = makeConfig(first.port, second.port, { blobDir });
+    config.runtime.envFile = envFile;
+    config.providers[0].apiKeyEnv = "SETTER_KEY";
+    config.providers[0].baseUrl = "https://example.invalid/v1";
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+    try {
+      const before = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+      assert.equal(before.quotas.first.hasKey, true);
+      const cleared = await fetch(`http://127.0.0.1:${port}/api/keys`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ envVar: "SETTER_KEY", action: "clear" }),
+      });
+      const body = await cleared.json();
+      assert.equal(cleared.status, 200);
+      assert.deepEqual(body, { ok: true, envVar: "SETTER_KEY", hasKey: false });
+      const disk = fs.readFileSync(envFile, "utf8");
+      assert.equal(disk.includes("SETTER_KEY="), false);
+      assert.match(disk, /# keep-me/);
+      assert.match(disk, /OTHER_SETTING=1/);
+      assert.equal(process.env.SETTER_KEY, undefined);
+      const after = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+      assert.equal(after.quotas.first.hasKey, false);
+    } finally {
+      delete process.env.SETTER_KEY;
+      await close(proxy);
+      await close(first.server);
+      await close(second.server);
+    }
+  });
+
+  it("lets sidecar offload serve a text-only paid provider and never forwards raw images to it", async () => {
+    const image = "data:image/png;base64,SIDECARBENCHIMAGE01";
+    let sidecarCalls = 0;
+    let sidecarFail = false;
+    const paidBodies = [];
+    const vision = await startMock((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        sidecarCalls += 1;
+        if (sidecarFail) {
+          res.writeHead(500, { "content-type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "sidecar down" } }));
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          id: "sidecar",
+          choices: [{ message: { role: "assistant", content: "a small blue square" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 8, completion_tokens: 4 },
+        }));
+      });
+    });
+    const paid = await startMock((req, res) => {
+      let body = "";
+      req.on("data", (chunk) => (body += chunk));
+      req.on("end", () => {
+        paidBodies.push(body);
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          id: "paid",
+          choices: [{ message: { role: "assistant", content: "paid saw text" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 12, completion_tokens: 3 },
+        }));
+      });
+    });
+    setImageCachePath(path.join(home, "image-cache.json"));
+    resetImageCacheForTests();
+    const config = makeConfig(vision.port, paid.port, { blobDir, waterfall: ["paid-text"] });
+    config.settings.visionSidecarProfile = "cheap-vision";
+    config.providers = [
+      {
+        ...config.providers[0],
+        id: "vision",
+        model: "mock-vision",
+        supportsVision: true,
+        isFree: true,
+      },
+      {
+        ...config.providers[1],
+        id: "paid-text",
+        model: "mock-paid-text",
+        supportsVision: false,
+        isFree: false,
+        inputCostPer1M: 0.1,
+        outputCostPer1M: 0.1,
+      },
+    ];
+    config.profiles = {
+      auto: { compression: "off", outputStyle: "off", dailyBudgetUsd: 1, waterfall: ["paid-text"] },
+      "cheap-vision": { compression: "off", outputStyle: "off", dailyBudgetUsd: 1, waterfall: ["vision"] },
+      "sidecar-bench": {
+        compression: "off",
+        outputStyle: "off",
+        dailyBudgetUsd: 1,
+        waterfall: ["paid-text"],
+        visionOffload: "sidecar",
+      },
+    };
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+    const payload = {
+      model: "sidecar-bench",
+      messages: [{
+        role: "user",
+        content: [
+          { type: "text", text: "describe" },
+          { type: "image_url", image_url: { url: image } },
+        ],
+      }],
+    };
+    try {
+      const miss = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const missJson = await miss.json();
+      assert.equal(miss.status, 200);
+      assert.equal(missJson.choices[0].message.content, "paid saw text");
+      assert.equal(sidecarCalls, 1);
+      assert.equal(paidBodies.length, 1);
+      assert.equal(paidBodies[0].includes("image_url"), false);
+      assert.match(paidBodies[0], /a small blue square/);
+      const afterMiss = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+      assert.equal(afterMiss.totals.imageCacheMisses >= 1, true);
+
+      const hit = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(hit.status, 200);
+      assert.equal(sidecarCalls, 1);
+      assert.equal(paidBodies.length, 2);
+      assert.equal(paidBodies[1].includes("image_url"), false);
+      const afterHit = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+      assert.equal(afterHit.totals.imageCacheHits >= 1, true);
+
+      const raw = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-stingy-raw-vision": "1" },
+        body: JSON.stringify(payload),
+      });
+      assert.equal(raw.status, 503);
+      assert.equal(paidBodies.length, 2);
+      assert.equal(sidecarCalls, 1);
+
+      sidecarFail = true;
+      resetImageCacheForTests();
+      fs.rmSync(path.join(home, "image-cache.json"), { force: true });
+      const failed = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const failedJson = await failed.json();
+      assert.equal(failed.status, 503);
+      assert.equal(paidBodies.length, 2);
+      assert.equal(paidBodies.some((body) => body.includes("image_url") || body.includes(image)), false);
+      const skipped = failedJson.error?.skipped || [];
+      const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+      const recent = (health.recent || [])[0];
+      assert.equal(
+        skipped.some((item) => item.reason === "vision_sidecar_fallback")
+          || (recent?.failovers || []).some((item) => item.reason === "vision_sidecar_fallback"),
+        true,
+      );
+    } finally {
+      resetImageCacheForTests();
+      await close(proxy);
+      await close(vision.server);
+      await close(paid.server);
+    }
   });
 
   it("returns HTTP 413 before closing an oversized request", async () => {

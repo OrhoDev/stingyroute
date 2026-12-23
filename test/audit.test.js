@@ -133,7 +133,7 @@ describe("production audit regressions", () => {
 
   it("runs optimizer stages in the required safe order", async () => {
     const secret = "sk-abcdefghijklmnopqrstuvwxyz";
-    const html = `<html><script>x</script>${"tool-body-".repeat(50)}${secret}</html>`;
+    const html = `<html><script>x</script>${"tool-body-".repeat(50)} ${secret}</html>`;
     const input = {
       tools: [
         { type: "function", function: { name: "zeta", parameters: { type: "object", properties: { b: { type: "string" } } } } },
