@@ -109,13 +109,13 @@ describe("optimizer", () => {
     const free = { isFree: true, mayLogOrTrain: false, explicitCacheControl: false };
     const profile = { compression: "aggressive" };
     const htmlOut = optimizeRequest(
-      { messages: [{ role: "user", content: "go" }, { role: "tool", content: html }] },
+      { messages: [{ role: "user", content: "go" }, { role: "assistant", tool_calls: [{ id: "w1", type: "function", function: { name: "browser_snapshot", arguments: "{}" } }] }, { role: "tool", tool_call_id: "w1", content: html }] },
       free,
       { ...settings, singleToolMaxChars: 12000, olderToolMaxChars: 600, keepRecentToolMessages: 5 },
       profile,
       { blobSpilloverDir: blobDir },
     );
-    const toolHtml = htmlOut.body.messages[1].content;
+    const toolHtml = htmlOut.body.messages[2].content;
     assert.doesNotMatch(toolHtml, /<script/);
     assert.doesNotMatch(toolHtml, /<style/);
     assert.doesNotMatch(toolHtml, /<svg/);
@@ -123,13 +123,13 @@ describe("optimizer", () => {
     assert.match(toolHtml, /\[image-data-removed\]/);
 
     const jsonOut = optimizeRequest(
-      { messages: [{ role: "tool", content: json }] },
+      { messages: [{ role: "assistant", tool_calls: [{ id: "w2", type: "function", function: { name: "web_fetch", arguments: "{}" } }] }, { role: "tool", tool_call_id: "w2", content: json }] },
       free,
       { ...settings, singleToolMaxChars: 12000 },
       profile,
       { blobSpilloverDir: blobDir },
     );
-    assert.equal(jsonOut.body.messages[0].content, JSON.stringify({ keep: null, empty: [], n: 1, nested: { b: 2, a: 1 } }));
+    assert.equal(jsonOut.body.messages[1].content, JSON.stringify({ keep: null, empty: [], n: 1, nested: { b: 2, a: 1 } }));
 
     const primitive = optimizeRequest(
       { messages: [{ role: "tool", content: "42" }] },
@@ -298,5 +298,36 @@ describe("optimizer", () => {
       { blobSpilloverDir: blobDir },
     );
     assert.match(logOut.body.messages[0].content, /\(\.\.\.repeated 3 times\)/);
+  });
+
+  it("leaves file-read output byte-identical and still slims browser tool output", () => {
+    const source = "<html><script>alert(1)</script>\n\n\nkeep  \n</html>";
+    const fileOut = optimizeRequest(
+      {
+        messages: [
+          { role: "assistant", content: null, tool_calls: [{ id: "f1", type: "function", function: { name: "read_file", arguments: "{\"path\":\"a.html\"}" } }] },
+          { role: "tool", tool_call_id: "f1", content: source },
+        ],
+      },
+      { isFree: true, mayLogOrTrain: false, explicitCacheControl: false },
+      { ...settings, singleToolMaxChars: 12000, keepRecentToolMessages: 5, historyTruncation: "off" },
+      { compression: "aggressive" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.equal(fileOut.body.messages[1].content, source);
+
+    const pageOut = optimizeRequest(
+      {
+        messages: [
+          { role: "assistant", content: null, tool_calls: [{ id: "p1", type: "function", function: { name: "browser_snapshot", arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "p1", content: source },
+        ],
+      },
+      { isFree: true, mayLogOrTrain: false, explicitCacheControl: false },
+      { ...settings, singleToolMaxChars: 12000, keepRecentToolMessages: 5, historyTruncation: "off" },
+      { compression: "aggressive" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.doesNotMatch(pageOut.body.messages[1].content, /<script/);
   });
 });
