@@ -10,7 +10,7 @@
     "defaultCooldownSeconds": 60,
     "dailyQuotaCooldownSeconds": 3600,
     "requestTimeoutMs": 60000,
-    "safeTrailingRuntimeNote": false,
+    "safeTrailingRuntimeNote": true,
     "maxRequestCostUsd": null,
     "imageCacheMaxEntries": 500,
     "visionSidecarProfile": "cheap-vision",

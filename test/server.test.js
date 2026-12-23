@@ -816,4 +816,22 @@ describe("server", () => {
     await close(first.server);
     await close(second.server);
   });
+
+  it("returns HTTP 413 before closing an oversized request", async () => {
+    const first = await startMock((req, res) => res.end("{}"));
+    const second = await startMock((req, res) => res.end("{}"));
+    const config = makeConfig(first.port, second.port, { blobDir });
+    config.runtime.maxBodyBytes = 32;
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+    const res = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ messages: [{ role: "user", content: "x".repeat(200) }] }),
+    });
+    assert.equal(res.status, 413);
+    await close(proxy);
+    await close(first.server);
+    await close(second.server);
+  });
 });

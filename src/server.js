@@ -123,8 +123,8 @@ function readBody(req, limit) {
     req.on("data", (chunk) => {
       size += chunk.length;
       if (size > limit) {
+        req.pause();
         reject(Object.assign(new Error("payload too large"), { status: 413 }));
-        req.destroy();
         return;
       }
       chunks.push(chunk);
@@ -231,7 +231,9 @@ async function handleChat(req, res, config, { anthropic }) {
   try {
     raw = await readBody(req, config.runtime.maxBodyBytes);
   } catch (err) {
-    return json(res, err.status || 400, { error: { message: err.message } });
+    json(res, err.status || 400, { error: { message: err.message } });
+    if (err.status === 413) req.destroy();
+    return;
   }
   let parsed;
   try {
@@ -305,6 +307,12 @@ async function handleChat(req, res, config, { anthropic }) {
     sseText = await collectUpstreamText(result.upstream);
   } catch (err) {
     if (abort.signal.aborted) {
+      finalizeStreamAccounting({
+        config,
+        result,
+        usage: { prompt_tokens: result.estimated || result.rawEstimate || 0, completion_tokens: 0 },
+        log: null,
+      });
       if (!res.headersSent) json(res, 499, { error: { message: "client closed request" } });
       else res.end();
       return;
@@ -313,6 +321,8 @@ async function handleChat(req, res, config, { anthropic }) {
   }
   if (result.dialect === "openai") sseText = normalizeOpenAISse(sseText);
   const assembled = sseToOpenAIResponse(result.provider, sseText, result.provider.model);
+  const usage = parseUsage(assembled.usage || {});
+  finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
   if (loop.blocked) {
     recordLoopBlock(loadState());
@@ -320,9 +330,6 @@ async function handleChat(req, res, config, { anthropic }) {
     res.end(anthropic ? anthropicBlockedSse(openaiBody.model, loop.message) : openaiBlockedSse(openaiBody.model, loop.message));
     return;
   }
-
-  const usage = parseUsage(assembled.usage || {});
-  finalizeStreamAccounting({ config, result, usage, log: logLine });
 
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   if (result.dialect === "openai" && !anthropic) {

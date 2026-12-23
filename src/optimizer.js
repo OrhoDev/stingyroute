@@ -211,7 +211,8 @@ function measureCuts(before, after) {
   };
 }
 
-function spillBlob(raw, blobDir) {
+function spillBlob(raw, blobDir, writeBlobs = true) {
+  if (writeBlobs === false) return "sizing";
   return writeBlob(raw, blobDir);
 }
 
@@ -660,11 +661,11 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
       let text = original;
       const isOlder = !protectedTools.has(index);
       if (allowOlderTruncation && isOlder && text.length > (settings.olderToolMaxChars ?? 600)) {
-        const id = spillBlob(original, blobDir);
+        const id = spillBlob(original, blobDir, runtime.writeBlobs);
         text = `${text.slice(0, settings.olderToolMaxChars ?? 600)}\n[truncated older tool output; full raw output saved: blob:${id}]`;
       }
       if (compression === "aggressive" && text.length > (settings.singleToolMaxChars ?? 12000)) {
-        const id = spillBlob(original, blobDir);
+        const id = spillBlob(original, blobDir, runtime.writeBlobs);
         text = `${text.slice(0, settings.singleToolMaxChars ?? 12000)}\n[truncated; full raw output saved: blob:${id}]`;
       }
       if (text === original) return msg;
