@@ -12,12 +12,13 @@ Requires Node.js 20 or newer. There are no npm dependencies.
 ## What it does
 
 - OpenAI-compatible `POST /v1/chat/completions` and Anthropic-compatible `POST /v1/messages`
-- Profile waterfalls such as `auto`, `cheap-fast`, `cheap-vision`, `cheap-smart`, `cheap-high`, and `coding`
+- Profile waterfalls such as `auto`, `auto-terse`, `browser`, `cheap-vision`, `cheap-smart`, `cheap-high`, and `coding`
 - Free-tier RPM/TPM/RPD/TPD sliding windows, shared `quotaGroup` pools, and `Retry-After` cooldowns
 - Cache-safe request cleanup: stable tool order, narrow volatile-line relocation, secret redaction on logging free tiers
 - Tier-aware compression: aggressive DOM/JSON slimming on cheap profiles, light JSON minify on coding profiles
 - Loop circuit-breaker for repeated identical tool calls
-- Live dashboard at `http://127.0.0.1:8787/`: savings, paid spend, tokens, free and cache rates, provider waterfall, and a request feed. `stingyroute stats` prints the same ledger in the terminal.
+- Live dashboard at `http://127.0.0.1:8787/`: savings, paid spend, tokens, free and cache rates, provider waterfall, a request feed, and a local-only Config editor for profiles, provider limits, and optimizer settings. `stingyroute stats` prints the same ledger in the terminal.
+- **Shadow Bill** prices the original unoptimized request at the configured baseline `SHADOW_BILL_INPUT_PER_1M` / `SHADOW_BILL_OUTPUT_PER_1M` (defaults `$0.50` input and `$2.00` output per 1M tokens). **Saved** is `Shadow Bill − Actual Paid` against that same baseline.
 
 StingyRoute does **not** invent free quota. Provider limits change by account, region, and date. Treat the numbers in `providers.json.example` as conservative starting points and confirm them in each provider console.
 
@@ -48,19 +49,47 @@ Copy `providers.json.example` and `.env.example` if you prefer to edit by hand. 
 | `stingyroute stats` | ASCII spend, cache, and free-tier summary |
 | `stingyroute doctor` | Live 1-token ping of every enabled provider |
 | `stingyroute sync` | Refresh the OpenRouter `$0` catalog and warn about dead slugs |
+| `stingyroute add` | Interactive wizard for a custom provider endpoint |
+| `stingyroute models <providerId-or-baseUrl> [--search <term>] [--dialect openai\|gemini\|anthropic]` | List models from a configured provider or raw URL |
+| `stingyroute clean-memory <file> [--dry-run] [--apply] [--merge] [--stale-days 30]` | Audit a memory file; `--apply` writes only after a `.bak` backup |
 
 Windows users can double-click `start-stingyroute.bat`.
 
+## Add Any Provider (`stingyroute add`)
+
+`stingyroute add` walks through a custom endpoint: dialect (`openai`, native `gemini`, or `anthropic`), base URL, env var name, API key, optional `/models` discovery, free-tier and limit metadata, and which profile waterfalls should include the new id. The key is written only to `.env` (mode `0600` on POSIX). `providers.json` stores `apiKeyEnv`, never the secret. Local Ollama and LM Studio can leave the key blank.
+
+```bash
+stingyroute add
+stingyroute models groq-free --search llama
+stingyroute models https://api.cerebras.ai/v1 --dialect openai --search qwen
+```
+
+`stingyroute models` reads a configured provider's key from `.env`, or `API_KEY` when you pass a raw URL. Restart `stingyroute start` after adding a new provider so the running proxy loads it. Key editing stays on the CLI; the dashboard never reads or writes raw keys, which keeps `--tunnel` safe.
+
+The local dashboard **Config** drawer can edit profiles, waterfalls, provider enable/limits, and optimizer settings, then save and hot-reload them without a restart. `GET /api/config` returns only `apiKeyEnv` names and a `hasKey` boolean. `POST /api/config` is loopback-only and is refused while `--tunnel` is active.
+
 ## Profiles and headers
 
-The request `model` may be a profile name (`auto`, `coding`, `cheap-vision`, …). You can also send:
+The request `model` may be a profile name (`auto`, `coding`, `cheap-vision`, `browser`, …). You can also send:
 
 - `X-Stingy-Profile: coding` to pick a waterfall and daily budget
-- `X-Stingy-Agent: pouncer` to keep per-agent spend separate
+- `X-Stingy-Agent: browser-agent` to keep per-agent spend separate
 
 `PROXY_API_KEY` is only for authenticating to the proxy. It is never treated as an agent name.
 
-When today's paid spend for that agent or profile reaches `dailyBudgetUsd`, paid providers are skipped and `$0` providers stay eligible. If nothing remains, the proxy returns HTTP 429.
+Each profile may set `outputStyle` to `off` (default), `terse`, `caveman`, or `minimal-code`. A non-`off` style appends one fixed line to the static system message before volatile lines are moved, so the prefix stays stable across turns. `auto-terse` uses the same waterfall as `auto` and is there for an A/B comparison. There is no per-request style header.
+
+Daily paid budget is not global. Spend is stored separately per agent and per profile, and a paid provider is skipped only for the request being routed.
+
+A paid provider is skipped when either of these is already at or above that request's profile `dailyBudgetUsd`:
+
+- today's paid spend for this agent, summed across every profile
+- today's paid spend for this profile, summed across every agent
+
+The cap used is the requested profile's `dailyBudgetUsd`, not a separate per-agent limit. One agent's spend does not count against a different agent. One profile's spend does not count against a different profile, except that an agent's own total follows that agent when it switches profiles. Example: `browser-agent` spending `$0.25` does not lock `browser-agent` out of `coding` while `coding` allows `$1.00`, and it does not lock a different agent such as `researcher`. The same `$0.25` does block `browser-agent` on a profile whose cap is `$0.25`. When paid providers are skipped for budget and a free provider remains, the request still runs. If nothing remains, the proxy returns HTTP 429 and records a `budget_capped` row without adding spend.
+
+The `browser` profile is a free-first, terse, `$0.25` waterfall for browser agents such as OpenBot, browser-use, Playwright, or Nanobrowser.
 
 ## Client setup
 
@@ -135,6 +164,14 @@ Each failover attempt clones the original request and optimizes for **that** pro
 - If the last message is a tool result, StingyRoute does not rewrite an older user turn. Set `safeTrailingRuntimeNote: true` if you want a synthetic trailing note instead.
 - `historyTruncation: "free-only"` (default) shortens older tool output only for `isFree: true` providers. Paid cached providers keep prior cleaned messages immutable.
 - `compression: "light"` minifies JSON tool output and leaves code indentation alone.
+- Light and aggressive modes strip ANSI codes, collapse `\r` progress-bar overwrites, and fold runs of 3+ identical log lines. Valid JSON, unified diffs, and non-repeated indentation stay intact.
+- Newer duplicate tool outputs (>= 400 chars) and repeated inline images can be replaced with a hash stub. Older turns stay byte-identical, stubbed priors are never referenced, and matches more than 16 messages back are left alone.
+- `explicitCacheControl` providers attach `cache_control` only when the static prefix meets `minCacheTokens` and the prefix is reused or the thread already has 4+ messages. Once enabled, the breakpoint stays sticky for the 10-minute TTL. Implicit-cache providers such as DeepSeek, OpenAI, and Gemini are left unchanged. StingyRoute does not set OpenRouter `provider.sort`.
+- Example `minCacheTokens` values in `providers.json.example`: Claude Sonnet `512`, Haiku 4.5 `4096`, OpenAI and Gemini Flash `1024`.
+- Optional `longContextThreshold` marks `nearCliff` and applies long-context multipliers. Example thresholds: Haiku 5.5 `100000`, Gemini 3.1 Pro and Grok 4.7 `200000`, OpenAI `272000`, and `null` for flat-rate Opus/Sonnet. Optional `maxRequestCostUsd` skips a paid provider when the **uncached worst-case** input cost exceeds the cap. If nothing cheaper remains, the proxy returns HTTP 429 `max_request_cost_exceeded` and logs `CAPPED`. Do not set that cap too low on large cached threads: the check ignores cache discounts on purpose.
+- `visionOffload: "sidecar"` is opt-in per profile and runs only on paid providers. Cache hits reuse a stored description; misses call `visionSidecarProfile` (default `cheap-vision`). Send `X-Stingy-Raw-Vision: 1` to keep original pixels. Sidecar failures fall back to the raw image.
+- `memorySweep` defaults to `free-only`. `milestone` also compact paid threads at `compactAtTokens` (default `80000`). System messages and the last `keepRecentToolMessages` stay untouched. Standing rules are never summarized.
+- `stingyroute clean-memory <file>` audits duplicates, stale dates, and oversized blocks. `--dry-run` is the default. `--merge` uses a free tier unless `--allow-paid`. `--apply` writes a `.bak.<timestamp>` backup first. `<!-- immutable -->` blocks and `# Rules` / `## Security` / `SOUL` sections are never modified.
 
 ## Tunnel
 
@@ -155,7 +192,8 @@ sudo apt install cloudflared
 ## Security defaults
 
 - Binds to `127.0.0.1` unless you override `--host`
-- Browser `Origin` values other than localhost / `127.0.0.1` / `[::1]` get HTTP 403
+- When `--tunnel` is off, `Host` must be loopback (`127.0.0.1`, `localhost`, `[::1]`, or `::ffff:127.0.0.1`) or the proxy returns HTTP 403
+- Browser `Origin` values other than localhost / `127.0.0.1` / `[::1]` get HTTP 403 on `/v1/*`, `/api/config`, and `/api/reset-cooldowns`
 - `--tunnel` requires `PROXY_API_KEY` and protects `/`, `/health`, and `/v1/*`
 - Request bodies larger than 15 MB return HTTP 413
 - API keys and Authorization headers are not written to logs
@@ -164,7 +202,15 @@ sudo apt install cloudflared
 
 StingyRoute is a local cost router, not a hosted gateway. LiteLLM and similar proxies can speak more provider dialects and often need a Python environment. OpenRouter already failovers across its own catalog; StingyRoute can still sit in front of OpenRouter and other free keys so a single local URL can spill from Gemini to Vaaya to Groq to OpenRouter. Direct provider SDKs are simpler if you only ever call one paid model.
 
-## v1.1 (not in this release)
+## v1.2
+
+This release adds an opt-in vision sidecar image cache, a cache-safe working-memory sweep, and `stingyroute clean-memory` for standing memory files.
+
+## v1.1
+
+This release adds log-noise stripping, tail-only duplicate stubs, ROI-gated `cache_control`, long-context cliff flags, and an optional uncached `maxRequestCostUsd` pre-flight cap.
+
+Still not in this release:
 
 - Incoming `POST /v1/responses` for OpenAI Codex CLI `wire_api = "responses"`
 - Dynamic mid-conversation tool-array pruning, omitted on purpose because mutating top-level `tools[]` busts upstream KV prefix caches

@@ -5,8 +5,10 @@ providers.json
 !providers.json.example
 state.json
 stats.json
+image-cache.json
 blobs/
 *.tmp
+*.bak*
 *.log
 node_modules/
 .DS_Store

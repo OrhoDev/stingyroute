@@ -101,6 +101,7 @@ export function anthropicToOpenAI(anthropic, model) {
   const prompt = Number(usage.input_tokens || 0);
   const completion = Number(usage.output_tokens || 0);
   const cached = Number(usage.cache_read_input_tokens || 0);
+  const cacheWrite = Number(usage.cache_creation_input_tokens || 0);
   const message = { role: "assistant", content: texts.join("") || null };
   if (toolCalls.length) message.tool_calls = toolCalls;
   return {
@@ -121,11 +122,13 @@ export function anthropicToOpenAI(anthropic, model) {
       total_tokens: prompt + completion,
       prompt_tokens_details: { cached_tokens: cached },
       cache_read_input_tokens: cached,
+      cache_creation_input_tokens: cacheWrite,
+      anthropic_usage: true,
     },
   };
 }
 
-export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream }) {
+export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal }) {
   const payload = openaiToAnthropic(body, provider);
   const url = joinUrl(provider.baseUrl, "v1/messages");
   const headers = {
@@ -134,7 +137,7 @@ export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream 
     "anthropic-version": "2023-06-01",
     ...(provider.extraHeaders || {}),
   };
-  const { res } = await requestUpstream({ url, headers, body: payload, timeoutMs });
+  const { res } = await requestUpstream({ url, headers, body: payload, timeoutMs, signal });
   if (!stream) {
     const text = await readStream(res);
     let json = null;
@@ -155,6 +158,8 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
       prompt_tokens: event.message?.usage?.input_tokens || 0,
       completion_tokens: 0,
       cached: event.message?.usage?.cache_read_input_tokens || 0,
+      cacheWrite: event.message?.usage?.cache_creation_input_tokens || 0,
+      anthropic_usage: true,
     };
     return {
       id: state.id,
@@ -208,6 +213,9 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
     };
   }
   if (event.type === "message_delta") {
+    if (event.usage?.input_tokens != null) state.usage.prompt_tokens = event.usage.input_tokens;
+    if (event.usage?.cache_read_input_tokens != null) state.usage.cached = event.usage.cache_read_input_tokens;
+    if (event.usage?.cache_creation_input_tokens != null) state.usage.cacheWrite = event.usage.cache_creation_input_tokens;
     state.usage.completion_tokens = event.usage?.output_tokens || state.usage.completion_tokens;
     const reason = event.delta?.stop_reason === "tool_use" ? "tool_calls" : "stop";
     return {
@@ -221,6 +229,9 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
         completion_tokens: state.usage.completion_tokens,
         total_tokens: state.usage.prompt_tokens + state.usage.completion_tokens,
         prompt_tokens_details: { cached_tokens: state.usage.cached },
+        cache_read_input_tokens: state.usage.cached,
+        cache_creation_input_tokens: state.usage.cacheWrite || 0,
+        anthropic_usage: true,
       },
     };
   }

@@ -16,8 +16,12 @@ export function readStream(res) {
   });
 }
 
-export function requestUpstream({ url, method = "POST", headers = {}, body, timeoutMs = 60000 }) {
+export function requestUpstream({ url, method = "POST", headers = {}, body, timeoutMs = 60000, signal }) {
   return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(Object.assign(new Error("upstream aborted"), { code: "ABORT_ERR" }));
+      return;
+    }
     const parsed = new URL(url);
     const lib = parsed.protocol === "https:" ? https : http;
     const payload = body == null ? null : Buffer.from(typeof body === "string" ? body : JSON.stringify(body));
@@ -35,6 +39,10 @@ export function requestUpstream({ url, method = "POST", headers = {}, body, time
       },
       (res) => resolve({ res, req }),
     );
+    const onAbort = () => {
+      req.destroy(Object.assign(new Error("upstream aborted"), { code: "ABORT_ERR" }));
+    };
+    if (signal) signal.addEventListener("abort", onAbort, { once: true });
     req.on("error", reject);
     req.setTimeout(timeoutMs, () => {
       req.destroy(Object.assign(new Error("upstream timeout"), { code: "ETIMEDOUT" }));

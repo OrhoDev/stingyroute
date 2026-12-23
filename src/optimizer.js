@@ -1,6 +1,9 @@
-import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { touchStaticPrefix, markStaticPrefixEnabled } from "./state.js";
+import { applyVisionOffload } from "./image-cache.js";
+import { shouldRunMemorySweep, sweepWorkingMemory } from "./memory-sweep.js";
+import { writeBlob } from "./blobs.js";
 
 const VOLATILE_LINE = /^(Current time:|Current date:|Local time:|Timestamp:|Session ID:|Request ID:)/;
 const THINK_BLOCK = /<think>[\s\S]*?<\/think>/gi;
@@ -156,6 +159,10 @@ function minifyJsonIfPossible(text) {
   return text;
 }
 
+function countMatches(text, pattern) {
+  return (String(text).match(pattern) || []).length;
+}
+
 function slimAggressive(text) {
   let out = String(text);
   out = out.replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, "");
@@ -168,18 +175,222 @@ function slimAggressive(text) {
   return minifyJsonIfPossible(out);
 }
 
+function measureCuts(before, after) {
+  const domBefore =
+    countMatches(before, /<script\b[^>]*>[\s\S]*?<\/script>/gi) +
+    countMatches(before, /<style\b[^>]*>[\s\S]*?<\/style>/gi) +
+    countMatches(before, /<svg\b[^>]*>[\s\S]*?<\/svg>/gi) +
+    countMatches(before, /<!--[\s\S]*?-->/g);
+  const domAfter =
+    countMatches(after, /<script\b[^>]*>[\s\S]*?<\/script>/gi) +
+    countMatches(after, /<style\b[^>]*>[\s\S]*?<\/style>/gi) +
+    countMatches(after, /<svg\b[^>]*>[\s\S]*?<\/svg>/gi) +
+    countMatches(after, /<!--[\s\S]*?-->/g);
+  const base64Before = countMatches(before, /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g);
+  const base64After = countMatches(after, /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g);
+  return {
+    dom: Math.max(0, domBefore - domAfter),
+    base64: Math.max(0, base64Before - base64After),
+  };
+}
+
 function spillBlob(raw, blobDir) {
-  const id = crypto.createHash("sha256").update(raw).digest("hex").slice(0, 16);
-  fs.mkdirSync(blobDir, { recursive: true });
-  const file = path.join(blobDir, `${id}.txt`);
-  if (!fs.existsSync(file)) fs.writeFileSync(file, raw);
-  return id;
+  return writeBlob(raw, blobDir);
 }
 
 function compressToolText(text, compression) {
   if (compression === "off") return text;
   if (compression === "light") return minifyJsonIfPossible(text);
   return slimAggressive(text);
+}
+
+const ANSI_RE = /\x1b\[[0-9;]*[A-Za-z]/g;
+const ISO_TS = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?\s+/;
+const CLOCK_TS = /^\d{2}:\d{2}:\d{2}(?:\.\d+)?\s+/;
+const DEDUP_MIN_CHARS = 400;
+const DEDUP_MAX_GAP = 16;
+const DATA_IMAGE_RE = /data:image\/[a-zA-Z0-9.+-]+;base64,[A-Za-z0-9+/=]+/g;
+
+export function sha256Hex12(value) {
+  return crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 12);
+}
+
+function looksLikeJson(text) {
+  const trimmed = String(text).trim();
+  if (!(trimmed.startsWith("{") || trimmed.startsWith("["))) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    return Boolean(parsed && typeof parsed === "object");
+  } catch {
+    return false;
+  }
+}
+
+function looksLikeDiff(text) {
+  return /^(diff --git |@@ |\+\+\+ |--- )/m.test(String(text));
+}
+
+export function stripAnsi(text) {
+  return String(text).replace(ANSI_RE, "");
+}
+
+export function collapseProgressBars(text) {
+  return String(text)
+    .split("\n")
+    .map((line) => {
+      if (line.endsWith("\r") || !line.includes("\r")) return line;
+      const parts = line.split("\r");
+      return parts[parts.length - 1];
+    })
+    .join("\n");
+}
+
+function compareKey(line) {
+  return String(line).trim().replace(ISO_TS, "").replace(CLOCK_TS, "");
+}
+
+export function collapseRepeatedLines(text) {
+  const lines = String(text).split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    const key = compareKey(lines[i]);
+    let j = i + 1;
+    while (j < lines.length && compareKey(lines[j]) === key) j += 1;
+    const run = j - i;
+    if (run >= 3 && key) {
+      out.push(lines[i]);
+      out.push(`(...repeated ${run} times)`);
+    } else {
+      for (let k = i; k < j; k += 1) out.push(lines[k]);
+    }
+    i = j;
+  }
+  return out.join("\n");
+}
+
+export function stripLogNoise(text, compression) {
+  if (compression === "off") return { text, savedTokens: 0 };
+  const original = String(text);
+  let next = collapseProgressBars(stripAnsi(original));
+  if (!looksLikeJson(next) && !looksLikeDiff(next)) next = collapseRepeatedLines(next);
+  return { text: next, savedTokens: Math.max(0, estimateTokensFromText(original) - estimateTokensFromText(next)) };
+}
+
+function isStubbedContent(content) {
+  const text = contentToText(content);
+  return /\[truncated|blob:[0-9a-f]+|\[Unchanged from earlier turn|\[Same image as earlier turn/.test(text);
+}
+
+function imagePayload(part) {
+  if (!part || typeof part !== "object") return "";
+  if (typeof part.image_url === "string") return part.image_url;
+  if (part.image_url?.url) return part.image_url.url;
+  if (typeof part.image === "string") return part.image;
+  if (part.source?.data && part.source?.type === "base64") {
+    return `data:${part.source.media_type || "image/png"};base64,${part.source.data}`;
+  }
+  return "";
+}
+
+export function dedupTailMessages(messages, precomputed = {}) {
+  const stats = { tailDedupTextTokens: 0, tailDedupImagesCount: 0, referenced: new Set() };
+  if (!Array.isArray(messages)) return { messages, ...stats };
+  const next = messages.map((msg) => ({ ...msg, content: Array.isArray(msg.content) ? msg.content.map((part) => (part && typeof part === "object" ? { ...part } : part)) : msg.content }));
+  const seenText = new Map();
+  const seenImage = new Map();
+  const textHashes = precomputed.textHashes || {};
+
+  for (let index = 0; index < next.length; index += 1) {
+    const msg = next[index];
+    if (msg?.role === "tool") {
+      const currentText = contentToText(msg.content);
+      const cleaned = precomputed.cleanedText?.[index] ?? currentText;
+      if (cleaned.length >= DEDUP_MIN_CHARS) {
+        const hash = textHashes[index] || sha256Hex12(cleaned);
+        const prior = seenText.get(hash);
+        const currentStubbed = isStubbedContent(msg.content);
+        if (
+          prior &&
+          index - prior.index <= DEDUP_MAX_GAP &&
+          !prior.stubbed &&
+          !isStubbedContent(next[prior.index].content)
+        ) {
+          const replacement = `[Unchanged from earlier turn #${prior.index} — sha256:${hash}]`;
+          stats.tailDedupTextTokens += Math.max(0, estimateTokensFromText(cleaned) - estimateTokensFromText(replacement));
+          next[index] = { ...msg, content: typeof msg.content === "string" || msg.content == null ? replacement : mapTextContent(msg.content, () => replacement) };
+          stats.referenced.add(prior.index);
+        } else if (!prior) {
+          seenText.set(hash, { index, stubbed: currentStubbed });
+        }
+      }
+    }
+
+    const parts = Array.isArray(next[index].content) ? next[index].content : [];
+    for (let p = 0; p < parts.length; p += 1) {
+      const payload = imagePayload(parts[p]);
+      const inline = typeof parts[p] === "string" ? parts[p].match(DATA_IMAGE_RE) : null;
+      const source = payload || (inline ? inline[0] : "");
+      if (!source) continue;
+      const hash = sha256Hex12(source);
+      const prior = seenImage.get(hash);
+      if (prior && index - prior.index <= DEDUP_MAX_GAP && !prior.stubbed && !isStubbedContent(next[prior.index].content)) {
+        const replacement = `[Same image as earlier turn #${prior.index}, unchanged — sha256:${hash}]`;
+        if (Array.isArray(next[index].content)) next[index].content[p] = { type: "text", text: replacement };
+        else next[index] = { ...next[index], content: replacement };
+        stats.tailDedupImagesCount += 1;
+      } else if (!prior) {
+        seenImage.set(hash, { index, stubbed: isStubbedContent(next[index].content) });
+      }
+    }
+
+    if (typeof next[index].content === "string") {
+      const matches = next[index].content.match(DATA_IMAGE_RE) || [];
+      for (const source of matches) {
+        const hash = sha256Hex12(source);
+        const prior = seenImage.get(hash);
+        if (prior && index - prior.index <= DEDUP_MAX_GAP && !prior.stubbed) {
+          const replacement = `[Same image as earlier turn #${prior.index}, unchanged — sha256:${hash}]`;
+          next[index] = { ...next[index], content: next[index].content.replace(source, replacement) };
+          stats.tailDedupImagesCount += 1;
+        } else if (!prior) {
+          seenImage.set(hash, { index, stubbed: false });
+        }
+      }
+    }
+  }
+  return { messages: next, tailDedupTextTokens: stats.tailDedupTextTokens, tailDedupImagesCount: stats.tailDedupImagesCount, referenced: stats.referenced };
+}
+
+function systemText(messages) {
+  return (messages || [])
+    .filter((msg) => msg?.role === "system" || msg?.role === "developer")
+    .map((msg) => contentToText(msg.content))
+    .join("\n");
+}
+
+export function staticPrefixHash(body) {
+  return sha256Hex12(JSON.stringify({ tools: body?.tools || [], system: systemText(body?.messages) }));
+}
+
+export function staticPrefixTokens(body) {
+  return estimateTokensFromText(JSON.stringify({ tools: body?.tools || [], system: systemText(body?.messages) }));
+}
+
+export function decideCacheControl(provider, body, now = Date.now()) {
+  if (!provider?.explicitCacheControl) return { attach: false, reason: "", hash: "", prefixTokens: 0 };
+  const prefixTokens = staticPrefixTokens(body);
+  const minCacheTokens = provider.minCacheTokens ?? 1024;
+  const hash = staticPrefixHash(body);
+  if (prefixTokens < minCacheTokens) return { attach: false, reason: "below_min_cache", hash, prefixTokens };
+  const entry = touchStaticPrefix(hash, now);
+  if (entry.enabled) return { attach: true, reason: "", hash, prefixTokens };
+  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  if (entry.count >= 2 || messages.length >= 4) {
+    markStaticPrefixEnabled(hash);
+    return { attach: true, reason: "", hash, prefixTokens };
+  }
+  return { attach: false, reason: "one_shot_skip_cache", hash, prefixTokens };
 }
 
 function stripThinking(messages) {
@@ -234,30 +445,124 @@ function promptTokenEstimate(body) {
   return estimateTokensFromText(JSON.stringify({ messages: body.messages, tools: body.tools, system: body.system }));
 }
 
-export function optimizeRequest(input, provider, settings, profile, runtime = {}) {
-  const body = cloneJson(input);
-  const compression = profile?.compression || "aggressive";
-  const blobDir = runtime.blobSpilloverDir || path.join(process.cwd(), "blobs");
-  const rawTokens = promptTokenEstimate(body);
+export const OUTPUT_STYLE_LINES = {
+  terse: "Be terse. No pleasantries, narration, or recaps. Keep code, tool arguments, paths, URLs, and facts exact.",
+  caveman: "Reply in compressed caveman style: drop filler words and articles, short fragments only. Keep code, JSON, tool calls, commands, paths, and facts exact.",
+  "minimal-code": "Prefer minimal changes: reuse existing helpers, stdlib, and native APIs before adding abstractions or dependencies. Never drop validation, error handling, or security.",
+};
 
-  if (Array.isArray(body.tools)) body.tools = alignTools(body.tools);
-  if (Array.isArray(body.messages)) {
-    body.messages = relocateVolatileSystem(body.messages, settings);
-    body.messages = stripThinking(body.messages);
+export function resolveOutputStyle(profile) {
+  const value = profile?.outputStyle || "off";
+  return OUTPUT_STYLE_LINES[value] ? value : "off";
+}
+
+function requestContainsLine(messages, line) {
+  return messages.some((msg) => contentToText(msg?.content).split("\n").includes(line) || contentToText(msg?.content) === line);
+}
+
+function appendStyleLine(content, line) {
+  if (typeof content === "string" || content == null) {
+    const base = content || "";
+    return base ? `${base}\n${line}` : line;
   }
+  if (Array.isArray(content)) return [...content, { type: "text", text: line }];
+  return content;
+}
+
+export function applyOutputStyle(messages, profile) {
+  if (!Array.isArray(messages)) return messages;
+  const line = OUTPUT_STYLE_LINES[resolveOutputStyle(profile)];
+  if (!line) return messages;
+  if (requestContainsLine(messages, line)) return messages;
+  const index = messages.findIndex((msg) => msg?.role === "system" || msg?.role === "developer");
+  if (index === -1) return [{ role: "system", content: line }, ...messages];
+  const next = messages.map((msg) => ({ ...msg }));
+  next[index] = { ...next[index], content: appendStyleLine(next[index].content, line) };
+  return next;
+}
+
+export function applyLeadTransforms(input, provider, settings, profile) {
+  const body = cloneJson(input);
+  const cuts = { secrets: 0 };
+  if (Array.isArray(body.messages)) body.messages = applyOutputStyle(body.messages, profile);
+  if (Array.isArray(body.tools)) body.tools = alignTools(body.tools);
+  if (Array.isArray(body.messages)) body.messages = relocateVolatileSystem(body.messages, settings);
 
   const redact = Boolean(settings.redactSecretsOnFreeTiers && provider?.mayLogOrTrain && provider?.isFree);
   if (Array.isArray(body.messages)) {
     body.messages = body.messages.map((msg) => {
       if (!redact) return msg;
-      if (msg.role === "tool" || msg.role === "user") {
-        return { ...msg, content: mapTextContent(msg.content, redactSecrets) };
+      const before = contentToText(msg.content);
+      const content = mapTextContent(msg.content, redactSecrets);
+      const after = contentToText(content);
+      cuts.secrets += Math.max(0, countMatches(after, /\[REDACTED_SECRET\]/g) - countMatches(before, /\[REDACTED_SECRET\]/g));
+      return { ...msg, content };
+    });
+  }
+  return { body, secrets: cuts.secrets };
+}
+
+export function optimizeRequest(input, provider, settings, profile, runtime = {}) {
+  const compression = profile?.compression || "aggressive";
+  const blobDir = runtime.blobSpilloverDir || path.join(process.cwd(), "blobs");
+  const rawTokens = promptTokenEstimate(input);
+  const lead = runtime.leadApplied ? { body: cloneJson(input), secrets: runtime.leadSecrets || 0 } : applyLeadTransforms(input, provider, settings, profile);
+  const body = lead.body;
+  const cuts = {
+    dom: 0,
+    base64: 0,
+    secrets: lead.secrets || 0,
+    logNoiseStrippedTokens: 0,
+    tailDedupTextTokens: 0,
+    tailDedupImagesCount: 0,
+    imageCacheHits: 0,
+    imageCacheMisses: 0,
+    imageTokensSavedEst: 0,
+    memorySupersededCount: 0,
+    memoryErrorsCollapsedCount: 0,
+    memorySweepTokensSaved: 0,
+  };
+  const cleanedText = {};
+  const textHashes = {};
+
+  if (Array.isArray(body.messages)) body.messages = stripThinking(body.messages);
+
+  if (Array.isArray(body.messages) && compression !== "off") {
+    body.messages = body.messages.map((msg, index) => {
+      if (msg.role !== "tool") return msg;
+      const original = contentToText(msg.content);
+      let text = compressToolText(original, compression);
+      if (compression === "aggressive") {
+        const measured = measureCuts(original, text);
+        cuts.dom += measured.dom;
+        cuts.base64 += measured.base64;
       }
-      return msg;
+      const noise = stripLogNoise(text, compression);
+      text = noise.text;
+      cuts.logNoiseStrippedTokens += noise.savedTokens;
+      cleanedText[index] = text;
+      if (text.length >= DEDUP_MIN_CHARS) textHashes[index] = sha256Hex12(text);
+      return { ...msg, content: typeof msg.content === "string" || msg.content == null ? text : mapTextContent(msg.content, () => text) };
+    });
+  } else if (Array.isArray(body.messages)) {
+    body.messages.forEach((msg, index) => {
+      if (msg.role !== "tool") return;
+      const text = contentToText(msg.content);
+      cleanedText[index] = text;
+      if (text.length >= DEDUP_MIN_CHARS) textHashes[index] = sha256Hex12(text);
     });
   }
 
-  if (Array.isArray(body.messages) && compression !== "off") {
+  let referenced = new Set();
+  if (Array.isArray(body.messages)) {
+    const deduped = dedupTailMessages(body.messages, { cleanedText, textHashes });
+    body.messages = deduped.messages;
+    cuts.tailDedupTextTokens = deduped.tailDedupTextTokens;
+    cuts.tailDedupImagesCount = deduped.tailDedupImagesCount;
+    referenced = deduped.referenced || referenced;
+  }
+
+  if (Array.isArray(body.messages)) {
     const toolIndexes = [];
     body.messages.forEach((msg, i) => {
       if (msg.role === "tool") toolIndexes.push(i);
@@ -269,12 +574,14 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
 
     body.messages = body.messages.map((msg, index) => {
       if (msg.role !== "tool") return msg;
+      if (referenced.has(index)) return msg;
       const original = contentToText(msg.content);
-      let text = compressToolText(original, compression);
+      let text = original;
       const toolPos = toolIndexes.indexOf(index);
       const isOlder = toolPos >= 0 && toolPos < toolIndexes.length - keep;
       if (allowOlderTruncation && isOlder && text.length > (settings.olderToolMaxChars ?? 600)) {
-        text = `${text.slice(0, settings.olderToolMaxChars ?? 600)}\n[truncated older tool output]`;
+        const id = spillBlob(original, blobDir);
+        text = `${text.slice(0, settings.olderToolMaxChars ?? 600)}\n[truncated older tool output; full raw output saved: blob:${id}]`;
       }
       if (compression === "aggressive" && text.length > (settings.singleToolMaxChars ?? 12000)) {
         const id = spillBlob(original, blobDir);
@@ -284,9 +591,26 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
     });
   }
 
+  if (Array.isArray(body.messages) && shouldRunMemorySweep(provider, settings, promptTokenEstimate(body))) {
+    const swept = sweepWorkingMemory(body.messages, {
+      blobDir,
+      keepRecentToolMessages: settings.keepRecentToolMessages ?? 2,
+    });
+    body.messages = swept.messages;
+    cuts.memorySupersededCount = swept.memorySupersededCount;
+    cuts.memoryErrorsCollapsedCount = swept.memoryErrorsCollapsedCount;
+    cuts.memorySweepTokensSaved = swept.memorySweepTokensSaved;
+  }
+
+  const cacheDecision = runtime.observePrefix === false
+    ? { attach: false, reason: "", hash: "", prefixTokens: 0 }
+    : decideCacheControl(provider, body, runtime.now || Date.now());
   if (provider?.explicitCacheControl) {
-    if (promptTokenEstimate(body) >= 1024 && Array.isArray(body.messages)) {
+    if (cacheDecision.attach && Array.isArray(body.messages)) {
       body.messages = attachCacheControl(body.messages);
+    } else {
+      body.messages = stripCacheControl(body.messages);
+      body.tools = stripCacheControl(body.tools);
     }
   } else {
     body.messages = stripCacheControl(body.messages);
@@ -294,7 +618,42 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
   }
 
   const forwardedTokens = promptTokenEstimate(body);
-  return { body, rawTokens, forwardedTokens, tokensStripped: Math.max(0, rawTokens - forwardedTokens) };
+  return {
+    body,
+    rawTokens,
+    forwardedTokens,
+    tokensStripped: Math.max(0, rawTokens - forwardedTokens),
+    cuts,
+    cacheSkipReason: cacheDecision.reason || "",
+    cacheControlAttached: Boolean(cacheDecision.attach),
+  };
+}
+
+export async function optimizeRequestAsync(input, provider, settings, profile, runtime = {}) {
+  const lead = applyLeadTransforms(input, provider, settings, profile);
+  let source = lead.body;
+  let vision = { imageCacheHits: 0, imageCacheMisses: 0, imageTokensSavedEst: 0 };
+  if (runtime.skipVisionOffload !== true) {
+    const offloaded = await applyVisionOffload(source, {
+      provider,
+      profile,
+      settings,
+      headers: runtime.headers || {},
+      runtime,
+      sidecar: runtime.sidecarDescribe,
+    });
+    source = offloaded.body;
+    vision = offloaded;
+  }
+  const optimized = optimizeRequest(source, provider, settings, profile, {
+    ...runtime,
+    leadApplied: true,
+    leadSecrets: lead.secrets,
+  });
+  optimized.cuts.imageCacheHits = vision.imageCacheHits || 0;
+  optimized.cuts.imageCacheMisses = vision.imageCacheMisses || 0;
+  optimized.cuts.imageTokensSavedEst = vision.imageTokensSavedEst || 0;
+  return optimized;
 }
 
 export function detectCapabilities(body) {

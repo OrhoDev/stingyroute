@@ -1,4 +1,4 @@
-import { apiKeyFor } from "./config.js";
+import { resolveApiKey } from "./config.js";
 import { callOpenAI, prepareOpenAIBody } from "./adapters/openai.js";
 import { callGemini } from "./adapters/gemini.js";
 import { callAnthropic } from "./adapters/anthropic-up.js";
@@ -8,8 +8,8 @@ function color(ok, text) {
   return `\x1b[${code}m${text}\x1b[0m`;
 }
 
-async function ping(provider, timeoutMs) {
-  const apiKey = apiKeyFor(provider) || (provider.id === "ollama-local" ? "ollama" : "");
+export async function ping(provider, timeoutMs) {
+  const apiKey = resolveApiKey(provider);
   if (!apiKey) return { ok: false, ms: 0, detail: `missing ${provider.apiKeyEnv}` };
   const body = {
     model: provider.model,
@@ -33,7 +33,7 @@ async function ping(provider, timeoutMs) {
 }
 
 async function pingTools(provider, timeoutMs) {
-  const apiKey = apiKeyFor(provider);
+  const apiKey = resolveApiKey(provider);
   if (!apiKey || !provider.supportsTools) return null;
   const body = {
     model: provider.model,

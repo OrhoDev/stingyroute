@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { alignTools, optimizeRequest, relocateVolatileSystem, redactSecrets } from "../src/optimizer.js";
+import { alignTools, optimizeRequest, relocateVolatileSystem, redactSecrets, OUTPUT_STYLE_LINES } from "../src/optimizer.js";
+import { prepareOpenAIBody } from "../src/adapters/openai.js";
 
 const settings = {
   redactSecretsOnFreeTiers: true,
@@ -155,6 +156,9 @@ describe("optimizer", () => {
       { blobSpilloverDir: blobDir },
     );
     assert.match(free.body.messages[0].content, /truncated/);
+    assert.match(free.body.messages[0].content, /blob:/);
+    const blobId = /blob:([a-f0-9]+)/.exec(free.body.messages[0].content)?.[1];
+    assert.equal(Boolean(blobId && fs.existsSync(path.join(blobDir, `${blobId}.txt`))), true);
     const paid = optimizeRequest(
       { messages },
       { isFree: false, mayLogOrTrain: false, explicitCacheControl: false },
@@ -175,6 +179,91 @@ describe("optimizer", () => {
     assert.match(spilled.body.messages[0].content, /blob:[0-9a-f]+/);
     const files = fs.readdirSync(blobDir);
     assert.equal(files.length > 0, true);
+  });
+
+  it("leaves messages untouched when outputStyle is off", () => {
+    const messages = [
+      { role: "system", content: "Stay stable." },
+      { role: "user", content: "hello" },
+    ];
+    const tools = [{ type: "function", function: { name: "lookup", parameters: { type: "object", properties: { q: { type: "string" } } } } }];
+    const out = optimizeRequest(
+      { messages, tools },
+      { isFree: false, mayLogOrTrain: false, explicitCacheControl: false },
+      settings,
+      { compression: "off", outputStyle: "off" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.deepEqual(out.body.messages, messages);
+  });
+
+  it("keeps output-style prefixes byte-identical across turns and never duplicates the line", () => {
+    const provider = { isFree: false, mayLogOrTrain: false, explicitCacheControl: false };
+    const tools = [
+      { type: "function", function: { name: "zeta", parameters: { type: "object", properties: { b: { type: "string" } } } } },
+      { type: "function", function: { name: "alpha", parameters: { type: "object", properties: { a: { type: "number" } } } } },
+    ];
+    for (const style of ["terse", "caveman", "minimal-code"]) {
+      const line = OUTPUT_STYLE_LINES[style];
+      const profile = { compression: "off", outputStyle: style };
+      const turn1 = optimizeRequest(
+        { messages: [{ role: "system", content: "Stay stable." }, { role: "user", content: "one" }], tools },
+        provider,
+        settings,
+        profile,
+        { blobSpilloverDir: blobDir },
+      );
+      const turn2 = optimizeRequest(
+        {
+          messages: [
+            { role: "system", content: "Stay stable." },
+            { role: "user", content: "one" },
+            { role: "assistant", content: "ok" },
+            { role: "user", content: "two" },
+          ],
+          tools,
+        },
+        provider,
+        settings,
+        profile,
+        { blobSpilloverDir: blobDir },
+      );
+      const again = optimizeRequest(turn1.body, provider, settings, profile, { blobSpilloverDir: blobDir });
+      assert.equal(turn1.body.messages[0].content, `Stay stable.\n${line}`);
+      assert.equal(turn2.body.messages[0].content, turn1.body.messages[0].content);
+      assert.equal(again.body.messages[0].content, turn1.body.messages[0].content);
+      assert.equal(turn1.body.messages[0].content.split(line).length - 1, 1);
+      assert.equal(JSON.stringify(turn1.body.tools), JSON.stringify(turn2.body.tools));
+      const off = optimizeRequest(
+        { messages: [{ role: "system", content: "Stay stable." }, { role: "user", content: "one" }], tools },
+        provider,
+        settings,
+        { compression: "off", outputStyle: "off" },
+        { blobSpilloverDir: blobDir },
+      );
+      assert.equal(JSON.stringify(turn1.body.tools), JSON.stringify(off.body.tools));
+    }
+  });
+
+  it("adds a system message when none exists and merges cleanly without a system role", () => {
+    const provider = { isFree: false, mayLogOrTrain: false, explicitCacheControl: false, supportsSystemRole: false, stripFields: [], extraBody: {}, model: "x" };
+    const profile = { compression: "off", outputStyle: "terse" };
+    const line = OUTPUT_STYLE_LINES.terse;
+    const out = optimizeRequest(
+      { messages: [{ role: "user", content: "hello" }] },
+      provider,
+      settings,
+      profile,
+      { blobSpilloverDir: blobDir },
+    );
+    assert.equal(out.body.messages[0].role, "system");
+    assert.equal(out.body.messages[0].content, line);
+    assert.equal(out.body.messages[1].content, "hello");
+    const merged = prepareOpenAIBody(out.body, provider, profile);
+    assert.equal(merged.messages.some((msg) => msg.role === "system"), false);
+    assert.equal(merged.messages[0].role, "user");
+    assert.match(merged.messages[0].content, new RegExp(line.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")));
+    assert.equal(merged.messages[0].content.split(line).length - 1, 1);
   });
 
   it("leaves code indentation untouched under light compression", () => {

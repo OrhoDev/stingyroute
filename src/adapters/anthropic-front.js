@@ -96,7 +96,7 @@ export function openaiResponseToAnthropic(openai, model) {
     role: "assistant",
     model: model || openai?.model || "stingyroute",
     content,
-    stop_reason: message.tool_calls?.length ? "tool_use" : "end_turn",
+    stop_reason: message.tool_calls?.length || choice.finish_reason === "tool_calls" ? "tool_use" : "end_turn",
     stop_sequence: null,
     usage: {
       input_tokens: usage.prompt_tokens || 0,
@@ -193,7 +193,7 @@ export function openaiChunkToAnthropicEvents(chunk, state) {
     if (state.toolStarted) events.push({ type: "content_block_stop", index: state.textStarted ? 1 : 0 });
     events.push({
       type: "message_delta",
-      delta: { stop_reason: finish === "tool_calls" ? "tool_use" : "end_turn", stop_sequence: null },
+      delta: { stop_reason: finish === "tool_calls" || state.toolStarted ? "tool_use" : "end_turn", stop_sequence: null },
       usage: { output_tokens: chunk.usage?.completion_tokens || 0 },
     });
     events.push({ type: "message_stop" });

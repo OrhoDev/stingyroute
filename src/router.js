@@ -1,4 +1,4 @@
-import { apiKeyFor, providerById } from "./config.js";
+import { resolveApiKey, providerById, applyConfig as applyLiveConfig } from "./config.js";
 import {
   loadState,
   quotaBucket,
@@ -9,9 +9,11 @@ import {
   setCooldown,
   paidSpendToday,
   recordCompletion,
+  recordBudgetCap,
 } from "./state.js";
-import { optimizeRequest, detectCapabilities } from "./optimizer.js";
-import { callOpenAI, prepareOpenAIBody, parseUsage } from "./adapters/openai.js";
+import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./optimizer.js";
+import { DESCRIBE_PROMPT } from "./image-cache.js";
+import { callOpenAI, prepareOpenAIBody, parseUsage, captureThoughtSignaturesFromResponse, isThoughtSignatureError, normalizeOpenAIJson } from "./adapters/openai.js";
 import { callGemini, geminiToOpenAI, geminiChunkToOpenAI } from "./adapters/gemini.js";
 import { callAnthropic, anthropicToOpenAI, anthropicSseToOpenAIChunks } from "./adapters/anthropic-up.js";
 import {
@@ -21,6 +23,10 @@ import {
   isCapabilityRejection,
   isFailoverStatus,
 } from "./adapters/http.js";
+
+export function applyConfig(live, next) {
+  return applyLiveConfig(live, next);
+}
 
 export function resolveProfile(config, body, headers = {}) {
   const headerProfile = headers["x-stingy-profile"];
@@ -35,11 +41,52 @@ export function resolveAgent(headers = {}) {
   return "default";
 }
 
-export function computeCost(provider, usage) {
+export function cliffMultipliers(provider, inputTokens) {
+  const threshold = provider?.longContextThreshold;
+  const nearCliff = Boolean(threshold && Number(inputTokens || 0) > Number(threshold));
+  return {
+    nearCliff,
+    input: nearCliff ? Number(provider.longContextInputMultiplier ?? 2) : 1,
+    output: nearCliff ? Number(provider.longContextOutputMultiplier ?? 2) : 1,
+  };
+}
+
+export function billedUsageParts(usage = {}) {
   const cached = usage.cached || 0;
-  const uncached = Math.max(0, (usage.prompt || 0) - cached);
-  const cachedRate = provider.cachedInputCostPer1M ?? provider.inputCostPer1M ?? 0;
-  return (uncached * (provider.inputCostPer1M || 0) + cached * cachedRate + (usage.completion || 0) * (provider.outputCostPer1M || 0)) / 1_000_000;
+  const cacheWrite = usage.cacheWrite || 0;
+  const prompt = usage.prompt || 0;
+  const uncached = usage.promptIncludesCached === false ? prompt : Math.max(0, prompt - cached);
+  return { uncached, cached, cacheWrite, completion: usage.completion || 0 };
+}
+
+export function cacheRoi(provider, usage) {
+  const inputRate = provider.inputCostPer1M || 0;
+  const cachedReadRate = provider.cachedInputCostPer1M ?? inputRate * (provider.cacheReadMultiplier ?? 0.1);
+  const writeRate = inputRate * (provider.cacheWriteMultiplier ?? 1.25);
+  const cachedTokens = usage.cached || 0;
+  const cacheWriteTokens = usage.cacheWrite || 0;
+  const cacheReadSavingsUsd = (cachedTokens * (inputRate - cachedReadRate)) / 1_000_000;
+  const cacheWritePremiumUsd = (cacheWriteTokens * (writeRate - inputRate)) / 1_000_000;
+  return {
+    cacheReadSavingsUsd,
+    cacheWritePremiumUsd,
+    netCacheRoiUsd: cacheReadSavingsUsd - cacheWritePremiumUsd,
+  };
+}
+
+export function worstCaseInputCost(provider, inputTokens) {
+  const cliff = cliffMultipliers(provider, inputTokens);
+  return ((inputTokens || 0) * (provider.inputCostPer1M || 0) * cliff.input) / 1_000_000;
+}
+
+export function computeCost(provider, usage) {
+  const parts = billedUsageParts(usage);
+  const cliff = cliffMultipliers(provider, (usage.promptIncludesCached === false ? parts.uncached + parts.cached + parts.cacheWrite : usage.prompt) || 0);
+  const inputRate = (provider.inputCostPer1M || 0) * cliff.input;
+  const cachedRate = (provider.cachedInputCostPer1M ?? provider.inputCostPer1M ?? 0) * cliff.input;
+  const writeRate = inputRate * (provider.cacheWriteMultiplier ?? 1.25);
+  const outputRate = (provider.outputCostPer1M || 0) * cliff.output;
+  return (parts.uncached * inputRate + parts.cached * cachedRate + parts.cacheWrite * writeRate + parts.completion * outputRate) / 1_000_000;
 }
 
 export function computeShadow(runtime, rawTokens, outputTokens) {
@@ -52,7 +99,7 @@ function quotaKey(provider) {
 
 export function skipReason(provider, ctx) {
   if (!provider || provider.enabled === false) return "disabled";
-  if (!apiKeyFor(provider) && provider.id !== "ollama-local") return "missing-key";
+  if (!resolveApiKey(provider)) return "missing-key";
   if (ctx.profile.requireVision && !provider.supportsVision) return "vision";
   if (ctx.hasImages && !provider.supportsVision) return "vision";
   if (ctx.hasTools && !provider.supportsTools) return "tools";
@@ -70,24 +117,46 @@ export function skipReason(provider, ctx) {
   if (!provider.isFree) {
     const budget = ctx.profile.dailyBudgetUsd ?? ctx.config.runtime.dailyBudgetDefault;
     if (paidSpendToday(state, ctx.agent, ctx.profileName) >= budget) return "budget";
+    const cap = ctx.profile.maxRequestCostUsd ?? ctx.config.settings?.maxRequestCostUsd;
+    if (cap != null && cap !== "" && worstCaseInputCost(provider, ctx.estimatedTokens) > Number(cap)) return "max-request-cost";
   }
   return null;
 }
 
+export function optimizedSizeFor(config, body, provider, profile) {
+  const optimized = optimizeRequest(body, provider, config.settings || {}, profile, { ...(config.runtime || {}), observePrefix: false });
+  return {
+    optimized,
+    estimatedTokens: estimateInputTokens(optimized.body, 1),
+    bodyBytes: Buffer.byteLength(JSON.stringify(optimized.body)),
+  };
+}
+
 export function selectCandidates(config, body, profile, profileName, agent, state, now = Date.now()) {
   const caps = detectCapabilities(body);
-  const estimatedTokens = estimateInputTokens(body, 1);
-  const bodyBytes = Buffer.byteLength(JSON.stringify(body));
-  const ctx = { config, profile, profileName, agent, state, now, estimatedTokens, bodyBytes, ...caps };
   const selected = [];
   const skipped = [];
   for (const id of profile.waterfall) {
     const provider = providerById(config, id);
+    const sized = provider
+      ? optimizedSizeFor(config, body, provider, profile)
+      : { estimatedTokens: estimateInputTokens(body, 1), bodyBytes: Buffer.byteLength(JSON.stringify(body || {})) };
+    const ctx = {
+      config,
+      profile,
+      profileName,
+      agent,
+      state,
+      now,
+      estimatedTokens: sized.estimatedTokens,
+      bodyBytes: sized.bodyBytes,
+      ...caps,
+    };
     const reason = skipReason(provider, ctx);
     if (reason) skipped.push({ id, reason });
     else selected.push(provider);
   }
-  return { selected, skipped, caps, estimatedTokens };
+  return { selected, skipped, caps, estimatedTokens: estimateInputTokens(body, 1) };
 }
 
 function applyCooldown(state, provider, settings, status, headers, text) {
@@ -97,17 +166,17 @@ function applyCooldown(state, provider, settings, status, headers, text) {
   setCooldown(state, quotaKey(provider), Date.now() + seconds * 1000, provider.resetUtcHour ?? 0);
 }
 
-async function invokeProvider(provider, body, profile, config, stream) {
-  const apiKey = apiKeyFor(provider) || "ollama";
+async function invokeProvider(provider, body, profile, config, stream, signal) {
+  const apiKey = resolveApiKey(provider) || "ollama";
   const timeoutMs = config.settings.requestTimeoutMs || 60000;
-  if (provider.dialect === "gemini") return callGemini(provider, body, { apiKey, timeoutMs, stream });
-  if (provider.dialect === "anthropic") return callAnthropic(provider, body, { apiKey, timeoutMs, stream });
+  if (provider.dialect === "gemini") return callGemini(provider, body, { apiKey, timeoutMs, stream, signal });
+  if (provider.dialect === "anthropic") return callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal });
   const prepared = prepareOpenAIBody(body, provider, profile);
-  let result = await callOpenAI(provider, prepared, { apiKey, timeoutMs, stream });
+  let result = await callOpenAI(provider, prepared, { apiKey, timeoutMs, stream, signal });
   if (stream && result.status === 400 && prepared.stream_options) {
     const retryBody = { ...prepared };
     delete retryBody.stream_options;
-    result = await callOpenAI(provider, retryBody, { apiKey, timeoutMs, stream });
+    result = await callOpenAI(provider, retryBody, { apiKey, timeoutMs, stream, signal });
   } else if (!stream && result.status === 400 && prepared.stream_options) {
     // non-stream path never sends stream_options
   }
@@ -117,7 +186,7 @@ async function invokeProvider(provider, body, profile, config, stream) {
 function normalizeSuccess(provider, result, model) {
   if (provider.dialect === "gemini") return geminiToOpenAI(result.json, model);
   if (provider.dialect === "anthropic") return anthropicToOpenAI(result.json, model);
-  return result.json;
+  return normalizeOpenAIJson(result.json);
 }
 
 function parseSseBlock(block) {
@@ -166,6 +235,7 @@ function sseToOpenAIResponse(provider, sseText, model) {
     const openai = geminiToOpenAI(last || {}, model);
     if (content) openai.choices[0].message.content = content;
     if (toolCalls.length) openai.choices[0].message.tool_calls = toolCalls;
+    captureThoughtSignaturesFromResponse(openai, provider);
     return openai;
   }
   if (provider.dialect === "anthropic") {
@@ -191,7 +261,7 @@ function sseToOpenAIResponse(provider, sseText, model) {
     if (tool.name) {
       message.tool_calls = [{ id: tool.id, type: "function", function: { name: tool.name, arguments: tool.arguments || "{}" } }];
     }
-    return {
+    const assembled = {
       id: state.id || "chatcmpl-anthropic",
       object: "chat.completion",
       created: Math.floor(Date.now() / 1000),
@@ -202,8 +272,13 @@ function sseToOpenAIResponse(provider, sseText, model) {
         completion_tokens: state.usage.completion_tokens,
         total_tokens: state.usage.prompt_tokens + state.usage.completion_tokens,
         prompt_tokens_details: { cached_tokens: state.usage.cached },
+        cache_read_input_tokens: state.usage.cached,
+        cache_creation_input_tokens: state.usage.cacheWrite || 0,
+        anthropic_usage: true,
       },
     };
+    captureThoughtSignaturesFromResponse(assembled, provider);
+    return assembled;
   }
 
   let content = "";
@@ -224,6 +299,8 @@ function sseToOpenAIResponse(provider, sseText, model) {
           if (call.id) toolCalls[idx].id = call.id;
           if (call.function?.name) toolCalls[idx].function.name = call.function.name;
           if (call.function?.arguments) toolCalls[idx].function.arguments += call.function.arguments;
+          if (call.extra_content) toolCalls[idx].extra_content = call.extra_content;
+          if (call.thoughtSignature) toolCalls[idx].thoughtSignature = call.thoughtSignature;
         }
       }
       if (parsed.usage) usage = parsed.usage;
@@ -234,7 +311,7 @@ function sseToOpenAIResponse(provider, sseText, model) {
   toolCalls = toolCalls.filter(Boolean);
   const message = { role: "assistant", content: content || null };
   if (toolCalls.length) message.tool_calls = toolCalls;
-  return {
+  const assembled = {
     id,
     object: "chat.completion",
     created: Math.floor(Date.now() / 1000),
@@ -242,6 +319,8 @@ function sseToOpenAIResponse(provider, sseText, model) {
     choices: [{ index: 0, message, finish_reason: toolCalls.length ? "tool_calls" : "stop" }],
     usage,
   };
+  captureThoughtSignaturesFromResponse(assembled, provider);
+  return assembled;
 }
 
 async function peekStream(stream) {
@@ -263,36 +342,102 @@ function replayStream(first, iterator) {
   };
 }
 
-export async function routeChat({ config, body, headers, log }) {
+function sidecarImagePart(image, source) {
+  if (image && typeof image === "object") return image;
+  if (typeof source === "string" && source.startsWith("data:")) {
+    return { type: "image_url", image_url: { url: source } };
+  }
+  if (typeof source === "string") return { type: "image_url", image_url: { url: source } };
+  return { type: "text", text: "[image unavailable]" };
+}
+
+async function describeImageWithSidecar(config, payload, parentHeaders = {}, signal) {
+  if (String(parentHeaders["x-stingy-sidecar"] || "") === "1") {
+    throw new Error("sidecar recursion blocked");
+  }
+  const source = String(payload?.source || payload?.image?.image_url?.url || payload?.image || "");
+  if (source && !/^data:image\//i.test(source)) {
+    throw new Error("sidecar refuses non-inline image URLs");
+  }
+  const profileName = config.settings?.visionSidecarProfile || "cheap-vision";
+  if (!config.profiles?.[profileName]) throw new Error("vision sidecar profile missing");
+  const image = sidecarImagePart(payload.image, payload.source);
+  const result = await routeChat({
+    config,
+    body: {
+      model: profileName,
+      max_tokens: payload.maxTokens || 300,
+      stream: false,
+      messages: [
+        {
+          role: "user",
+          content: [{ type: "text", text: payload.prompt || DESCRIBE_PROMPT }, image],
+        },
+      ],
+    },
+    headers: {
+      "x-stingy-profile": profileName,
+      "x-stingy-agent": "sidecar",
+      "x-stingy-sidecar": "1",
+      "x-stingy-raw-vision": "1",
+    },
+    log: null,
+    signal,
+  });
+  if (result.status !== 200) throw new Error("sidecar request failed");
+  const description = result.json?.choices?.[0]?.message?.content;
+  const text = typeof description === "string" ? description : Array.isArray(description) ? description.map((part) => part?.text || "").join("\n") : "";
+  if (!text.trim()) throw new Error("empty sidecar description");
+  return { description: text.trim(), sidecarModel: result.provider?.model || profileName };
+}
+
+export async function routeChat({ config, body, headers, log, signal }) {
   const state = loadState();
+  const sidecar = String(headers?.["x-stingy-sidecar"] || "") === "1";
   const { name: profileName, profile } = resolveProfile(config, body, headers);
   const agent = resolveAgent(headers);
   const { selected, skipped, estimatedTokens } = selectCandidates(config, body, profile, profileName, agent, state);
   if (!selected.length) {
     const budgetHit = skipped.some((s) => s.reason === "budget");
+    const costHit = skipped.some((s) => s.reason === "max-request-cost");
     const error = {
-      status: budgetHit ? 429 : 503,
+      status: budgetHit || costHit ? 429 : 503,
       json: {
         error: {
-          message: budgetHit
-            ? "Daily paid budget exceeded and no free provider is available."
-            : "No eligible provider is available for this request.",
-          type: budgetHit ? "budget_exceeded" : "no_provider",
+          message: costHit
+            ? "max_request_cost_exceeded: uncached worst-case input cost exceeds maxRequestCostUsd and no cheaper provider is available."
+            : budgetHit
+              ? "Daily paid budget exceeded and no free provider is available."
+              : "No eligible provider is available for this request.",
+          type: costHit ? "max_request_cost_exceeded" : budgetHit ? "budget_exceeded" : "no_provider",
           skipped,
         },
       },
     };
+    if (budgetHit || costHit) {
+      recordBudgetCap(state, { agent, profile: profileName, skipReasons: skipped });
+    }
+    error.agent = agent;
+    error.profileName = profileName;
     return error;
   }
 
   const rawEstimate = estimateInputTokens(body, 1);
   let lastError = null;
+  const failovers = [];
 
   for (const provider of selected) {
-    const optimized = optimizeRequest(body, provider, config.settings, profile, config.runtime);
+    const optimized = await optimizeRequestAsync(body, provider, config.settings, profile, {
+      ...config.runtime,
+      headers,
+      sidecar: sidecar,
+      skipVisionOffload: sidecar,
+      sidecarDescribe: sidecar ? null : (payload) => describeImageWithSidecar(config, payload, headers, signal),
+    });
     const preparedSize = Buffer.byteLength(JSON.stringify(optimized.body));
     if (provider.maxBodyBytes && preparedSize > provider.maxBodyBytes) {
       lastError = { status: 413, text: "maxBodyBytes exceeded" };
+      failovers.push({ id: provider.id, reason: "max-body" });
       continue;
     }
     const factor = calibrationFactor(state, provider.id);
@@ -302,9 +447,13 @@ export async function routeChat({ config, body, headers, log }) {
     const stream = Boolean(body.stream);
     let result;
     try {
-      result = await invokeProvider(provider, optimized.body, profile, config, stream);
+      result = await invokeProvider(provider, optimized.body, profile, config, stream, signal);
     } catch (err) {
+      if (signal?.aborted || err?.code === "ABORT_ERR") {
+        return { status: 499, json: { error: { message: "client closed request", type: "aborted" } } };
+      }
       lastError = { status: 502, text: err.message };
+      failovers.push({ id: provider.id, reason: "error" });
       continue;
     }
 
@@ -312,11 +461,12 @@ export async function routeChat({ config, body, headers, log }) {
       if (result.status < 200 || result.status >= 300) {
         const text = await readStream(result.stream);
         if (result.status === 429) applyCooldown(state, provider, config.settings, result.status, result.headers, text);
-        if (isFailoverStatus(result.status) || isCapabilityRejection(result.status, text) || result.status === 400) {
+        if (isThoughtSignatureError(result.status, text) || isFailoverStatus(result.status) || isCapabilityRejection(result.status, text) || result.status === 400) {
           lastError = { status: result.status, text };
-          if (result.status === 400 && !isCapabilityRejection(result.status, text) && !/stream_options/i.test(text)) {
+          if (result.status === 400 && !isThoughtSignatureError(result.status, text) && !isCapabilityRejection(result.status, text) && !/stream_options/i.test(text)) {
             return { status: result.status, json: safeError(text) };
           }
+          failovers.push({ id: provider.id, reason: `http-${result.status}` });
           continue;
         }
         return { status: result.status, json: safeError(text) };
@@ -326,6 +476,7 @@ export async function routeChat({ config, body, headers, log }) {
       const firstText = peeked.first.done ? "" : Buffer.from(peeked.first.value).toString("utf8");
       if (!/text\/event-stream|json/i.test(contentType) && !/data:/.test(firstText)) {
         lastError = { status: 502, text: "invalid stream" };
+        failovers.push({ id: provider.id, reason: "invalid-stream" });
         continue;
       }
       return {
@@ -341,34 +492,62 @@ export async function routeChat({ config, body, headers, log }) {
         upstream: replayStream(peeked.first, peeked.iterator),
         dialect: provider.dialect,
         convertChunk: (event, sseState) => convertStreamEvent(provider, event, provider.model, sseState),
+        skipReasons: skipped,
+        failovers,
+        route: routePath(profile.waterfall, skipped, failovers, provider.id),
+        outputStyle: profile.outputStyle || "off",
       };
     }
 
     if (result.status < 200 || result.status >= 300) {
       if (result.status === 429) applyCooldown(state, provider, config.settings, result.status, result.headers, result.text);
-      if (isFailoverStatus(result.status) || isCapabilityRejection(result.status, result.text)) {
+      if (isThoughtSignatureError(result.status, result.text) || isFailoverStatus(result.status) || isCapabilityRejection(result.status, result.text)) {
         lastError = { status: result.status, text: result.text };
+        failovers.push({ id: provider.id, reason: `http-${result.status}` });
         continue;
       }
       if (result.status === 400) return { status: 400, json: safeError(result.text) };
       lastError = { status: result.status, text: result.text };
+      failovers.push({ id: provider.id, reason: `http-${result.status}` });
       continue;
     }
 
     const openai = normalizeSuccess(provider, result, provider.model);
     if (!openai) {
       lastError = { status: 502, text: "invalid json" };
+      failovers.push({ id: provider.id, reason: "invalid-json" });
       continue;
     }
+    captureThoughtSignaturesFromResponse(openai, provider);
     const usage = parseUsage(openai.usage || {});
     if (usage.prompt) updateCalibration(state, provider.id, estimated, usage.prompt);
     const costUsd = computeCost(provider, usage);
     const shadowUsd = computeShadow(config.runtime, rawEstimate, usage.completion);
+    const roi = cacheRoi(provider, usage);
+    const cliff = cliffMultipliers(provider, optimized.forwardedTokens);
     recordCompletion(state, {
       isFree: provider.isFree,
       cachedTokens: usage.cached,
       rawTokens: optimized.rawTokens,
       forwardedTokens: optimized.forwardedTokens,
+      domCuts: optimized.cuts?.dom || 0,
+      base64Cuts: optimized.cuts?.base64 || 0,
+      secretsRedacted: optimized.cuts?.secrets || 0,
+      logNoiseStrippedTokens: optimized.cuts?.logNoiseStrippedTokens || 0,
+      tailDedupTextTokens: optimized.cuts?.tailDedupTextTokens || 0,
+      tailDedupImagesCount: optimized.cuts?.tailDedupImagesCount || 0,
+      imageCacheHits: optimized.cuts?.imageCacheHits || 0,
+      imageCacheMisses: optimized.cuts?.imageCacheMisses || 0,
+      imageTokensSavedEst: optimized.cuts?.imageTokensSavedEst || 0,
+      memorySupersededCount: optimized.cuts?.memorySupersededCount || 0,
+      memoryErrorsCollapsedCount: optimized.cuts?.memoryErrorsCollapsedCount || 0,
+      memorySweepTokensSaved: optimized.cuts?.memorySweepTokensSaved || 0,
+      cacheSkipReason: optimized.cacheSkipReason || "",
+      cacheWriteTokens: usage.cacheWrite || 0,
+      cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
+      cacheWritePremiumUsd: roi.cacheWritePremiumUsd,
+      netCacheRoiUsd: roi.netCacheRoiUsd,
+      nearCliff: cliff.nearCliff,
       costUsd,
       shadowUsd,
       agent,
@@ -377,6 +556,10 @@ export async function routeChat({ config, body, headers, log }) {
       model: provider.model,
       promptTokens: usage.prompt,
       completionTokens: usage.completion,
+      skipReasons: skipped,
+      failovers,
+      route: routePath(profile.waterfall, skipped, failovers, provider.id),
+      outputStyle: profile.outputStyle || "off",
     });
     if (log) {
       log({
@@ -387,6 +570,7 @@ export async function routeChat({ config, body, headers, log }) {
         optimized,
         costUsd,
         shadowUsd,
+        route: routePath(profile.waterfall, skipped, failovers, provider.id),
       });
     }
     return {
@@ -417,15 +601,35 @@ function convertStreamEvent(provider, event, model, sseState) {
   if (!event.data || event.data === "[DONE]") return event.data === "[DONE]" ? { done: true } : null;
   try {
     const parsed = JSON.parse(event.data);
-    if (provider.dialect === "gemini") return { chunk: geminiChunkToOpenAI(parsed, model, sseState) };
+    if (provider.dialect === "gemini") {
+      const chunk = geminiChunkToOpenAI(parsed, model, sseState);
+      captureThoughtSignaturesFromResponse(chunk, provider);
+      return { chunk };
+    }
     if (provider.dialect === "anthropic") {
       const chunk = anthropicSseToOpenAIChunks(parsed, model, sseState);
       return chunk ? { chunk } : null;
     }
+    captureThoughtSignaturesFromResponse(parsed, provider);
     return { chunk: parsed };
   } catch {
     return null;
   }
+}
+
+export function routePath(waterfall, skipped, failovers, winner) {
+  const skipIds = new Set((skipped || []).map((item) => item.id));
+  const failIds = new Set((failovers || []).map((item) => item.id));
+  const path = [];
+  for (const id of waterfall || []) {
+    if (id === winner) {
+      path.push(id);
+      break;
+    }
+    if (skipIds.has(id) || failIds.has(id)) path.push(id);
+  }
+  if (winner && !path.includes(winner)) path.push(winner);
+  return path;
 }
 
 function safeError(text) {
@@ -442,11 +646,31 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   if (parsed.prompt) updateCalibration(state, result.provider.id, result.estimated, parsed.prompt);
   const costUsd = computeCost(result.provider, parsed);
   const shadowUsd = computeShadow(config.runtime, result.rawEstimate, parsed.completion);
+  const roi = cacheRoi(result.provider, parsed);
+  const cliff = cliffMultipliers(result.provider, result.optimized.forwardedTokens);
   recordCompletion(state, {
     isFree: result.provider.isFree,
     cachedTokens: parsed.cached,
     rawTokens: result.optimized.rawTokens,
     forwardedTokens: result.optimized.forwardedTokens,
+    domCuts: result.optimized.cuts?.dom || 0,
+    base64Cuts: result.optimized.cuts?.base64 || 0,
+    secretsRedacted: result.optimized.cuts?.secrets || 0,
+    logNoiseStrippedTokens: result.optimized.cuts?.logNoiseStrippedTokens || 0,
+    tailDedupTextTokens: result.optimized.cuts?.tailDedupTextTokens || 0,
+    tailDedupImagesCount: result.optimized.cuts?.tailDedupImagesCount || 0,
+    imageCacheHits: result.optimized.cuts?.imageCacheHits || 0,
+    imageCacheMisses: result.optimized.cuts?.imageCacheMisses || 0,
+    imageTokensSavedEst: result.optimized.cuts?.imageTokensSavedEst || 0,
+    memorySupersededCount: result.optimized.cuts?.memorySupersededCount || 0,
+    memoryErrorsCollapsedCount: result.optimized.cuts?.memoryErrorsCollapsedCount || 0,
+    memorySweepTokensSaved: result.optimized.cuts?.memorySweepTokensSaved || 0,
+    cacheSkipReason: result.optimized.cacheSkipReason || "",
+    cacheWriteTokens: parsed.cacheWrite || 0,
+    cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
+    cacheWritePremiumUsd: roi.cacheWritePremiumUsd,
+    netCacheRoiUsd: roi.netCacheRoiUsd,
+    nearCliff: cliff.nearCliff,
     costUsd,
     shadowUsd,
     agent: result.agent,
@@ -455,6 +679,10 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     model: result.provider.model,
     promptTokens: parsed.prompt,
     completionTokens: parsed.completion,
+    skipReasons: result.skipReasons,
+    failovers: result.failovers,
+    route: result.route,
+    outputStyle: result.outputStyle || "off",
   });
   if (log) {
     log({
@@ -465,6 +693,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
       optimized: result.optimized,
       costUsd,
       shadowUsd,
+      route: result.route,
     });
   }
   return { usage: parsed, costUsd, shadowUsd };

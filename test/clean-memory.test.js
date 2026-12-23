@@ -1,0 +1,81 @@
+import { describe, it, before, after } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { auditMemoryText, runCleanMemory } from "../src/clean-memory.js";
+
+const SAMPLE = `# Project notes
+
+- Use the local proxy for every coding request.
+- Use the local proxy for every coding request.
+- Use the local proxy for every coding request now.
+- 2024-01-15 shipped the first dashboard.
+- pasted log start
+${"  pasted log line\n".repeat(42).trimEnd()}
+
+## Rules
+- Never leak API keys.
+
+<!-- immutable -->
+- Keep the safety preamble unchanged.
+<!-- /immutable -->
+
+## Scratch
+- Temporary reminder.
+`;
+
+describe("clean-memory", () => {
+  let dir;
+  let file;
+
+  before(() => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-clean-"));
+    file = path.join(dir, "MEMORY.md");
+  });
+
+  after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("detects exact duplicates, near-duplicates, stale dates, and oversized blocks", () => {
+    const audit = auditMemoryText(SAMPLE, { staleDays: 30, now: new Date("2026-12-23T00:00:00Z") });
+    const reasons = audit.findings.map((item) => item.reason);
+    assert.equal(reasons.includes("exact-duplicate"), true);
+    assert.equal(reasons.includes("near-duplicate"), true);
+    assert.equal(reasons.includes("stale-date"), true);
+    assert.equal(reasons.includes("oversized-block"), true);
+    assert.match(audit.findings[0].detail, /re-sent every turn -> ~\d+ tokens per 100-turn session/);
+  });
+
+  it("marks immutable fences and Rules sections as protected", () => {
+    const audit = auditMemoryText(SAMPLE, { staleDays: 30, now: new Date("2026-12-23T00:00:00Z") });
+    const protectedEntries = audit.parsed.entries.filter((entry) => entry.protected).map((entry) => entry.text);
+    assert.equal(protectedEntries.some((text) => text.includes("Never leak API keys.")), true);
+    assert.equal(protectedEntries.some((text) => text.includes("Keep the safety preamble unchanged.")), true);
+    assert.equal(audit.mutableText.includes("Never leak API keys."), false);
+  });
+
+  it("leaves the file untouched on dry-run and writes a backup before --apply", async () => {
+    fs.writeFileSync(file, SAMPLE);
+    const before = fs.readFileSync(file, "utf8");
+    const dry = await runCleanMemory({ file, apply: false, merge: false });
+    assert.equal(dry.wrote, false);
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+
+    const applied = await runCleanMemory({
+      file,
+      apply: true,
+      merge: true,
+      yes: true,
+      mergeFn: async (chunk) => chunk.replace("Temporary reminder.", "Temporary reminder, tightened."),
+    });
+    assert.equal(applied.wrote, true);
+    assert.equal(fs.existsSync(applied.backup), true);
+    assert.equal(fs.readFileSync(applied.backup, "utf8"), before);
+    const next = fs.readFileSync(file, "utf8");
+    assert.match(next, /Temporary reminder, tightened/);
+    assert.match(next, /Never leak API keys/);
+    assert.match(next, /Keep the safety preamble unchanged/);
+  });
+});

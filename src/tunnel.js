@@ -11,7 +11,7 @@ export function cloudflaredInstallHelp() {
 }
 
 export function findCloudflared() {
-  const probe = spawnSync(process.platform === "win32" ? "where" : "which", ["cloudflared"], { encoding: "utf8" });
+  const probe = spawnSync(process.platform === "win32" ? "where" : "which", ["cloudflared"], { encoding: "utf8", shell: false });
   return probe.status === 0;
 }
 
@@ -19,6 +19,7 @@ export function startTunnel(port) {
   return new Promise((resolve, reject) => {
     const child = spawn("cloudflared", ["tunnel", "--url", `http://127.0.0.1:${port}`], {
       stdio: ["ignore", "pipe", "pipe"],
+      shell: false,
     });
     let settled = false;
     const onData = (buf) => {
@@ -49,5 +50,19 @@ export function startTunnel(port) {
 
 export function stopTunnel(child) {
   if (!child || child.killed) return;
-  child.kill("SIGTERM");
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    // Child may already have exited.
+  }
+  const timer = setTimeout(() => {
+    if (!child.killed) {
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Best-effort forced stop.
+      }
+    }
+  }, 2000);
+  if (typeof timer.unref === "function") timer.unref();
 }
