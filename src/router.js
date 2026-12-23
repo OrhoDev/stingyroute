@@ -1,4 +1,4 @@
-import { resolveApiKey, providerById, applyConfig as applyLiveConfig } from "./config.js";
+import { resolveApiKey, providerById } from "./config.js";
 import {
   loadState,
   quotaBucket,
@@ -22,10 +22,6 @@ import {
   looksLikeDailyQuota,
   isCapabilityRejection,
 } from "./adapters/http.js";
-
-export function applyConfig(live, next) {
-  return applyLiveConfig(live, next);
-}
 
 export function resolveProfile(config, body, headers = {}) {
   const headerProfile = headers["x-stingy-profile"];
@@ -214,12 +210,6 @@ function parseSseBlock(block) {
     if (line.startsWith("data:")) data.push(line.slice(5).trim());
   }
   return { event, data: data.join("\n") };
-}
-
-export async function collectSse(stream) {
-  const chunks = [];
-  for await (const piece of stream) chunks.push(piece);
-  return Buffer.concat(chunks).toString("utf8");
 }
 
 export function iterateSse(text) {

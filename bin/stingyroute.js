@@ -3,7 +3,6 @@ import fs from "node:fs";
 import path from "node:path";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
-import { fileURLToPath } from "node:url";
 import {
   loadConfig,
   loadDotEnv,
@@ -22,8 +21,6 @@ import { runSync } from "../src/sync.js";
 import { runAddWizard, runModelsCommand } from "../src/add-provider.js";
 import { runCleanMemory } from "../src/clean-memory.js";
 import { routeChat } from "../src/router.js";
-
-const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -229,6 +226,7 @@ async function cmdStart(args) {
   let tunnel = null;
   if (args.tunnel) {
     tunnel = await startTunnel(config.runtime.port);
+    config.runtime.tunnelHost = new URL(tunnel.url).hostname;
     console.log("\nTunnel ready. Cursor / Grok Build and OpenBot Cloud must use this public URL:");
     console.log(`  Base URL: ${tunnel.url}/v1`);
     console.log(`  Authorization: Bearer ${config.runtime.proxyApiKey}`);
@@ -343,4 +341,3 @@ try {
   process.exit(1);
 }
 
-void ROOT;
