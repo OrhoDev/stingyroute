@@ -318,6 +318,19 @@ describe("production audit regressions", () => {
     assert.equal(pruned.files <= BLOB_MAX_FILES, true);
   });
 
+  it("does not prune a user's old text file from the blob directory", () => {
+    const dir = path.join(home, "user-docs");
+    fs.mkdirSync(dir, { recursive: true });
+    const notes = path.join(dir, "my-notes.txt");
+    fs.writeFileSync(notes, "important");
+    const old = new Date(Date.now() - 30 * 86400000);
+    fs.utimesSync(notes, old, old);
+    writeBlob("hello", dir);
+    pruneBlobs(dir);
+    assert.equal(fs.existsSync(notes), true);
+    assert.equal(fs.readFileSync(notes, "utf8"), "important");
+  });
+
   it("aborts the upstream request when the client disconnects", async () => {
     let upstreamClosed = false;
     const upstream = http.createServer((req, res) => {
