@@ -330,4 +330,21 @@ describe("optimizer", () => {
     );
     assert.doesNotMatch(pageOut.body.messages[1].content, /<script/);
   });
+
+  it("keeps multi-part tool text as separate parts", () => {
+    const parts = [{ type: "text", text: "AAA" }, { type: "text", text: "BBB" }];
+    const out = optimizeRequest(
+      {
+        messages: [
+          { role: "assistant", tool_calls: [{ id: "s1", type: "function", function: { name: "shell", arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "s1", content: parts },
+        ],
+      },
+      { isFree: true, mayLogOrTrain: false, explicitCacheControl: false },
+      { ...settings, singleToolMaxChars: 12000, keepRecentToolMessages: 5, historyTruncation: "off" },
+      { compression: "light" },
+      { blobSpilloverDir: blobDir },
+    );
+    assert.deepEqual(out.body.messages[1].content, parts);
+  });
 });

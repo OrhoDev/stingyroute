@@ -59,6 +59,23 @@ function mapTextContent(content, fn) {
   });
 }
 
+function replaceToolText(content, text) {
+  if (typeof content === "string" || content == null) return text;
+  if (!Array.isArray(content)) return text;
+  const kept = content.filter((part) => !(typeof part === "string" || (part && typeof part === "object" && typeof part.text === "string")));
+  return [{ type: "text", text }, ...kept];
+}
+
+function transformToolParts(content, fn) {
+  if (typeof content === "string" || content == null) return fn(content == null ? "" : content);
+  if (!Array.isArray(content)) return content;
+  return content.map((part) => {
+    if (typeof part === "string") return fn(part);
+    if (part && typeof part === "object" && typeof part.text === "string") return { ...part, text: fn(part.text) };
+    return part;
+  });
+}
+
 export function alignTools(tools) {
   if (!Array.isArray(tools)) return tools;
   return tools
@@ -350,7 +367,7 @@ export function dedupTailMessages(messages, precomputed = {}) {
         ) {
           const replacement = `[Unchanged from earlier turn #${prior.index} — sha256:${hash}]`;
           stats.tailDedupTextTokens += Math.max(0, estimateTokensFromText(cleaned) - estimateTokensFromText(replacement));
-          next[index] = { ...msg, content: typeof msg.content === "string" || msg.content == null ? replacement : mapTextContent(msg.content, () => replacement) };
+          next[index] = { ...msg, content: replaceToolText(msg.content, replacement) };
           stats.referenced.add(prior.index);
         } else if (!prior) {
           seenText.set(hash, { index, stubbed: currentStubbed });
@@ -569,19 +586,23 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
         if (original.length >= DEDUP_MIN_CHARS) textHashes[index] = sha256Hex12(original);
         return msg;
       }
-      let text = compressToolText(original, compression, kind);
-      if (compression === "aggressive" && kind === "web") {
-        const measured = measureCuts(original, text);
-        cuts.dom += measured.dom;
-        cuts.base64 += measured.base64;
-      }
-      const noise = stripLogNoise(text, compression);
-      text = noise.text;
-      cuts.logNoiseStrippedTokens += noise.savedTokens;
+      const cleanPiece = (piece) => {
+        let next = compressToolText(piece, compression, kind);
+        if (compression === "aggressive" && kind === "web") {
+          const measured = measureCuts(piece, next);
+          cuts.dom += measured.dom;
+          cuts.base64 += measured.base64;
+        }
+        const noise = stripLogNoise(next, compression);
+        cuts.logNoiseStrippedTokens += noise.savedTokens;
+        return noise.text;
+      };
+      const content = transformToolParts(msg.content, cleanPiece);
+      const text = contentToText(content);
       cleanedText[index] = text;
       if (text.length >= DEDUP_MIN_CHARS) textHashes[index] = sha256Hex12(text);
       if (text === original) return msg;
-      return { ...msg, content: typeof msg.content === "string" || msg.content == null ? text : mapTextContent(msg.content, () => text) };
+      return { ...msg, content };
     });
   } else if (Array.isArray(body.messages)) {
     body.messages.forEach((msg, index) => {
@@ -626,7 +647,8 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
         const id = spillBlob(original, blobDir);
         text = `${text.slice(0, settings.singleToolMaxChars ?? 12000)}\n[truncated; full raw output saved: blob:${id}]`;
       }
-      return { ...msg, content: typeof msg.content === "string" || msg.content == null ? text : mapTextContent(msg.content, () => text) };
+      if (text === original) return msg;
+      return { ...msg, content: replaceToolText(msg.content, text) };
     });
   }
 
