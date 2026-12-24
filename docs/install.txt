@@ -1,0 +1,124 @@
+StingyRoute setup guide
+=======================
+
+StingyRoute is a standalone, zero-dependency local proxy that sits between your
+coding agent and LLM providers. It keeps prompt prefixes cache-stable, slims
+bulky tool output, and stops identical tool-call loops before they burn quota.
+
+Requirements
+------------
+- Node.js 20 or newer
+- No npm dependencies
+- At least one provider API key (for example OpenRouter, Gemini, Groq, or Anthropic)
+
+1. Get the code
+---------------
+git clone https://github.com/OrhoDev/stingyroute.git
+cd stingyroute
+
+2. Configure
+------------
+node ./bin/stingyroute.js init
+
+"init" asks which mode you want:
+- free-first: use free providers first, fall back to paid when free capacity is gone
+- free-only: hard $0 lock, paid providers are skipped
+- paid-only: stay on the same paid model and send fewer tokens
+
+It writes ~/.stingyroute/.env and ~/.stingyroute/providers.json, enables only the
+providers whose keys you entered, and prints paste-ready client settings.
+Never commit real keys.
+
+3. Start the proxy
+------------------
+node ./bin/stingyroute.js start
+
+Default address: http://127.0.0.1:8787
+Dashboard:       http://127.0.0.1:8787/
+Options:         --port 8787, --host 127.0.0.1, --tunnel, --local
+
+On Windows you can also double-click start-stingyroute.bat.
+
+PROXY_API_KEY
+-------------
+PROXY_API_KEY is only for authenticating clients to the proxy. If it is set,
+/v1/* requires "Authorization: Bearer <PROXY_API_KEY>" or "x-api-key: <PROXY_API_KEY>".
+It is required for --tunnel and for a non-loopback --host.
+
+If no PROXY_API_KEY is set, local clients can send any placeholder value as the key.
+
+4. Point your client at StingyRoute
+-----------------------------------
+Send "auto" (free-first, then paid fallback), "free" (free providers only),
+or a real model name as the model.
+
+Generic OpenAI clients (also Cline, OpenCode, Aider):
+
+  export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+  export OPENAI_API_KEY=<PROXY_API_KEY>
+
+Anthropic clients and Claude Code (both variables are needed, otherwise
+Claude Code stays on OAuth login):
+
+  export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+  export ANTHROPIC_AUTH_TOKEN=<PROXY_API_KEY>
+  export ANTHROPIC_MODEL=auto
+
+Codex CLI (~/.codex/config.toml). Use function tools only; previous_response_id
+and OpenAI-hosted or custom tools return HTTP 400:
+
+  model = "auto"
+  model_provider = "stingyroute"
+
+  [model_providers.stingyroute]
+  name = "StingyRoute"
+  base_url = "http://127.0.0.1:8787/v1"
+  wire_api = "responses"
+  env_key = "STINGYROUTE_API_KEY"
+
+  Set STINGYROUTE_API_KEY to the same value as PROXY_API_KEY.
+
+Cursor / Grok Build: these editors send custom base URL traffic through their
+cloud backend and reject localhost. Run "node ./bin/stingyroute.js start --tunnel"
+(PROXY_API_KEY is mandatory) and paste the printed public tunnel URL and key.
+
+OpenBot Desktop can call http://127.0.0.1:8787/v1 directly. OpenBot Cloud needs
+--tunnel.
+
+5. Hooks and MCP for subscription tools
+---------------------------------------
+Hooks, MCP, and clip never read, store, or forward Claude, Google, OpenAI,
+Cursor, or Copilot login tokens.
+
+Print a paste-ready hook config for one tool:
+
+  node ./bin/stingyroute.js hook --target <name> --print-config
+
+Targets: claude, copilot, cursor, codex, antigravity, gemini-cli
+
+Hook usage: stingyroute hook --target <name> [pre-tool|post-tool]
+
+Print the stdio MCP server config:
+
+  node ./bin/stingyroute.js mcp --print-config
+
+What works per tool:
+- Claude Code: PostToolUse output rewrite and PreToolUse loop deny
+- Claude Desktop: MCP tools only
+- GitHub Copilot: modifiedResult rewrite and loop deny
+- Cursor / Grok Build: MCP output rewrite only
+- Codex CLI: PreToolUse loop deny only
+- Antigravity CLI (agy): PreToolUse loop deny only; pair with stingyroute mcp
+- Gemini CLI (legacy): BeforeTool loop deny only
+- OpenCode: use the stdio MCP server
+- Web chats (Claude.ai, ChatGPT, Gemini): stingyroute clip
+
+6. Useful commands
+------------------
+node ./bin/stingyroute.js stats     spend, cache, and free-tier summary
+node ./bin/stingyroute.js doctor    live 1-token ping of every enabled provider
+node ./bin/stingyroute.js add       add a custom provider endpoint
+node ./bin/stingyroute.js models <providerId-or-baseUrl> [--search <term>]
+
+More detail: README.md in the repository.
+Website: https://orhodev.github.io/stingyroute/

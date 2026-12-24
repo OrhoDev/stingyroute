@@ -77,6 +77,10 @@ let dirty = false;
 let timer = null;
 let flushHooked = false;
 let statePathOverride = null;
+const SAVE_DELAY_MIN_MS = 250;
+const SAVE_DELAY_MAX_MS = 4000;
+const DAY_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
+let saveDelayMs = SAVE_DELAY_MIN_MS;
 
 const PREFIX_TTL_MS = 10 * 60 * 1000;
 const PREFIX_MAX = 500;
@@ -119,6 +123,58 @@ export function markStaticPrefixEnabled(hash) {
 
 export function stateFilePath() {
   return statePathOverride || path.join(stingyHome(), "state.json");
+}
+
+export function stateLockPath() {
+  return path.join(path.dirname(stateFilePath()), "state.lock");
+}
+
+function lockHolderAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    // EPERM means the process exists but belongs to someone else.
+    return err.code === "EPERM";
+  }
+}
+
+// Only one process may write a home folder's state.json. The lock names its holder,
+// so a lock left behind by a crashed process can be replaced.
+export function acquireStateLock() {
+  const file = stateLockPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const fd = fs.openSync(file, "wx");
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      return;
+    } catch (err) {
+      if (err.code !== "EEXIST") throw err;
+    }
+    const holder = Number(fs.readFileSync(file, "utf8").trim());
+    if (holder === process.pid) return;
+    if (lockHolderAlive(holder)) {
+      throw new Error(`Another StingyRoute process (pid ${holder}) is already writing ${stateFilePath()}. Stop it first.`);
+    }
+    try {
+      fs.unlinkSync(file);
+    } catch {
+      // Another process replaced the stale lock first; the retry decides.
+    }
+  }
+  throw new Error(`Could not take the state lock at ${file}.`);
+}
+
+export function releaseStateLock() {
+  const file = stateLockPath();
+  try {
+    if (Number(fs.readFileSync(file, "utf8").trim()) === process.pid) fs.unlinkSync(file);
+  } catch {
+    // No lock, or it is already gone.
+  }
 }
 
 export function setStatePath(file) {
@@ -246,29 +302,46 @@ function writeAtomic(file, data) {
   atomicWriteJson(file, data);
 }
 
+function pruneOldDays(state, now = Date.now()) {
+  if (!state?.days || typeof state.days !== "object" || Array.isArray(state.days)) return;
+  const cutoff = new Date(now - DAY_RETENTION_MS).toISOString().slice(0, 10);
+  for (const key of Object.keys(state.days)) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(key) || key < cutoff) delete state.days[key];
+  }
+}
+
+function armSaveTimer(delay) {
+  timer = setTimeout(() => {
+    timer = null;
+    if (!dirty) return;
+    try {
+      flushStateSync();
+      saveDelayMs = SAVE_DELAY_MIN_MS;
+    } catch {
+      dirty = true;
+      saveDelayMs = Math.min(SAVE_DELAY_MAX_MS, Math.max(SAVE_DELAY_MIN_MS, saveDelayMs * 2));
+      armSaveTimer(saveDelayMs);
+    }
+  }, delay);
+  if (typeof timer.unref === "function") timer.unref();
+}
+
 export function flushStateSync() {
   if (!memory) return;
   if (timer) {
     clearTimeout(timer);
     timer = null;
   }
+  pruneOldDays(memory);
   writeAtomic(stateFilePath(), memory);
   dirty = false;
+  saveDelayMs = SAVE_DELAY_MIN_MS;
 }
 
 export function scheduleSave() {
   dirty = true;
   if (timer) return;
-  timer = setTimeout(() => {
-    timer = null;
-    if (!dirty) return;
-    try {
-      flushStateSync();
-    } catch {
-      dirty = true;
-    }
-  }, 250);
-  if (typeof timer.unref === "function") timer.unref();
+  armSaveTimer(saveDelayMs);
 }
 
 function hookFlush() {
@@ -321,8 +394,9 @@ export function calibrationFactor(state, providerId) {
 
 export function updateCalibration(state, providerId, estimated, actual) {
   if (!estimated || !actual) return;
-  const observed = actual / estimated;
   const prev = calibrationFactor(state, providerId);
+  // `estimated` already includes the current factor, so undo it to observe the true ratio.
+  const observed = (actual / estimated) * prev;
   const next = prev * 0.8 + observed * 0.2;
   state.calibration[providerId] = Math.min(1.8, Math.max(0.6, next));
 }
@@ -379,7 +453,13 @@ export function paidSpendToday(state, agent, profile, now = new Date()) {
 const reservations = { byAgent: new Map(), byProfile: new Map() };
 
 function addReserved(map, key, amount) {
-  map.set(key, (map.get(key) || 0) + amount);
+  const next = (map.get(key) || 0) + amount;
+  if (next <= 0) map.delete(key);
+  else map.set(key, next);
+}
+
+export function reservedBudgetKeyCount() {
+  return reservations.byAgent.size + reservations.byProfile.size;
 }
 
 export function paidRequestInFlight(agent, profile) {
@@ -404,9 +484,15 @@ function pushRecent(state, row) {
   state.recent = state.recent.slice(0, 50);
 }
 
+function safeSpendUsd(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return n;
+}
+
 function addSpend(state, entry, now) {
   const totals = state.totals;
-  const cost = entry.costUsd || 0;
+  const cost = safeSpendUsd(entry.costUsd);
   totals.paidSpendUsd += cost;
   if (entry.costSource === "reported" || entry.costSource === "reconciled") {
     totals.reportedCostUsd = (totals.reportedCostUsd || 0) + cost;
@@ -652,6 +738,7 @@ export function snapshotHealth(state, config, now = Date.now()) {
 export function resetMemoryForTests() {
   memory = null;
   dirty = false;
+  saveDelayMs = SAVE_DELAY_MIN_MS;
   reservations.byAgent.clear();
   reservations.byProfile.clear();
   resetPrefixCache();

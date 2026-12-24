@@ -95,6 +95,58 @@ describe("clean-memory", () => {
     assert.equal(result.nextText.includes("- item one"), false);
   });
 
+  it("leaves sections with secrets unchanged and rejects rewrites that add the redaction marker", async () => {
+    const key = ["sk", "proj", "AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHH1234"].join("-");
+    const mem = path.join(dir, "secret.md");
+    fs.writeFileSync(mem, `# Notes\n\n- deploy token ${key}\n- keep me\n\n## Other\n\n- alpha\n- alpha again\n`);
+    const seen = [];
+    const result = await runCleanMemory({
+      file: mem,
+      merge: true,
+      apply: true,
+      yes: true,
+      mergeFn: async (chunk) => {
+        seen.push(chunk);
+        return chunk.includes("alpha") ? "- alpha" : "- deploy token [REDACTED_SECRET]";
+      },
+    });
+    const after = fs.readFileSync(mem, "utf8");
+    assert.equal(seen.some((chunk) => chunk.includes(key)), false);
+    assert.equal(after.includes(key), true);
+    assert.equal(after.includes("[REDACTED_SECRET]"), false);
+    assert.match(after, /- alpha\n/);
+    assert.equal(result.skippedSecrets, 1);
+    assert.match(result.report, /contain secrets: 1/);
+
+    const echo = path.join(dir, "echo.md");
+    fs.writeFileSync(echo, "# Notes\n\n- plain line\n- plain line two\n");
+    await runCleanMemory({ file: echo, merge: true, apply: true, yes: true, mergeFn: async () => "- [REDACTED_SECRET]" });
+    assert.equal(fs.readFileSync(echo, "utf8").includes("- plain line two"), true);
+  });
+
+  it("shows the report and diff before asking for approval", async () => {
+    fs.writeFileSync(file, SAMPLE);
+    const before = fs.readFileSync(file, "utf8");
+    const order = [];
+    const result = await runCleanMemory({
+      file,
+      apply: true,
+      merge: true,
+      mergeFn: async (chunk) => chunk.replace("Temporary reminder.", "Temporary reminder, tightened."),
+      print: (text) => order.push(`print:${text}`),
+      ask: async () => {
+        order.push("ask");
+        return "n";
+      },
+    });
+    assert.equal(order.at(-1), "ask");
+    assert.equal(order.some((entry) => entry.includes("clean-memory audit")), true);
+    assert.equal(order.some((entry) => entry.includes("Temporary reminder, tightened.")), true);
+    assert.equal(result.shown, true);
+    assert.equal(result.wrote, false);
+    assert.equal(fs.readFileSync(file, "utf8"), before);
+  });
+
   it("does not write when dry-run overrides apply", async () => {
     fs.writeFileSync(file, SAMPLE);
     const before = fs.readFileSync(file, "utf8");

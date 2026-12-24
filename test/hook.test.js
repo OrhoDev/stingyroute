@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createProxyServer } from "../src/server.js";
-import { handleHookEvent } from "../src/hook.js";
+import { handleHookEvent, printHookConfig } from "../src/hook.js";
 import { setStatePath, resetMemoryForTests } from "../src/state.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -120,6 +120,14 @@ describe("hooks", () => {
     });
     assert.equal(result.stdout.modifiedResult.resultType, "success");
     assert.doesNotMatch(result.stdout.modifiedResult.textResultForLlm, /<script/);
+    const failed = handleHookEvent({
+      target: "copilot",
+      event: "post-tool",
+      payload: { toolName: "WebFetch", toolResult: { resultType: "failure", textResultForLlm: html } },
+      config,
+      persistMetrics: false,
+    });
+    assert.equal(failed.stdout.modifiedResult.resultType, "failure");
   });
 
   it("rewrites Cursor MCP text parts independently and ignores built-in Read", () => {
@@ -183,6 +191,29 @@ describe("hooks", () => {
     const gemini = handleHookEvent({ target: "gemini-cli", event: "pre-tool", payload, config, persistMetrics: false });
     assert.equal(gemini.exitCode, 2);
     assert.match(gemini.stderr, /BLOCKED by StingyRoute/);
+  });
+
+  it("counts loop streaks per session and resets them on a different call", () => {
+    fs.rmSync(path.join(home, "hook-loops.json"), { force: true });
+    const call = (session, command) => handleHookEvent({
+      target: "claude",
+      event: "pre-tool",
+      payload: { session_id: session, tool_name: "Bash", tool_input: { command } },
+      config,
+      persistMetrics: false,
+    }).stdout;
+    call("A", "npm test");
+    call("A", "npm test");
+    assert.deepEqual(call("B", "npm test"), {});
+    call("A", "npm test");
+    call("A", "npm test");
+    assert.equal(call("A", "npm test").hookSpecificOutput.permissionDecision, "deny");
+    call("C", "npm test");
+    call("C", "npm test");
+    call("C", "echo edit");
+    assert.deepEqual(call("C", "npm test"), {});
+    const claude = JSON.parse(printHookConfig("claude").split("\n").slice(2).join("\n"));
+    assert.equal(claude.hooks.PreToolUse[0].matcher, "*");
   });
 
   it("fails open on malformed JSON and does not clobber state.json", () => {

@@ -8,7 +8,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { createProxyServer } from "../src/server.js";
 import { setStatePath, resetMemoryForTests, loadState } from "../src/state.js";
-import { validateConfig, loadConfig, applyInitProviderSelection, defaultExamplePath } from "../src/config.js";
+import { validateConfig, loadConfig, applyInitProviderSelection, defaultExamplePath, atomicWriteFile } from "../src/config.js";
 import { isForwardedModelFree, streamFailureReason, effectiveRoutingMode } from "../src/router.js";
 import { prepareOpenAIBody } from "../src/adapters/openai.js";
 import { redactSecrets } from "../src/redact.js";
@@ -382,6 +382,40 @@ describe("audit fixes", () => {
     assert.match(redactSecrets("see src/task-management-dashboard.ts"), /task-management-dashboard/);
   });
 
+  it("rejects a shared quota group whose providers reset at different hours", () => {
+    const make = (hourB) => ({
+      settings: { historyTruncation: "off" },
+      profiles: { auto: { waterfall: ["a"] } },
+      providers: [
+        { id: "a", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", quotaGroup: "g", resetUtcHour: 0 },
+        { id: "b", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", quotaGroup: "g", resetUtcHour: hourB },
+      ],
+    });
+    assert.throws(() => validateConfig(make(12)), /resetUtcHour/);
+    validateConfig(make(0));
+  });
+
+  it("writes through a symlinked file instead of replacing the link", (t) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-link-"));
+    const target = path.join(dir, "real.md");
+    const link = path.join(dir, "CLAUDE.md");
+    fs.writeFileSync(target, "old");
+    try {
+      fs.symlinkSync(target, link, "file");
+    } catch (err) {
+      fs.rmSync(dir, { recursive: true, force: true });
+      t.skip(`symlinks not permitted here: ${err.code}`);
+      return;
+    }
+    try {
+      atomicWriteFile(link, "new");
+      assert.equal(fs.lstatSync(link).isSymbolicLink(), true);
+      assert.equal(fs.readFileSync(target, "utf8"), "new");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it("adds anthropic-paid to init waterfalls and rejects bad modelPrices", () => {
     const example = applyInitProviderSelection(JSON.parse(fs.readFileSync(defaultExamplePath(), "utf8")), { ANTHROPIC_API_KEY: "k" }, {});
     validateConfig(example);
@@ -406,7 +440,7 @@ describe("audit fixes", () => {
       local: false,
       baseUrl: "https://openrouter.ai/api/v1",
       model: "openrouter/free",
-    }, "anthropic/claude-opus-5-5:free"), true);
+    }, "anthropic/claude-opus-5-5:free"), false);
     for (const address of ["192.88.99.1", "fec0::1", "2001:0:4136:e378::1"]) {
       assert.equal(isPrivateAddress(address), true, address);
     }
@@ -572,7 +606,7 @@ describe("audit fixes", () => {
     assert.equal(body.tools, undefined);
     assert.equal(body.tool_choice, undefined);
     assert.equal(isForwardedModelFree({ ...free, local: false }, "meta/llama:online:free"), false);
-    assert.equal(isForwardedModelFree({ ...free, local: false }, "meta/llama:free"), true);
+    assert.equal(isForwardedModelFree({ ...free, local: false }, "meta/llama:free"), false);
   });
 
   it("does not add anthropic-paid to init profiles that already have a usable provider", () => {
@@ -709,6 +743,36 @@ describe("audit fixes", () => {
       await close(proxy);
       await close(bad.server);
       await close(limited.server);
+    }
+  });
+
+  it("refuses a second proxy on the same home and the offline clean-memory fallback while locked", async () => {
+    const lockHome = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-lock-"));
+    const upstream = await startMock((req, res) => jsonOk(res, "ok"));
+    fs.writeFileSync(path.join(lockHome, "providers.json"), JSON.stringify({
+      settings: { historyTruncation: "off" },
+      profiles: { auto: { waterfall: ["paid"] } },
+      providers: [provider("paid", upstream.port, { isFree: true })],
+    }));
+    const env = { ...process.env, STINGYROUTE_HOME: lockHome };
+    const first = spawnSync(process.execPath, ["--input-type=module", "-e", ""], { env });
+    void first;
+    const holder = (await import("node:child_process")).spawn(process.execPath, ["--input-type=module", "-e", `const s = await import(${JSON.stringify(new URL("../src/state.js", import.meta.url).href)}); s.acquireStateLock(); console.log("locked"); setTimeout(() => {}, 10000);`], { env });
+    await new Promise((resolve) => holder.stdout.on("data", resolve));
+    try {
+      const second = spawnSync(process.execPath, [path.join(ROOT, "bin", "stingyroute.js"), "start", "--port", "0"], { env, encoding: "utf8", timeout: 8000 });
+      assert.notEqual(second.status, 0);
+      assert.match(second.stderr, new RegExp(`pid ${holder.pid}`));
+      // A closed port refuses connections, so the merge takes the offline fallback. Never the default port, which may be a real proxy.
+      const closed = http.createServer();
+      const closedPort = await listen(closed);
+      await close(closed);
+      const merge = spawnSync(process.execPath, ["--input-type=module", "-e", `const m = await import(${JSON.stringify(new URL("../bin/stingyroute.js", import.meta.url).href)}); const c = (await import(${JSON.stringify(new URL("../src/config.js", import.meta.url).href)})).loadConfig(); c.runtime.port = ${closedPort}; try { await m.mergeMemoryChunk(c, "chunk", { profile: "auto" }); console.log("merged"); } catch (err) { console.log(err.message); }`], { env, encoding: "utf8", timeout: 8000 });
+      assert.match(merge.stdout, /already writing/);
+    } finally {
+      holder.kill();
+      await close(upstream.server);
+      fs.rmSync(lockHome, { recursive: true, force: true });
     }
   });
 

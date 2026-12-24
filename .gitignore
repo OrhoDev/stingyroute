@@ -6,6 +6,11 @@ providers.json
 state.json
 stats.json
 image-cache.json
+hook-state.json
+hook-loops.json
+openrouter-models.json
+state.lock
+.cursor/
 blobs/
 *.tmp
 *.bak*

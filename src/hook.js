@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { stdin } from "node:process";
+import { fileURLToPath } from "node:url";
 import { DEFAULT_SETTINGS, atomicWriteJson, ensureHome, loadConfig, stingyHome } from "./config.js";
 import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText } from "./optimizer.js";
 
@@ -9,6 +10,10 @@ const TARGETS = new Set(["claude", "copilot", "cursor", "codex", "antigravity", 
 const LOOP_TTL_MS = 5 * 60 * 1000;
 const LOOP_MAX = 200;
 const TEXT_FIELDS = ["stdout", "stderr", "content", "text", "output", "result"];
+const HOOK_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const HOOK_BIN = path.join(HOOK_ROOT, "bin", "stingyroute.js");
+const LOOP_LOCK_WAIT_MS = 8000;
+const LOOP_LOCK_STALE_MS = 15000;
 
 export function hookHomeFile(name) {
   return path.join(stingyHome(), name);
@@ -29,16 +34,113 @@ export function loadHookConfig() {
   }
 }
 
-function readJsonFile(file, fallback) {
+function sleepMs(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
   try {
-    return JSON.parse(fs.readFileSync(file, "utf8"));
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+function stripBom(text) {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+}
+
+function readHookJsonFile(file, fallback) {
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch (err) {
+    if (err.code === "ENOENT") return fallback;
+    throw new Error(`Cannot read ${file}: ${err.message}`);
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(stripBom(text));
   } catch {
-    return fallback;
+    throw new Error(`${file} is damaged. Fix the JSON or move the file aside, then start again.`);
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`${file} is damaged. Fix the JSON or move the file aside, then start again.`);
+  }
+  return parsed;
+}
+
+function withHookLock(lockFile, fn) {
+  ensureHome();
+  const deadline = Date.now() + LOOP_LOCK_WAIT_MS;
+  let fd = null;
+  while (fd == null) {
+    try {
+      fd = fs.openSync(lockFile, "wx");
+      fs.writeFileSync(fd, String(process.pid));
+    } catch (err) {
+      if (fd != null) {
+        try {
+          fs.closeSync(fd);
+        } catch {
+          // The exclusive create succeeded, then the pid write failed.
+        }
+        fd = null;
+        try {
+          fs.unlinkSync(lockFile);
+        } catch {
+          // Another waiter may already have replaced this lock.
+        }
+      }
+      if (err.code !== "EEXIST" && err.code !== "EPERM" && err.code !== "EBUSY" && err.code !== "EACCES") throw err;
+      try {
+        const rawHolder = String(fs.readFileSync(lockFile, "utf8")).trim();
+        const holder = Number(rawHolder);
+        let ageMs = 0;
+        try {
+          ageMs = Date.now() - fs.statSync(lockFile).mtimeMs;
+        } catch {
+          ageMs = LOOP_LOCK_STALE_MS + 1;
+        }
+        const incomplete = !rawHolder || !Number.isInteger(holder) || holder <= 0;
+        const stale = incomplete ? ageMs > LOOP_LOCK_STALE_MS : (!pidAlive(holder) || ageMs > LOOP_LOCK_STALE_MS);
+        if (stale) {
+          try {
+            const again = String(fs.readFileSync(lockFile, "utf8")).trim();
+            if (again === rawHolder) fs.unlinkSync(lockFile);
+          } catch {
+            // The stale lock disappeared before this process removed it.
+          }
+          continue;
+        }
+      } catch {
+        // The lock vanished between EEXIST and the holder read.
+      }
+      if (Date.now() > deadline) throw new Error(`Could not lock ${lockFile}`);
+      sleepMs(10 + Math.floor(Math.random() * 20));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // The descriptor may already be closed.
+    }
+    try {
+      const holder = Number(String(fs.readFileSync(lockFile, "utf8")).trim());
+      if (holder === process.pid) fs.unlinkSync(lockFile);
+    } catch {
+      // No lock, or another process already replaced it.
+    }
   }
 }
 
 export function readHookState() {
-  const parsed = readJsonFile(hookHomeFile("hook-state.json"), {});
+  const parsed = readHookJsonFile(hookHomeFile("hook-state.json"), {});
   return {
     hookCallsCount: Number(parsed.hookCallsCount) || 0,
     hookTokensSaved: Number(parsed.hookTokensSaved) || 0,
@@ -88,24 +190,30 @@ function parseToolArgs(value) {
   }
 }
 
+function resolveToolArgs(value) {
+  if (value === undefined || value === null) return { ok: true, value: {} };
+  if (typeof value === "string" && !value.trim()) return { ok: true, value: {} };
+  return parseToolArgs(value);
+}
+
 export function identifyHookCall(target, payload = {}) {
   const body = payload && typeof payload === "object" ? payload : {};
   if (target === "antigravity" && body.toolCall && typeof body.toolCall === "object") {
     const name = String(body.toolCall.name || "").trim();
-    const args = parseToolArgs(body.toolCall.args);
+    const args = resolveToolArgs(body.toolCall.args);
     if (!name || !args.ok) return null;
     return { name, input: args.value };
   }
   if (target === "copilot") {
     const name = String(body.toolName || body.tool_name || "").trim();
     const raw = body.toolArgs !== undefined ? body.toolArgs : body.tool_input;
-    const args = parseToolArgs(raw);
+    const args = resolveToolArgs(raw);
     if (!name || !args.ok) return null;
     return { name, input: args.value };
   }
   const name = String(body.tool_name || body.toolName || body.tool || "").trim();
   const raw = body.tool_input !== undefined ? body.tool_input : body.toolInput !== undefined ? body.toolInput : body.input;
-  const args = parseToolArgs(raw);
+  const args = resolveToolArgs(raw);
   if (!name || !args.ok) return null;
   return { name, input: args.value };
 }
@@ -114,23 +222,47 @@ function loopHash(toolName, toolInput) {
   return crypto.createHash("sha256").update(`${toolName}\n${canonicalInput(toolInput)}`).digest("hex");
 }
 
-export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.now()) {
+function firstScopeId(...values) {
+  for (const value of values) {
+    const text = String(value ?? "").trim();
+    if (text) return text;
+  }
+  return "";
+}
+
+export function loopScope(payload = {}) {
+  const body = payload && typeof payload === "object" ? payload : {};
+  return firstScopeId(
+    body.session_id,
+    body.sessionId,
+    body.conversation_id,
+    body.conversationId,
+    body.rootConversationId,
+    body.thread_id,
+    body.cwd,
+  );
+}
+
+export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.now(), scope = "") {
   ensureHome();
   const file = hookHomeFile("hook-loops.json");
-  const parsed = readJsonFile(file, { entries: [] });
-  const entries = (Array.isArray(parsed.entries) ? parsed.entries : []).filter((entry) => now - Number(entry.at || 0) <= LOOP_TTL_MS);
-  const hash = loopHash(toolName, toolInput);
-  const threshold = settings.loopThreshold ?? 3;
-  if (!threshold || allowlisted(toolName, settings.loopAllowlist)) {
+  return withHookLock(hookHomeFile("hook-loops.json.lock"), () => {
+    const parsed = readHookJsonFile(file, { entries: [] });
+    const entries = (Array.isArray(parsed.entries) ? parsed.entries : []).filter((entry) => now - Number(entry.at || 0) <= LOOP_TTL_MS);
+    const hash = loopHash(toolName, toolInput);
+    const threshold = settings.loopThreshold ?? 3;
+    if (!threshold || allowlisted(toolName, settings.loopAllowlist)) {
+      atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
+      return { blocked: false, count: 0 };
+    }
+    // Streaks belong to one session, so another session's calls neither extend nor reset them.
+    const last = entries.findLast((entry) => String(entry.scope || "") === scope);
+    let count = 1;
+    if (last && last.hash === hash) count = Number(last.count || 0) + 1;
+    entries.push({ hash, count, at: now, scope });
     atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
-    return { blocked: false, count: 0 };
-  }
-  const last = entries[entries.length - 1];
-  let count = 1;
-  if (last && last.hash === hash) count = Number(last.count || 0) + 1;
-  entries.push({ hash, count, at: now });
-  atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
-  return { blocked: count >= threshold, count };
+    return { blocked: count >= threshold, count };
+  });
 }
 
 function meaningful(rawChars, savedChars, redacted) {
@@ -206,7 +338,7 @@ function copilotOutput(payload, config) {
   const optimized = optimizeString(raw, toolName, config);
   if (!meaningful(optimized.rawChars, optimized.savedChars, optimized.redacted)) return {};
   return {
-    modifiedResult: { resultType: "success", textResultForLlm: optimized.text },
+    modifiedResult: { resultType: payload.toolResult?.resultType || "success", textResultForLlm: optimized.text },
     _stats: { rawChars: optimized.rawChars, savedChars: optimized.savedChars, redacted: optimized.redacted },
   };
 }
@@ -219,11 +351,25 @@ function isCursorMcp(payload) {
   return /^mcp[_:-]/i.test(name) || payload.mcp === true;
 }
 
+function parseCursorToolOutput(raw) {
+  if (typeof raw !== "string") return { ok: true, value: raw };
+  try {
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return { ok: false, value: null };
+    return { ok: true, value: parsed };
+  } catch {
+    return { ok: false, value: null };
+  }
+}
+
 function cursorOutput(payload, config) {
   if (!isCursorMcp(payload)) return {};
   const toolName = payload.tool_name || payload.toolName || "mcp";
-  const raw = payload.tool_output ?? payload.tool_response;
-  if (raw == null) return {};
+  const incoming = payload.tool_output ?? payload.tool_response;
+  if (incoming == null) return {};
+  const parsed = parseCursorToolOutput(incoming);
+  if (!parsed.ok) return {};
+  const raw = parsed.value;
   const stats = { rawChars: 0, savedChars: 0, redacted: false };
   let cleaned;
   if (raw && typeof raw === "object" && Array.isArray(raw.content)) {
@@ -269,7 +415,7 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
       if (persistMetrics) recordHookMetrics({ calls: 1, tokensSaved: 0 });
       return { stdout: {}, exitCode: 0 };
     }
-    const loop = recordHookLoop(identified.name, identified.input, config.settings || DEFAULT_SETTINGS);
+    const loop = recordHookLoop(identified.name, identified.input, config.settings || DEFAULT_SETTINGS, Date.now(), loopScope(payload));
     if (persistMetrics) recordHookMetrics({ calls: 1, tokensSaved: 0 });
     if (!loop.blocked) return { stdout: {}, exitCode: 0 };
     const denied = denyPayload(target, loop.count);
@@ -294,16 +440,25 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
   return { stdout: result, exitCode: 0, stats };
 }
 
+function quoteCliArg(value) {
+  const text = String(value);
+  if (!/[\s"]/u.test(text)) return text;
+  return `"${text.replace(/"/g, '\\"')}"`;
+}
+
+function hookCliCommand(target, event) {
+  return `${quoteCliArg(process.execPath)} ${quoteCliArg(HOOK_BIN)} hook --target ${target} ${event}`;
+}
+
 export function printHookConfig(target) {
-  const command = "stingyroute hook --target " + target;
   const snippets = {
     claude: {
       path: "~/.claude/settings.json",
-      note: "PostToolUse can rewrite tool output. PreToolUse only denies loops. StingyRoute does not rewrite commands with updatedInput, including in auto mode. On Windows without Git Bash the shell tool is PowerShell, so the matcher is Bash|PowerShell. Invoke node directly, not a .cmd or .bat shim.",
+      note: "PostToolUse can rewrite tool output. PreToolUse only denies loops. StingyRoute does not rewrite commands with updatedInput, including in auto mode. The matcher is * so any other tool call resets the loop streak. If your settings still use Bash|PowerShell, change it to *. Invoke node directly, not a .cmd or .bat shim.",
       config: {
         hooks: {
-          PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `${command} post-tool` }] }],
-          PreToolUse: [{ matcher: "Bash|PowerShell", hooks: [{ type: "command", command: `${command} pre-tool` }] }],
+          PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "post-tool") }] }],
+          PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "pre-tool") }] }],
         },
       },
     },
@@ -313,8 +468,8 @@ export function printHookConfig(target) {
       config: {
         version: 1,
         hooks: {
-          postToolUse: [{ type: "command", bash: `${command} post-tool`, powershell: `${command} post-tool` }],
-          preToolUse: [{ type: "command", bash: `${command} pre-tool`, powershell: `${command} pre-tool` }],
+          postToolUse: [{ type: "command", bash: hookCliCommand(target, "post-tool"), powershell: hookCliCommand(target, "post-tool") }],
+          preToolUse: [{ type: "command", bash: hookCliCommand(target, "pre-tool"), powershell: hookCliCommand(target, "pre-tool") }],
         },
       },
     },
@@ -322,9 +477,10 @@ export function printHookConfig(target) {
       path: "~/.cursor/hooks.json",
       note: "updated_mcp_tool_output covers MCP tools only. Built-in Shell and Read are observe-only; use stingyroute mcp for those workflows.",
       config: {
+        version: 1,
         hooks: {
-          postToolUse: [{ command: `${command} post-tool` }],
-          preToolUse: [{ command: `${command} pre-tool` }],
+          postToolUse: [{ command: hookCliCommand(target, "post-tool") }],
+          preToolUse: [{ command: hookCliCommand(target, "pre-tool") }],
         },
       },
     },
@@ -333,7 +489,7 @@ export function printHookConfig(target) {
       note: "Codex rejects updatedToolOutput. Use the PreToolUse loop breaker only, and trust the hook with /hooks.",
       config: {
         hooks: {
-          PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `${command} pre-tool` }] }],
+          PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "pre-tool") }] }],
         },
       },
     },
@@ -342,14 +498,18 @@ export function printHookConfig(target) {
       note: "Antigravity PostToolUse carries no tool output. Use the PreToolUse loop breaker and pair it with stingyroute mcp.",
       config: {
         "stingyroute-loop": {
-          PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: `${command} pre-tool` }] }],
+          PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "pre-tool") }] }],
         },
       },
     },
     "gemini-cli": {
       path: "~/.gemini/settings.json",
       note: "Legacy Gemini CLI BeforeTool loop breaker only. Google moved Free/Pro/Ultra users to Antigravity CLI agy on June 18, 2026.",
-      config: { hooks: { BeforeTool: [{ command: `${command} pre-tool` }] } },
+      config: {
+        hooks: {
+          BeforeTool: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "pre-tool") }] }],
+        },
+      },
     },
   };
   const snippet = snippets[target];

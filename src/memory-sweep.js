@@ -17,11 +17,20 @@ function contentToText(content) {
     .join("\n");
 }
 
+function assignOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function sortKeysDeep(value) {
   if (Array.isArray(value)) return value.map(sortKeysDeep);
   if (!value || typeof value !== "object") return value;
   const out = {};
-  for (const key of Object.keys(value).sort()) out[key] = sortKeysDeep(value[key]);
+  for (const key of Object.keys(value).sort()) assignOwn(out, key, sortKeysDeep(value[key]));
   return out;
 }
 
@@ -179,6 +188,7 @@ export function sweepWorkingMemory(messages, options = {}) {
       if (!newer.call) continue;
       if (!sameToolTarget(older.call, newer.call)) continue;
       if (isFailedToolOutput(next[newer.index])) continue;
+      if (!contentToText(next[newer.index].content).trim()) continue;
       const original = contentToText(next[older.index].content);
       if (!original || original.startsWith("[Superseded by later identical call")) break;
       const hash = archiveBlob(original, blobDir);

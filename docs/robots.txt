@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://orhodev.github.io/stingyroute/sitemap.xml

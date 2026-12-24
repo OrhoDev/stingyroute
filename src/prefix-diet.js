@@ -118,10 +118,19 @@ function looksLikeSchema(node) {
   return ["type", "properties", "items", "$ref", "$schema", "anyOf", "oneOf", "allOf", "enum", "additionalProperties", "prefixItems"].some((key) => Object.prototype.hasOwnProperty.call(node, key));
 }
 
+function assignOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
 function compactSchemaMap(value, options) {
   if (!value || typeof value !== "object" || Array.isArray(value)) return value;
   const out = {};
-  for (const [name, schema] of Object.entries(value)) out[name] = compactSchemaNode(schema, options);
+  for (const [name, schema] of Object.entries(value)) assignOwn(out, name, compactSchemaNode(schema, options));
   return out;
 }
 
@@ -133,22 +142,22 @@ export function compactSchemaNode(node, options = {}) {
   for (const [key, value] of Object.entries(node)) {
     if (schema && METADATA_KEYS.has(key)) continue;
     if (SCHEMA_VALUE_KEYS.has(key)) {
-      out[key] = value;
+      assignOwn(out, key, value);
       continue;
     }
     if (SCHEMA_MAP_KEYS.has(key)) {
-      out[key] = compactSchemaMap(value, options);
+      assignOwn(out, key, compactSchemaMap(value, options));
       continue;
     }
     if (key === "description" && typeof value === "string" && schema) {
       let next = dropEnumBoilerplate(value, node.enum);
       if (options.schemaMaxDescChars) next = trimDescription(next, options.schemaMaxDescChars);
-      out.description = next;
+      assignOwn(out, "description", next);
       continue;
     }
-    out[key] = compactSchemaNode(value, options);
+    assignOwn(out, key, compactSchemaNode(value, options));
   }
-  if (schema && out.strict === true && out.additionalProperties !== false) out.additionalProperties = false;
+  if (schema && out.strict === true && out.additionalProperties !== false) assignOwn(out, "additionalProperties", false);
   return out;
 }
 
@@ -296,7 +305,7 @@ function packValue(value) {
   }
   if (value && typeof value === "object") {
     const out = {};
-    for (const [key, item] of Object.entries(value)) out[key] = packValue(item);
+    for (const [key, item] of Object.entries(value)) assignOwn(out, key, packValue(item));
     return out;
   }
   return value;

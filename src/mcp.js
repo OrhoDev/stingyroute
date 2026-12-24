@@ -338,7 +338,102 @@ function looksSensitiveReviewPath(filePath) {
   const base = (parts[parts.length - 1] || "").toLowerCase();
   if (base === ".env" || base.startsWith(".env.")) return true;
   if (base.endsWith(".pem") || base.endsWith(".key")) return true;
+  if (base === "credentials.json" || base === ".npmrc" || base === ".netrc") return true;
+  if (base.startsWith("id_rsa")) return true;
+  if (base.endsWith(".p12") || base.endsWith(".pfx") || base.endsWith(".jks")) return true;
   return REVIEW_SENSITIVE_BASENAMES.has(base);
+}
+
+function decodeGitPath(raw) {
+  let value = String(raw || "").trim();
+  if (value.startsWith("\"") && value.endsWith("\"") && value.length >= 2) {
+    value = value.slice(1, -1).replace(/\\([0-7]{1,3}|.)/g, (_, esc) => {
+      if (/^[0-7]+$/.test(esc)) return String.fromCharCode(Number.parseInt(esc, 8));
+      if (esc === "n") return "\n";
+      if (esc === "t") return "\t";
+      if (esc === "r") return "\r";
+      return esc;
+    });
+  }
+  if (!value || value === "/dev/null") return "";
+  if (value.startsWith("a/") || value.startsWith("b/")) value = value.slice(2);
+  return value;
+}
+
+function pathsFromDiffGitLine(line) {
+  const rest = String(line || "").slice("diff --git ".length);
+  const paths = [];
+  let index = 0;
+  const readOne = () => {
+    while (rest[index] === " ") index += 1;
+    if (rest[index] === "\"") {
+      let cursor = index + 1;
+      let quoted = "\"";
+      while (cursor < rest.length) {
+        quoted += rest[cursor];
+        if (rest[cursor] === "\\" && cursor + 1 < rest.length) {
+          quoted += rest[cursor + 1];
+          cursor += 2;
+          continue;
+        }
+        if (rest[cursor] === "\"") {
+          cursor += 1;
+          break;
+        }
+        cursor += 1;
+      }
+      index = cursor;
+      return decodeGitPath(quoted);
+    }
+    const start = index;
+    while (index < rest.length && rest[index] !== " ") index += 1;
+    return decodeGitPath(rest.slice(start, index));
+  };
+  paths.push(readOne(), readOne());
+  return paths.filter(Boolean);
+}
+
+function hunkReviewPaths(hunk) {
+  const paths = [];
+  for (const line of String(hunk || "").split(/\r?\n/)) {
+    if (line.startsWith("diff --git ")) paths.push(...pathsFromDiffGitLine(line));
+    else if (line.startsWith("--- ") || line.startsWith("+++ ")) paths.push(decodeGitPath(line.slice(4).split("\t")[0]));
+    else if (line.startsWith("rename from ")) paths.push(decodeGitPath(line.slice("rename from ".length)));
+    else if (line.startsWith("rename to ")) paths.push(decodeGitPath(line.slice("rename to ".length)));
+    else if (line.startsWith("copy from ")) paths.push(decodeGitPath(line.slice("copy from ".length)));
+    else if (line.startsWith("copy to ")) paths.push(decodeGitPath(line.slice("copy to ".length)));
+    if (line.startsWith("@@")) break;
+  }
+  return paths.filter(Boolean);
+}
+
+function splitGitDiffHunks(text) {
+  const src = String(text || "");
+  const starts = [];
+  const header = /^diff --git /gm;
+  let match;
+  while ((match = header.exec(src))) starts.push(match.index);
+  if (!starts.length) return src.trim() ? [src] : [];
+  const hunks = [];
+  if (starts[0] > 0 && src.slice(0, starts[0]).trim()) hunks.push(src.slice(0, starts[0]));
+  for (let i = 0; i < starts.length; i += 1) {
+    hunks.push(src.slice(starts[i], i + 1 < starts.length ? starts[i + 1] : src.length));
+  }
+  return hunks;
+}
+
+function filterSensitiveReviewDiff(text) {
+  const kept = [];
+  let dropped = 0;
+  for (const hunk of splitGitDiffHunks(text)) {
+    const paths = hunkReviewPaths(hunk);
+    if (paths.some((filePath) => looksSensitiveReviewPath(filePath))) {
+      dropped += 1;
+      continue;
+    }
+    kept.push(hunk);
+  }
+  return { text: kept.join(""), dropped };
 }
 
 function loadReviewFile(filePath) {
@@ -400,7 +495,16 @@ function loadReviewGit(target) {
       message: target === "git-staged" ? "review_local: no staged diff" : "review_local: no unstaged diff",
     };
   }
-  return { empty: false, text };
+  const filtered = filterSensitiveReviewDiff(text);
+  if (!filtered.text.trim()) {
+    return {
+      empty: true,
+      message: filtered.dropped
+        ? "review_local: diff contained only sensitive paths"
+        : (target === "git-staged" ? "review_local: no staged diff" : "review_local: no unstaged diff"),
+    };
+  }
+  return { empty: false, text: filtered.text };
 }
 
 function prepareReviewText(raw) {
@@ -504,7 +608,21 @@ export function readBlobSlice({ id, offset = 0, limit = 4000 }, config = loadMcp
   const file = path.resolve(blobDir, `${id}.txt`);
   const relative = path.relative(blobDir, file);
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("read_blob path rejected");
-  const text = fs.readFileSync(file, "utf8");
+  const link = fs.lstatSync(file);
+  if (link.isSymbolicLink()) throw new Error("read_blob path rejected");
+  if (!link.isFile()) throw new Error("read_blob path rejected");
+  let blobDirReal;
+  let fileReal;
+  try {
+    blobDirReal = fs.realpathSync(blobDir);
+    fileReal = fs.realpathSync(file);
+  } catch {
+    throw new Error("read_blob path rejected");
+  }
+  if (pathEscapesRoot(blobDirReal, fileReal)) throw new Error("read_blob path rejected");
+  const realStat = fs.lstatSync(fileReal);
+  if (realStat.isSymbolicLink() || !realStat.isFile()) throw new Error("read_blob path rejected");
+  const text = fs.readFileSync(fileReal, "utf8");
   const start = Math.max(0, Number(offset) || 0);
   const size = Math.min(20000, Math.max(1, Number(limit) || 4000));
   const slice = text.slice(start, start + size);
@@ -581,6 +699,22 @@ export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
 export async function handleMcpMessage(message, config = loadMcpConfig()) {
   if (!message || message.jsonrpc !== "2.0") return null;
   if (message.method === "notifications/initialized" || message.method?.startsWith("notifications/")) return null;
+  if (message.method === "server/discover") {
+    return {
+      jsonrpc: "2.0",
+      id: message.id,
+      result: {
+        resultType: "complete",
+        supportedVersions: ["2026-07-28", "2025-11-25", "2025-03-26"],
+        capabilities: { tools: {} },
+        _meta: {
+          "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.0.0" },
+        },
+        ttlMs: 3600000,
+        cacheScope: "public",
+      },
+    };
+  }
   if (message.method === "initialize") {
     return {
       jsonrpc: "2.0",
@@ -623,6 +757,24 @@ No API keys are printed here. The MCP server reads ~/.stingyroute/.env itself.
 `;
 }
 
+async function processMcpStdinLine(line) {
+  const trimmed = String(line || "").trim();
+  if (!trimmed) return;
+  let message;
+  try {
+    message = JSON.parse(trimmed);
+  } catch {
+    stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`);
+    return;
+  }
+  try {
+    const response = await handleMcpMessage(message);
+    if (response) stdout.write(`${JSON.stringify(response)}\n`);
+  } catch (err) {
+    log(err.message || err);
+  }
+}
+
 export async function runMcpCli(args) {
   if (args.printConfig) {
     stdout.write(printMcpConfig());
@@ -634,17 +786,11 @@ export async function runMcpCli(args) {
     buffer += chunk;
     let index;
     while ((index = buffer.indexOf("\n")) >= 0) {
-      const line = buffer.slice(0, index).trim();
+      const line = buffer.slice(0, index);
       buffer = buffer.slice(index + 1);
-      if (!line) continue;
-      try {
-        const message = JSON.parse(line);
-        const response = await handleMcpMessage(message);
-        if (response) stdout.write(`${JSON.stringify(response)}\n`);
-      } catch (err) {
-        log(err.message || err);
-      }
+      await processMcpStdinLine(line);
     }
   }
+  if (buffer.trim()) await processMcpStdinLine(buffer);
   return 0;
 }

@@ -73,6 +73,35 @@ describe("adapters", () => {
     assert.equal(stripped.reasoning_effort, "high");
   });
 
+  it("translates tool turns with function names, object responses, grouped results, and assistant text", () => {
+    const call = (id, name) => ({ id, type: "function", function: { name, arguments: "{}" } });
+    const out = openaiToGemini(
+      {
+        messages: [
+          { role: "user", content: "go" },
+          { role: "assistant", content: "Reading both.", tool_calls: [call("call_a", "read_file"), call("call_b", "count")] },
+          { role: "tool", tool_call_id: "call_a", content: "[1,2]" },
+          { role: "tool", tool_call_id: "call_b", content: "42" },
+          { role: "assistant", content: null, tool_calls: [call("call_c", "note")] },
+          { role: "tool", tool_call_id: "call_c", content: "plain text" },
+          { role: "tool", tool_call_id: "call_d", name: "named", content: '{"ok":true}' },
+        ],
+      },
+      { dialect: "gemini" },
+    );
+    assert.deepEqual(out.contents[1].parts.map((part) => part.text || part.functionCall.name), ["Reading both.", "read_file", "count"]);
+    assert.equal(out.contents[2].parts.length, 2);
+    assert.deepEqual(out.contents[2].parts.map((part) => part.functionResponse), [
+      { name: "read_file", response: { result: [1, 2] } },
+      { name: "count", response: { result: 42 } },
+    ]);
+    assert.deepEqual(out.contents[3].parts.map((part) => part.functionCall.name), ["note"]);
+    assert.deepEqual(out.contents[4].parts.map((part) => part.functionResponse), [
+      { name: "note", response: { result: "plain text" } },
+      { name: "named", response: { ok: true } },
+    ]);
+  });
+
   it("translates Gemini native JSON, SSE chunks, and tool calls including thoughtSignature", () => {
     const geminiReq = openaiToGemini(
       {
@@ -170,7 +199,7 @@ describe("adapters", () => {
     );
     assert.equal(replay.messages[0].tool_calls[0].extra_content.google.thought_signature, "sig-live-1");
     assert.equal(replay.messages[0].tool_calls[1].extra_content, undefined);
-    assert.equal(replay.messages[0].tool_calls[2].extra_content.google.thought_signature, "skip_thought_signature_validator");
+    assert.equal(replay.messages[0].tool_calls[2].extra_content, undefined);
 
     const preserved = applyThoughtSignatures(
       {
@@ -296,6 +325,24 @@ describe("adapters", () => {
       "claude",
     );
     assert.equal(roundTrip.choices[0].message.content, "hello");
+
+    const textDoc = { type: "document", source: { type: "text", media_type: "text/plain", data: "Revenue was 42." }, title: "Report" };
+    const withDoc = anthropicRequestToOpenAI({ messages: [{ role: "user", content: [textDoc, { type: "text", text: "summarize" }] }] });
+    assert.match(withDoc.messages[0].content, /Report\nRevenue was 42\./);
+    assert.match(withDoc.messages[0].content, /summarize/);
+    const contentDoc = anthropicRequestToOpenAI({ messages: [{ role: "user", content: [{ type: "document", source: { type: "content", content: [{ type: "text", text: "Part one" }] } }] }] });
+    assert.equal(contentDoc.messages[0].content, "Part one");
+    const inResult = anthropicRequestToOpenAI({
+      messages: [
+        { role: "assistant", content: [{ type: "tool_use", id: "t1", name: "read", input: {} }] },
+        { role: "user", content: [{ type: "tool_result", tool_use_id: "t1", content: [textDoc] }] },
+      ],
+    });
+    assert.match(inResult.messages[1].content, /Revenue was 42\./);
+    assert.throws(
+      () => anthropicRequestToOpenAI({ messages: [{ role: "user", content: [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" } }] }] }),
+      (err) => err.status === 400 && /plain-text documents/.test(err.message),
+    );
     assert.equal(roundTrip.usage.prompt_tokens_details.cached_tokens, 1);
     assert.equal(anthropicToOpenAI({ content: [{ type: "text", text: "cut" }], stop_reason: "max_tokens" }, "claude").choices[0].finish_reason, "length");
 
@@ -311,8 +358,8 @@ describe("adapters", () => {
     );
     assert.equal(toolPayload.messages[0].content.some((block) => block.type === "text" && block.text === ""), false);
     assert.equal(toolPayload.messages[1].content[0].cache_control.type, "ephemeral");
-    assert.equal(toolPayload.messages[2].content[0].type, "image");
-    assert.equal(toolPayload.messages[2].content[0].source.url, "https://example.com/a.png");
+    assert.equal(toolPayload.messages[1].content.some((block) => block.type === "image" && block.source?.url === "https://example.com/a.png"), true);
+    assert.equal(toolPayload.messages[2], undefined);
 
     const streamState = {};
     const firstTool = anthropicSseToOpenAIChunks(
@@ -385,5 +432,30 @@ describe("adapters", () => {
       "auto",
     );
     assert.equal(truncated.stop_reason, "max_tokens");
+  });
+
+  it("drops tool calls whose arguments were cut off and reports max_tokens", () => {
+    const call = (id, args) => ({ id, type: "function", function: { name: "write_file", arguments: args } });
+    const cut = openaiResponseToAnthropic(
+      { choices: [{ message: { role: "assistant", content: null, tool_calls: [call("t1", '{"path":"a.txt","content":"hel')] }, finish_reason: "length" }] },
+      "auto",
+    );
+    assert.equal(cut.content.some((block) => block.type === "tool_use"), false);
+    assert.equal(cut.stop_reason, "max_tokens");
+    assert.equal(openaiJsonToAnthropicSse(cut).includes('"tool_use"'), false);
+
+    const mixed = openaiResponseToAnthropic(
+      { choices: [{ message: { role: "assistant", content: null, tool_calls: [call("t1", '{"path":"a.txt"}'), call("t2", '{"path":')] }, finish_reason: "tool_calls" }] },
+      "auto",
+    );
+    assert.deepEqual(mixed.content.map((block) => block.id), ["t1"]);
+    assert.equal(mixed.stop_reason, "tool_use");
+
+    const valid = openaiResponseToAnthropic(
+      { choices: [{ message: { role: "assistant", content: null, tool_calls: [call("t1", ""), call("t2", '{"path":"a.txt"}')] }, finish_reason: "tool_calls" }] },
+      "auto",
+    );
+    assert.deepEqual(valid.content.map((block) => block.input), [{}, { path: "a.txt" }]);
+    assert.equal(valid.stop_reason, "tool_use");
   });
 });

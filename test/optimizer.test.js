@@ -129,7 +129,8 @@ describe("optimizer", () => {
       profile,
       { blobSpilloverDir: blobDir },
     );
-    assert.equal(jsonOut.body.messages[1].content, JSON.stringify({ keep: null, empty: [], n: 1, nested: { b: 2, a: 1 } }));
+    // JSON from a web tool is not a page, so it is left as the tool returned it.
+    assert.equal(jsonOut.body.messages[1].content, json);
 
     const primitive = optimizeRequest(
       { messages: [{ role: "tool", content: "42" }] },
@@ -389,10 +390,52 @@ describe("optimizer", () => {
     assert.equal(tools.some((text) => text === body), true);
   });
 
+  it("strips only a leading think block and keeps later think tags and spacing", () => {
+    const code = 'const re = "<think>"; keepMe(); const end = "</think>";';
+    const run = (content) => optimizeRequest(
+      { messages: [{ role: "user", content: "go" }, { role: "assistant", content }, { role: "user", content: "next" }] },
+      { isFree: false, mayLogOrTrain: false },
+      { ...settings, historyTruncation: "off" },
+      { compression: "off" },
+      { blobSpilloverDir: blobDir },
+    ).body.messages[1].content;
+    assert.equal(run(code), code);
+    assert.equal(run("<think>plan</think>ok"), "ok");
+    assert.equal(run("answer  "), "answer  ");
+    assert.equal(run([{ type: "text", text: code }])[0].text, code);
+  });
+
+  it("cleans full HTML pages from web tools and leaves their other output untouched", () => {
+    const vue = '<template>\n  <!-- card -->\n  <div class="card" style="color:red">{{ title }}</div>\n</template>\n<script>\nexport default {}\n</script>\n';
+    const page = '<!doctype html><html><head><script>track()</script></head><body><div class="x" id="main">Hi</div></body></html>';
+    const run = (tool, content) => optimizeRequest(
+      {
+        messages: [
+          { role: "user", content: "go" },
+          { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: tool, arguments: "{}" } }] },
+          { role: "tool", tool_call_id: "c1", content },
+        ],
+      },
+      { isFree: false, mayLogOrTrain: false },
+      { ...settings, historyTruncation: "off", keepRecentToolMessages: 5, singleToolMaxChars: 12000 },
+      { compression: "aggressive" },
+      { blobSpilloverDir: blobDir },
+    ).body.messages[2].content;
+    assert.equal(run("WebFetch", vue), vue);
+    assert.equal(run("random_pick", page), page);
+    const cleaned = run("WebFetch", page);
+    assert.doesNotMatch(cleaned, /<script/);
+    assert.match(cleaned, /id="main"/);
+  });
+
   it("classifies Read as file and leaves JSX and braces untouched", () => {
     assert.equal(classifyContentKind("Read"), "file");
     assert.equal(classifyContentKind("Bash"), "log");
     assert.equal(classifyContentKind("WebFetch"), "dom");
+    assert.equal(classifyContentKind("browser_snapshot"), "dom");
+    assert.equal(classifyContentKind("fetch_page"), "dom");
+    assert.equal(classifyContentKind("random_pick"), "generic");
+    assert.equal(classifyContentKind("pager_duty"), "generic");
     const source = "export function Card() {\n  return <div className=\"x\">{ok}</div>;\n}\n";
     const out = optimizeText(source, { contentKind: "file", blobDir });
     assert.equal(out.text, source);

@@ -4,6 +4,7 @@ import http from "node:http";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { fileURLToPath } from "node:url";
 import { createProxyServer, listenProxy } from "../src/server.js";
 import { setStatePath, loadState, flushStateSync, resetMemoryForTests, setCooldown } from "../src/state.js";
 import { resetImageCacheForTests, setImageCachePath } from "../src/image-cache.js";
@@ -673,6 +674,106 @@ describe("server", () => {
       });
       assert.equal(saved.status, 200);
       assert.deepEqual(JSON.parse(fs.readFileSync(providersPath, "utf8")).profiles.auto.waterfall, ["first"]);
+    } finally {
+      await close(proxy);
+      await close(upstream.server);
+    }
+  });
+
+  it("POST /api/config turns a null profile budget into the default, not zero", async () => {
+    const upstream = await startMock((req, res) => res.end("{}"));
+    const config = makeConfig(upstream.port, upstream.port, { blobDir });
+    delete config.profiles.auto.dailyBudgetUsd;
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/api/config`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ profiles: { auto: { ...config.profiles.auto, dailyBudgetUsd: null } } }),
+      });
+      const body = await res.json();
+      assert.equal(res.status, 200);
+      assert.equal(body.config.profiles.auto.dailyBudgetUsd, config.runtime.dailyBudgetDefault);
+      const zero = await fetch(`http://127.0.0.1:${port}/api/config`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ profiles: { auto: { ...config.profiles.auto, dailyBudgetUsd: 0 } } }),
+      });
+      assert.equal((await zero.json()).config.profiles.auto.dailyBudgetUsd, 0);
+    } finally {
+      await close(proxy);
+      await close(upstream.server);
+    }
+  });
+
+  it("records an in-flight paid request when the proxy shuts down", async () => {
+    const { spawn } = await import("node:child_process");
+    const stopHome = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-stop-"));
+    const upstream = await startMock((req, res) => {
+      req.resume();
+      setTimeout(() => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1000, completion_tokens: 10 } }));
+      }, 3000);
+    });
+    fs.writeFileSync(path.join(stopHome, "providers.json"), JSON.stringify({
+      settings: { historyTruncation: "off" },
+      profiles: { auto: { waterfall: ["paid"], dailyBudgetUsd: 5 } },
+      providers: [{ id: "paid", dialect: "openai", baseUrl: `http://127.0.0.1:${upstream.port}/v1`, apiKeyEnv: "MOCK_KEY", model: "m", isFree: false, enabled: true, inputCostPer1M: 1, outputCostPer1M: 1 }],
+    }));
+    const probe = http.createServer();
+    const port = await listen(probe);
+    await close(probe);
+    const child = spawn(process.execPath, [path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "stingyroute.js"), "start", "--port", String(port)], {
+      env: { ...process.env, STINGYROUTE_HOME: stopHome, MOCK_KEY: "mock-secret" },
+      stdio: ["ignore", "pipe", "inherit", "ipc"],
+    });
+    try {
+      await new Promise((resolve) => child.stdout.on("data", (chunk) => { if (String(chunk).includes("listening")) resolve(); }));
+      const pending = fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hi" }] }),
+      }).catch(() => null);
+      await new Promise((resolve) => setTimeout(resolve, 500));
+      child.send("stingyroute:shutdown");
+      await new Promise((resolve) => child.on("exit", resolve));
+      await pending;
+      const state = JSON.parse(fs.readFileSync(path.join(stopHome, "state.json"), "utf8"));
+      assert.equal(state.totals.paidSpendUsd > 0, true);
+      assert.equal(state.recent[0].status, "failed");
+    } finally {
+      if (child.exitCode == null) child.kill();
+      await close(upstream.server);
+      fs.rmSync(stopHome, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects PDF documents on /v1/messages with an Anthropic 400 error", async () => {
+    let hits = 0;
+    const upstream = await startMock((req, res) => {
+      hits += 1;
+      res.end("{}");
+    });
+    const proxy = createProxyServer(makeConfig(upstream.port, upstream.port, { blobDir }));
+    const port = await listen(proxy);
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/v1/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "auto",
+          max_tokens: 16,
+          messages: [{ role: "user", content: [{ type: "document", source: { type: "base64", media_type: "application/pdf", data: "JVBERi0=" } }, { type: "text", text: "summarize" }] }],
+        }),
+      });
+      const body = await res.json();
+      assert.equal(res.status, 400);
+      assert.equal(body.type, "error");
+      assert.equal(body.error.type, "invalid_request_error");
+      assert.match(body.error.message, /plain-text documents/);
+      assert.equal(hits, 0);
     } finally {
       await close(proxy);
       await close(upstream.server);
