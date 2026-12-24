@@ -123,9 +123,11 @@ describe("wave 4 glue", () => {
   });
 
   it("L26 and M4 README match Origin and :free suffix rules", () => {
-    const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
-    assert.match(readme, /Origin[\s\S]{0,200}all routes/i);
-    assert.match(readme, /allowArbitraryFreeSuffix/);
-    assert.match(readme, /invented `:free`|arbitrary `:free`|:free` suffix is free only/i);
+    // The detailed docs live on the docs site, so the Origin and :free rules are checked there.
+    // The docs are HTML, so the :free patterns also accept <code> tags around the suffix.
+    const docs = fs.readFileSync(path.join(ROOT, "docs", "docs.html"), "utf8");
+    assert.match(docs, /Origin[\s\S]{0,200}all routes/i);
+    assert.match(docs, /allowArbitraryFreeSuffix/);
+    assert.match(docs, /invented (?:`|<code>)?:free|arbitrary (?:`|<code>)?:free|(?:`|<code>)?:free(?:`|<\/code>)? suffix is free only/i);
   });
 });
