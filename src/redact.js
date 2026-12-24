@@ -27,3 +27,10 @@ export function redactSecrets(text) {
   AWS_SECRET.lastIndex = 0;
   return out.replace(AWS_SECRET, "$1[REDACTED_SECRET]");
 }
+
+// Logs and error messages never need a token, so scrub any bearer value, however short.
+export function redactLogText(text) {
+  return redactSecrets(text)
+    .replace(/\bBearer\s+(?!\[REDACTED)[^\s"',;]+/gi, "Bearer [REDACTED_SECRET]")
+    .replace(/sk-ant-oat[A-Za-z0-9_-]*/g, "[REDACTED_SECRET]");
+}
