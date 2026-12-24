@@ -151,9 +151,17 @@ function processStartToken(pid) {
         { encoding: "utf8", timeout: 4000, windowsHide: true },
       ).trim();
     }
-    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
-    const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
-    return start || "";
+    if (process.platform === "linux") {
+      const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+      const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+      return start || "";
+    }
+    // macOS and other Unix systems have no /proc; the ps start time identifies the process.
+    return execFileSync("ps", ["-o", "lstart=", "-p", String(pid)], {
+      encoding: "utf8",
+      timeout: 4000,
+      env: { ...process.env, LC_ALL: "C" },
+    }).trim();
   } catch {
     return "";
   }
