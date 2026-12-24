@@ -4,7 +4,7 @@ import crypto from "node:crypto";
 import { stdin } from "node:process";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_SETTINGS, atomicWriteJson, ensureHome, loadConfig, stingyHome } from "./config.js";
-import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText } from "./optimizer.js";
+import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText, redactSecrets } from "./optimizer.js";
 
 const TARGETS = new Set(["claude", "copilot", "cursor", "codex", "antigravity", "gemini-cli"]);
 const LOOP_TTL_MS = 5 * 60 * 1000;
@@ -49,7 +49,17 @@ function pidAlive(pid) {
 }
 
 function stripBom(text) {
-  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text;
+  const value = String(text || "");
+  return value.charCodeAt(0) === 0xfeff ? value.slice(1) : value;
+}
+
+function assignOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
 }
 
 function readHookJsonFile(file, fallback) {
@@ -281,6 +291,19 @@ function optimizeString(text, toolName, config) {
   });
 }
 
+function redactNested(value, stats) {
+  if (typeof value === "string") {
+    const cleaned = redactSecrets(value);
+    if (cleaned !== value) stats.redacted = true;
+    return cleaned;
+  }
+  if (Array.isArray(value)) return value.map((item) => redactNested(item, stats));
+  if (!value || typeof value !== "object") return value;
+  const next = {};
+  for (const key of Object.keys(value)) assignOwn(next, key, redactNested(value[key], stats));
+  return next;
+}
+
 function slimValue(value, toolName, config, stats) {
   if (typeof value === "string") {
     const optimized = optimizeString(value, toolName, config);
@@ -292,17 +315,35 @@ function slimValue(value, toolName, config, stats) {
   if (Array.isArray(value)) {
     return value.map((part) => {
       if (typeof part === "string") return slimValue(part, toolName, config, stats);
-      if (part && typeof part === "object" && typeof part.text === "string") {
-        return { ...part, text: slimValue(part.text, toolName, config, stats) };
+      if (part && typeof part === "object") {
+        const next = {};
+        for (const key of Object.keys(part)) {
+          assignOwn(
+            next,
+            key,
+            key === "text" && typeof part.text === "string"
+              ? slimValue(part.text, toolName, config, stats)
+              : redactNested(part[key], stats),
+          );
+        }
+        return next;
       }
       return part;
     });
   }
   if (!value || typeof value !== "object") return value;
-  const next = { ...value };
-  for (const field of TEXT_FIELDS) {
-    if (typeof next[field] === "string") next[field] = slimValue(next[field], toolName, config, stats);
-    else if (Array.isArray(next[field])) next[field] = slimValue(next[field], toolName, config, stats);
+  const next = {};
+  const compressed = new Set(TEXT_FIELDS);
+  for (const key of Object.keys(value)) {
+    let copied = value[key];
+    if (compressed.has(key)) {
+      if (typeof copied === "string") copied = slimValue(copied, toolName, config, stats);
+      else if (Array.isArray(copied)) copied = slimValue(copied, toolName, config, stats);
+      else if (copied && typeof copied === "object") copied = redactNested(copied, stats);
+    } else {
+      copied = redactNested(copied, stats);
+    }
+    assignOwn(next, key, copied);
   }
   if (stats.redacted && Object.prototype.hasOwnProperty.call(next, "uncutOutputNote")) delete next.uncutOutputNote;
   return next;
@@ -372,19 +413,7 @@ function cursorOutput(payload, config) {
   const raw = parsed.value;
   const stats = { rawChars: 0, savedChars: 0, redacted: false };
   let cleaned;
-  if (raw && typeof raw === "object" && Array.isArray(raw.content)) {
-    cleaned = {
-      ...raw,
-      content: raw.content.map((part) => {
-        if (part && typeof part === "object" && typeof part.text === "string") {
-          return { ...part, text: slimValue(part.text, toolName, config, stats) };
-        }
-        return part;
-      }),
-    };
-  } else {
-    cleaned = slimValue(raw, toolName, config, stats);
-  }
+  cleaned = slimValue(raw, toolName, config, stats);
   if (!meaningful(stats.rawChars, stats.savedChars, stats.redacted)) return {};
   return { updated_mcp_tool_output: cleaned, _stats: stats };
 }
@@ -407,16 +436,24 @@ function denyPayload(target, count) {
   return { exitCode: 2, stderr: reason, stdout: "" };
 }
 
+function persistHookMetrics(args) {
+  try {
+    recordHookMetrics(args);
+  } catch {
+    // A metrics write must not override a loop-breaker deny or a successful rewrite.
+  }
+}
+
 export function handleHookEvent({ target, event, payload, config = loadHookConfig(), persistMetrics = true }) {
   if (!TARGETS.has(target)) throw new Error(`Unknown hook target: ${target}`);
   if (event === "pre-tool") {
     const identified = identifyHookCall(target, payload);
     if (!identified) {
-      if (persistMetrics) recordHookMetrics({ calls: 1, tokensSaved: 0 });
+      if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
       return { stdout: {}, exitCode: 0 };
     }
     const loop = recordHookLoop(identified.name, identified.input, config.settings || DEFAULT_SETTINGS, Date.now(), loopScope(payload));
-    if (persistMetrics) recordHookMetrics({ calls: 1, tokensSaved: 0 });
+    if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
     if (!loop.blocked) return { stdout: {}, exitCode: 0 };
     const denied = denyPayload(target, loop.count);
     if (target === "gemini-cli") return denied;
@@ -424,7 +461,7 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
   }
   if (event !== "post-tool") return { stdout: {}, exitCode: 0 };
   if (target === "codex" || target === "antigravity" || target === "gemini-cli") {
-    if (persistMetrics) recordHookMetrics({ calls: 1, tokensSaved: 0 });
+    if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
     return { stdout: {}, exitCode: 0 };
   }
   let result = {};
@@ -435,7 +472,7 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
   if (stats) delete result._stats;
   if (persistMetrics) {
     const saved = stats ? estimateTokensFromText("x".repeat(stats.savedChars)) : 0;
-    recordHookMetrics({ calls: 1, tokensSaved: saved });
+    persistHookMetrics({ calls: 1, tokensSaved: saved });
   }
   return { stdout: result, exitCode: 0, stats };
 }
@@ -446,8 +483,33 @@ function quoteCliArg(value) {
   return `"${text.replace(/"/g, '\\"')}"`;
 }
 
-function hookCliCommand(target, event) {
-  return `${quoteCliArg(process.execPath)} ${quoteCliArg(HOOK_BIN)} hook --target ${target} ${event}`;
+function quoteBashArg(value) {
+  const text = String(value);
+  if (text && !/[^A-Za-z0-9_./:=+-]/u.test(text)) return text;
+  return `'${text.replace(/'/g, `'\\''`)}'`;
+}
+
+function quotePowerShellArg(value) {
+  return `"${String(value).replace(/`/g, "``").replace(/\$/g, "`$").replace(/"/g, '`"')}"`;
+}
+
+function defaultHookShell() {
+  return process.platform === "win32" ? "powershell" : "cmd";
+}
+
+function hookCliCommand(target, event, shell = defaultHookShell()) {
+  const tail = `hook --target ${target} ${event}`;
+  if (shell === "powershell") {
+    return `& ${quotePowerShellArg(process.execPath)} ${quotePowerShellArg(HOOK_BIN)} ${tail}`;
+  }
+  if (shell === "bash") {
+    return `${quoteBashArg(process.execPath)} ${quoteBashArg(HOOK_BIN)} ${tail}`;
+  }
+  return `${quoteCliArg(process.execPath)} ${quoteCliArg(HOOK_BIN)} ${tail}`;
+}
+
+function cursorHookShell() {
+  return process.platform === "win32" ? "powershell" : "bash";
 }
 
 export function printHookConfig(target) {
@@ -468,8 +530,8 @@ export function printHookConfig(target) {
       config: {
         version: 1,
         hooks: {
-          postToolUse: [{ type: "command", bash: hookCliCommand(target, "post-tool"), powershell: hookCliCommand(target, "post-tool") }],
-          preToolUse: [{ type: "command", bash: hookCliCommand(target, "pre-tool"), powershell: hookCliCommand(target, "pre-tool") }],
+          postToolUse: [{ type: "command", bash: hookCliCommand(target, "post-tool", "bash"), powershell: hookCliCommand(target, "post-tool", "powershell") }],
+          preToolUse: [{ type: "command", bash: hookCliCommand(target, "pre-tool", "bash"), powershell: hookCliCommand(target, "pre-tool", "powershell") }],
         },
       },
     },
@@ -479,8 +541,8 @@ export function printHookConfig(target) {
       config: {
         version: 1,
         hooks: {
-          postToolUse: [{ command: hookCliCommand(target, "post-tool") }],
-          preToolUse: [{ command: hookCliCommand(target, "pre-tool") }],
+          postToolUse: [{ command: hookCliCommand(target, "post-tool", cursorHookShell()) }],
+          preToolUse: [{ command: hookCliCommand(target, "pre-tool", cursorHookShell()) }],
         },
       },
     },
@@ -534,7 +596,7 @@ export async function runHookCli(args) {
   try {
     if (!TARGETS.has(target)) throw new Error("missing --target");
     const raw = await readStdin();
-    const payload = JSON.parse(raw || "{}");
+    const payload = JSON.parse(stripBom(raw) || "{}");
     const result = handleHookEvent({ target, event, payload });
     if (result.stderr) process.stderr.write(`${result.stderr}\n`);
     if (result.stdout !== "") process.stdout.write(`${JSON.stringify(result.stdout)}\n`);

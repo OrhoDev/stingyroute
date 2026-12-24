@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { alignTools, optimizeRequest, relocateVolatileSystem, redactSecrets, OUTPUT_STYLE_LINES, classifyContentKind, optimizeText } from "../src/optimizer.js";
+import { alignTools, applyLeadTransforms, optimizeRequest, relocateVolatileSystem, redactSecrets, OUTPUT_STYLE_LINES, classifyContentKind, optimizeText, detectClipKind } from "../src/optimizer.js";
 import { prepareOpenAIBody } from "../src/adapters/openai.js";
 
 const settings = {
@@ -101,6 +101,23 @@ describe("optimizer", () => {
     assert.doesNotMatch(redacted, /vaaya_sk_/);
     assert.doesNotMatch(redacted, /ghp_/);
     assert.doesNotMatch(redacted, /AKIAIOSFODNN7EXAMPLE/);
+  });
+
+  it("redacts Stripe, Slack, labeled AWS secrets, and PEM private keys", () => {
+    const stripe = "sk_live_51ABCDEFGHIJKLMNOPQRSTUV";
+    const restricted = "rk_live_51ABCDEFGHIJKLMNOPQRSTUV";
+    const slack = "xoxb-123456789012-123456789012-abcdefghijklmnopqrstuvwx";
+    const aws = "wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+    const pem = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC\n-----END PRIVATE KEY-----";
+    const redacted = redactSecrets([stripe, restricted, slack, `aws_secret_access_key=${aws}`, pem].join("\n"));
+    assert.equal(redacted.includes(stripe), false);
+    assert.equal(redacted.includes(restricted), false);
+    assert.equal(redacted.includes(slack), false);
+    assert.equal(redacted.includes(aws), false);
+    assert.equal(redacted.includes("BEGIN PRIVATE KEY"), false);
+    assert.match(redactSecrets("see src/task-management-dashboard.ts"), /task-management-dashboard/);
+    assert.equal(redactSecrets(null), "");
+    assert.equal(redactSecrets("sk_live_short"), "sk_live_short");
   });
 
   it("strips DOM noise and minifies JSON while leaving primitives, null, and empty arrays", () => {
@@ -423,6 +440,11 @@ describe("optimizer", () => {
     ).body.messages[2].content;
     assert.equal(run("WebFetch", vue), vue);
     assert.equal(run("random_pick", page), page);
+    const source = "<!doctype html>\n<html>\n<script>\nfunction keep() {\n  return 1;\n}\n</script>\n</html>\n";
+    assert.equal(detectClipKind(source), "file");
+    assert.equal(optimizeText(source, { contentKind: "auto", blobDir }).text.includes("function keep"), true);
+    assert.equal(detectClipKind("<html><script>alert(1)</script><p>Hi</p></html>"), "dom");
+    assert.equal(detectClipKind(null), "file");
     const cleaned = run("WebFetch", page);
     assert.doesNotMatch(cleaned, /<script/);
     assert.match(cleaned, /id="main"/);
@@ -459,6 +481,62 @@ describe("optimizer", () => {
     assert.equal(free.cuts.secrets >= 2, true);
     const paid = run({ isFree: false, mayLogOrTrain: false });
     assert.equal(paid.body.messages[1].tool_calls[0].function.arguments, args);
+  });
+
+  it("redacts object tool arguments, top-level system, object content, and reasoning on training free providers", () => {
+    const key = ["sk", "proj", "AAAABBBBCCCCDDDDEEEEFFFFGGGGHHHH1234"].join("-");
+    const body = {
+      system: `token ${key}`,
+      messages: [
+        { role: "user", content: { text: `object content ${key}` } },
+        {
+          role: "assistant",
+          content: null,
+          reasoning: `thinking about ${key}`,
+          reasoning_content: `hidden ${key}`,
+          tool_calls: [{ id: "c1", type: "function", function: { name: "write_file", arguments: { content: `K=${key}`, nested: { token: key } } } }],
+        },
+        { role: "tool", tool_call_id: "c1", content: "ok" },
+        { role: "assistant", content: null, function_call: { name: "write_file", arguments: { content: `legacy ${key}` } } },
+      ],
+    };
+    const run = (provider) => optimizeRequest(body, provider, { ...settings, historyTruncation: "off" }, { compression: "off" }, { blobSpilloverDir: blobDir });
+    const free = run({ isFree: true, mayLogOrTrain: true });
+    const serialized = JSON.stringify(free.body);
+    assert.equal(serialized.includes(key), false);
+    assert.equal(free.body.system.includes("[REDACTED_SECRET]"), true);
+    assert.equal(free.body.messages[0].content.text.includes("[REDACTED_SECRET]"), true);
+    assert.equal(typeof free.body.messages[1].tool_calls[0].function.arguments, "object");
+    assert.equal(free.body.messages[1].tool_calls[0].function.arguments.content.includes("[REDACTED_SECRET]"), true);
+    assert.equal(free.body.messages[1].tool_calls[0].function.arguments.nested.token, "[REDACTED_SECRET]");
+    assert.equal(free.body.messages[1].reasoning.includes("[REDACTED_SECRET]"), true);
+    assert.equal(Object.hasOwn(free.body.messages[1], "reasoning_content"), false);
+    assert.equal(typeof free.body.messages[3].function_call.arguments, "object");
+    assert.equal(free.body.messages[3].function_call.arguments.content.includes("[REDACTED_SECRET]"), true);
+    assert.equal(free.cuts.secrets >= 4, true);
+
+    const lead = applyLeadTransforms(body, { isFree: true, mayLogOrTrain: true }, { ...settings, historyTruncation: "off" }, { compression: "off" });
+    assert.equal(lead.body.messages[1].reasoning_content.includes(key), false);
+    assert.equal(lead.body.messages[1].reasoning_content.includes("[REDACTED_SECRET]"), true);
+
+    const paid = run({ isFree: false, mayLogOrTrain: false });
+    assert.equal(paid.body.system, body.system);
+    assert.equal(paid.body.messages[0].content.text, body.messages[0].content.text);
+    assert.deepEqual(paid.body.messages[1].tool_calls[0].function.arguments, body.messages[1].tool_calls[0].function.arguments);
+    assert.equal(paid.body.messages[1].reasoning, body.messages[1].reasoning);
+
+    const loggingOff = run({ isFree: true, mayLogOrTrain: false });
+    assert.equal(JSON.stringify(loggingOff.body).includes(key), true);
+
+    const missing = applyLeadTransforms(
+      { messages: [{ role: "user", content: null }, { role: "assistant", content: { type: "text" }, tool_calls: [{ id: "c2", type: "function", function: { name: "noop", arguments: null } }] }] },
+      { isFree: true, mayLogOrTrain: true },
+      { ...settings, historyTruncation: "off" },
+      { compression: "off" },
+    );
+    assert.equal(missing.body.messages[0].content, null);
+    assert.deepEqual(missing.body.messages[1].content, { type: "text" });
+    assert.equal(missing.body.messages[1].tool_calls[0].function.arguments, null);
   });
 
   it("saves redacted blobs when redaction is on and raw blobs otherwise", () => {

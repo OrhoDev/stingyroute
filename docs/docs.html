@@ -368,7 +368,7 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
         <li>Binds to <code>127.0.0.1</code> unless you override <code>--host</code>.</li>
         <li>When <code>--tunnel</code> is off and the bind address is loopback, <code>Host</code> must be loopback (<code>127.0.0.1</code>, <code>localhost</code>, <code>[::1]</code>, or <code>::ffff:127.0.0.1</code>) or the proxy returns HTTP 403.</li>
         <li>A non-loopback <code>--host</code> requires <code>PROXY_API_KEY</code>.</li>
-        <li>Browser <code>Origin</code> values other than localhost / <code>127.0.0.1</code> / <code>[::1]</code> get HTTP 403 on all routes.</li>
+        <li>Browser <code>Origin</code> values other than localhost / <code>127.0.0.1</code> / <code>[::1]</code> get HTTP 403 on all routes. In tunnel mode, a browser Origin whose host matches the configured tunnel host (<code>config.runtime.tunnelHost</code>) is also allowed.</li>
         <li><code>--tunnel</code> requires <code>PROXY_API_KEY</code> and protects <code>/</code>, <code>/health</code>, <code>/api/balances</code>, <code>/v1/*</code>, and <code>/messages</code>.</li>
         <li>Request bodies larger than 15 MB return HTTP 413.</li>
         <li>API keys and Authorization headers are not written to request logs. <code>stingyroute start --tunnel</code> prints the proxy key once so you can paste it into the client.</li>

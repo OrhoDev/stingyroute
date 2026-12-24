@@ -338,6 +338,7 @@ export async function mergeMemoryChunk(config, chunk, options) {
     const res = await fetch(`http://127.0.0.1:${config.runtime.port || 8787}/v1/chat/completions`, {
       method: "POST",
       headers,
+      signal: AbortSignal.timeout(config.settings?.requestTimeoutMs || 60000),
       body: JSON.stringify({
         model: profileName,
         max_tokens: 1200,

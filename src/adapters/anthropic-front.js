@@ -41,13 +41,64 @@ function textOf(content) {
 function imageUrlPart(part) {
   if (part?.type !== "image") return null;
   if (!part.source) throw unsupportedImage(part);
+  let image = null;
   if (part.source.type === "base64" && part.source.data) {
-    return { type: "image_url", image_url: { url: `data:${part.source.media_type || "image/png"};base64,${part.source.data}` } };
+    image = { type: "image_url", image_url: { url: `data:${part.source.media_type || "image/png"};base64,${part.source.data}` } };
+  } else if (part.source.type === "url" && part.source.url) {
+    image = { type: "image_url", image_url: { url: part.source.url } };
+  } else {
+    throw unsupportedImage(part);
   }
-  if (part.source.type === "url" && part.source.url) {
-    return { type: "image_url", image_url: { url: part.source.url } };
+  if (part.cache_control) image.cache_control = part.cache_control;
+  return image;
+}
+
+function emptyCacheControl() {
+  return Object.assign(new Error("cache_control requires a surviving content block"), { status: 400 });
+}
+
+function attachCacheControl(block, cacheControl) {
+  if (!cacheControl || !block || block.cache_control) return block;
+  return { ...block, cache_control: cacheControl };
+}
+
+function dropEmptyTextBlocks(parts) {
+  if (!Array.isArray(parts)) return parts;
+  const surviving = [];
+  let pending = null;
+  let sawCache = false;
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.cache_control) sawCache = true;
+    if (part.type === "text" && !part.text) {
+      if (part.cache_control) {
+        if (surviving.length) surviving[surviving.length - 1] = attachCacheControl(surviving[surviving.length - 1], part.cache_control);
+        else pending = pending || part.cache_control;
+      }
+      continue;
+    }
+    surviving.push(attachCacheControl(part, pending));
+    pending = null;
   }
-  throw unsupportedImage(part);
+  if (pending) {
+    if (surviving.length) surviving[surviving.length - 1] = attachCacheControl(surviving[surviving.length - 1], pending);
+    else if (sawCache) throw emptyCacheControl();
+  } else if (!surviving.length && sawCache) {
+    throw emptyCacheControl();
+  }
+  return surviving;
+}
+
+function toolUseInput(args) {
+  if (args && typeof args === "object" && !Array.isArray(args)) return args;
+  if (args != null && typeof args !== "string") return null;
+  try {
+    const parsed = JSON.parse(args || "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
 }
 
 function textPart(part) {
@@ -86,7 +137,7 @@ function userContent(parts) {
     }
   }
   if (!keepArray && !images.length) return texts.join("\n");
-  const content = structured.filter((part) => part.type !== "text" || part.text || part.cache_control);
+  const content = dropEmptyTextBlocks(structured);
   return content.length ? content : "";
 }
 
@@ -114,7 +165,7 @@ function assistantVisibleContent(parts) {
     }
   }
   if (keepArray) {
-    const content = structured.filter((part) => part.type !== "text" || part.text || part.cache_control);
+    const content = dropEmptyTextBlocks(structured);
     return content.length ? content : null;
   }
   return texts.join("\n") || null;
@@ -145,15 +196,35 @@ function toolResultContent(result) {
       multipart = true;
     }
   }
-  if (multipart) return mapped.filter((part) => part.type !== "text" || part.text || part.cache_control);
+  if (multipart) return dropEmptyTextBlocks(mapped);
   return textOf(result.content);
+}
+
+function thinkingBlocksOf(content) {
+  if (!Array.isArray(content)) return [];
+  return content
+    .filter((part) => part?.type === "thinking" || part?.type === "redacted_thinking")
+    .map((part) => ({ ...part }));
+}
+
+function withThinking(message, content) {
+  const blocks = thinkingBlocksOf(content);
+  return blocks.length ? { ...message, thinking_blocks: blocks } : message;
 }
 
 function systemContent(system) {
   if (typeof system === "string") return system;
   if (!Array.isArray(system)) return textOf(system);
   if (!hasCacheControl(system)) return textOf(system);
-  return system.map((part) => (typeof part === "string" ? { type: "text", text: part } : textPart(part)));
+  return dropEmptyTextBlocks(system.map((part) => {
+    if (typeof part === "string") return { type: "text", text: part };
+    if (part?.type === "document") {
+      const block = { type: "text", text: documentText(part) };
+      if (part.cache_control) block.cache_control = part.cache_control;
+      return block;
+    }
+    return textPart(part);
+  }));
 }
 
 function assistantResponseText(content) {
@@ -187,7 +258,7 @@ export function anthropicRequestToOpenAI(body) {
       const toolResults = content.filter((part) => part?.type === "tool_result");
       const toolUses = content.filter((part) => part?.type === "tool_use");
       if (toolUses.length) {
-        messages.push({
+        messages.push(withThinking({
           role: "assistant",
           content: assistantVisibleContent(content),
           tool_calls: toolUses.map((part) => ({
@@ -195,7 +266,7 @@ export function anthropicRequestToOpenAI(body) {
             type: "function",
             function: { name: part.name, arguments: JSON.stringify(part.input || {}) },
           })),
-        });
+        }, content));
       }
       for (const result of toolResults) {
         const toolMessage = {
@@ -213,10 +284,11 @@ export function anthropicRequestToOpenAI(body) {
       }
       continue;
     }
-    messages.push({
+    const next = {
       role: msg.role === "assistant" ? "assistant" : "user",
       content: typeof content === "string" ? content : userContent(Array.isArray(content) ? content : []),
-    });
+    };
+    messages.push(next.role === "assistant" ? withThinking(next, content) : next);
   }
 
   const openai = {
@@ -241,6 +313,7 @@ export function anthropicRequestToOpenAI(body) {
       },
     }));
   }
+  if (body.thinking && typeof body.thinking === "object") openai.thinking = body.thinking;
   return openai;
 }
 
@@ -249,18 +322,19 @@ export function openaiResponseToAnthropic(openai, model) {
   const choice = openai.choices?.[0] || {};
   const message = choice.message || {};
   const content = [];
+  if (Array.isArray(message.thinking_blocks)) {
+    for (const block of message.thinking_blocks) {
+      if (block?.type === "thinking" || block?.type === "redacted_thinking") content.push({ ...block });
+    }
+  }
   const text = assistantResponseText(message.content);
   if (text) content.push({ type: "text", text });
   let toolCalls = 0;
   for (const call of message.tool_calls || []) {
-    let input;
-    try {
-      input = JSON.parse(call.function?.arguments || "{}");
-    } catch {
-      // Arguments cut off mid-stream must not become a runnable call with empty input.
-      continue;
-    }
-    if (!input || typeof input !== "object" || Array.isArray(input)) continue;
+    if (!call || typeof call !== "object") continue;
+    const input = toolUseInput(call.function?.arguments);
+    // Arguments cut off mid-stream must not become a runnable call with empty input.
+    if (!input) continue;
     content.push({ type: "tool_use", id: call.id, name: call.function?.name, input });
     toolCalls += 1;
   }
@@ -272,7 +346,14 @@ export function openaiResponseToAnthropic(openai, model) {
     role: "assistant",
     model: model || openai.model || "stingyroute",
     content,
-    stop_reason: choice.finish_reason === "length" ? "max_tokens" : toolCalls ? "tool_use" : "end_turn",
+    stop_reason:
+      choice.finish_reason === "content_filter"
+        ? "refusal"
+        : choice.finish_reason === "length"
+          ? "max_tokens"
+          : toolCalls
+            ? "tool_use"
+            : "end_turn",
     stop_sequence: null,
     usage: {
       input_tokens: Math.max(0, (usage.prompt_tokens || 0) - (usage.anthropic_usage ? 0 : usage.prompt_tokens_details?.cached_tokens || 0)),
@@ -305,7 +386,15 @@ export function openaiJsonToAnthropicSse(anthropic) {
     },
   ];
   (Array.isArray(anthropic.content) ? anthropic.content : []).forEach((block, index) => {
-    if (block.type === "text") {
+    if (block.type === "thinking") {
+      events.push({ type: "content_block_start", index, content_block: { type: "thinking", thinking: "", signature: "" } });
+      events.push({ type: "content_block_delta", index, delta: { type: "thinking_delta", thinking: block.thinking || "" } });
+      if (block.signature) events.push({ type: "content_block_delta", index, delta: { type: "signature_delta", signature: block.signature } });
+      events.push({ type: "content_block_stop", index });
+    } else if (block.type === "redacted_thinking") {
+      events.push({ type: "content_block_start", index, content_block: { type: "redacted_thinking", data: block.data || "" } });
+      events.push({ type: "content_block_stop", index });
+    } else if (block.type === "text") {
       events.push({ type: "content_block_start", index, content_block: { type: "text", text: "" } });
       events.push({ type: "content_block_delta", index, delta: { type: "text_delta", text: block.text || "" } });
       events.push({ type: "content_block_stop", index });

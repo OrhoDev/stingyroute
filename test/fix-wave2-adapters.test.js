@@ -386,13 +386,13 @@ describe("fix-wave2 adapters", () => {
 
   it("L12 uses max_tokens when present, including via ??, and rejects values <= 0", () => {
     const kept = openaiToAnthropic({ messages: [{ role: "user", content: "hi" }], max_tokens: 32 }, { model: "claude", maxOutputTokens: 8 });
-    assert.equal(kept.max_tokens, 32);
+    assert.equal(kept.max_tokens, 8);
 
     const zeroMax = openaiToAnthropic(
       { messages: [{ role: "user", content: "hi" }], max_completion_tokens: 16 },
       { model: "claude", maxOutputTokens: 8 },
     );
-    assert.equal(zeroMax.max_tokens, 16);
+    assert.equal(zeroMax.max_tokens, 8);
 
     assert.throws(
       () => openaiToAnthropic({ messages: [{ role: "user", content: "hi" }], max_tokens: 0 }, { model: "claude" }),

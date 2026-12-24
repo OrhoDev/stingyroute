@@ -53,11 +53,12 @@ export function extractThoughtSignature(call) {
 }
 
 export function captureThoughtSignatures(toolCalls) {
-  if (!Array.isArray(toolCalls) || !toolCalls.length) return;
-  const firstSig = extractThoughtSignature(toolCalls[0]);
-  if (firstSig && toolCalls[0]?.id) rememberThoughtSignature(toolCalls[0].id, firstSig);
-  for (let i = 1; i < toolCalls.length; i += 1) {
-    const call = toolCalls[i];
+  const calls = survivingToolCalls(toolCalls);
+  if (!calls.length) return;
+  const firstSig = extractThoughtSignature(calls[0]);
+  if (firstSig && calls[0]?.id) rememberThoughtSignature(calls[0].id, firstSig);
+  for (let i = 1; i < calls.length; i += 1) {
+    const call = calls[i];
     if (!call?.id) continue;
     const sig = extractThoughtSignature(call);
     rememberThoughtSignature(call.id, sig || null);
@@ -73,16 +74,21 @@ export function captureThoughtSignaturesFromResponse(response, provider) {
 }
 
 function injectThoughtSignature(call, signature) {
+  const source = call && typeof call === "object" ? call : {};
   return {
-    ...call,
+    ...source,
     extra_content: {
-      ...(call.extra_content || {}),
+      ...(source.extra_content || {}),
       google: {
-        ...((call.extra_content || {}).google || {}),
+        ...((source.extra_content || {}).google || {}),
         thought_signature: signature,
       },
     },
   };
+}
+
+function survivingToolCalls(toolCalls) {
+  return Array.isArray(toolCalls) ? toolCalls.filter((call) => call && typeof call === "object") : [];
 }
 
 function stripThoughtSignatureFields(call) {
@@ -100,9 +106,10 @@ export function applyThoughtSignatures(body, provider) {
   const gemini = isGeminiProvider(provider);
   body.messages = body.messages.map((msg) => {
     if (!Array.isArray(msg?.tool_calls) || !msg.tool_calls.length) return msg;
+    const toolCalls = survivingToolCalls(msg.tool_calls);
     return {
       ...msg,
-      tool_calls: msg.tool_calls.map((call, index) => {
+      tool_calls: toolCalls.map((call, index) => {
         if (!gemini) return stripThoughtSignatureFields(call);
         const provided = extractThoughtSignature(call);
         if (provided) {
@@ -246,11 +253,13 @@ export function prepareOpenAIBody(body, provider, profile) {
     next.reasoning_effort = profile.defaultReasoningEffort;
   }
   next.model = safeProvider.model;
+  delete next.thinking;
   if (Array.isArray(next.messages)) {
     next.messages = next.messages.map((msg) => {
-      if (!msg || msg.is_error == null) return msg;
+      if (!msg || (msg.is_error == null && msg.thinking_blocks == null)) return msg;
       const copy = { ...msg };
       delete copy.is_error;
+      delete copy.thinking_blocks;
       return copy;
     });
   }

@@ -12,6 +12,7 @@ import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthro
 import { sseToOpenAIResponse } from "../src/router.js";
 import { normalizeOpenAIJson, normalizeOpenAISse } from "../src/adapters/openai.js";
 import { openaiToAnthropic, anthropicToOpenAI, anthropicSseToOpenAIChunks } from "../src/adapters/anthropic-up.js";
+import { responsesRequestToChat } from "../src/adapters/responses-front.js";
 
 describe("adapters", () => {
   it("strips Groq quirks, forces n=1, caps output tokens, merges system, and strips strict schema", () => {
@@ -457,5 +458,100 @@ describe("adapters", () => {
     );
     assert.deepEqual(valid.content.map((block) => block.input), [{}, { path: "a.txt" }]);
     assert.equal(valid.stop_reason, "tool_use");
+  });
+
+  it("keeps Anthropic thinking, cached system documents, Gemini usage and tool images, and Responses files", () => {
+    const thinkingReq = anthropicRequestToOpenAI({
+      model: "claude",
+      max_tokens: 2048,
+      thinking: { type: "enabled", budget_tokens: 1024 },
+      system: [{ type: "document", source: { type: "text", data: "Keep this." }, cache_control: { type: "ephemeral" } }],
+      messages: [{
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "plan", signature: "sig-1" },
+          { type: "redacted_thinking", data: "opaque" },
+          { type: "text", text: "done" },
+        ],
+      }],
+    });
+    assert.deepEqual(thinkingReq.thinking, { type: "enabled", budget_tokens: 1024 });
+    assert.equal(thinkingReq.messages[0].content[0].text, "Keep this.");
+    assert.equal(thinkingReq.messages[0].content[0].cache_control.type, "ephemeral");
+    assert.equal(thinkingReq.messages[1].thinking_blocks[0].signature, "sig-1");
+    assert.equal(thinkingReq.messages[1].thinking_blocks[1].type, "redacted_thinking");
+
+    const upstream = openaiToAnthropic(thinkingReq, { model: "claude" });
+    assert.deepEqual(upstream.thinking, { type: "enabled", budget_tokens: 1024 });
+    assert.equal(upstream.messages[0].content[0].type, "thinking");
+    assert.equal(upstream.system[0].text, "Keep this.");
+
+    const fromUp = anthropicToOpenAI({
+      content: [
+        { type: "thinking", thinking: "plan", signature: "sig-1" },
+        { type: "text", text: "done" },
+      ],
+      stop_reason: "end_turn",
+      usage: { input_tokens: 3, output_tokens: 1 },
+    }, "claude");
+    assert.equal(fromUp.choices[0].message.thinking_blocks[0].signature, "sig-1");
+    const back = openaiResponseToAnthropic(fromUp, "claude");
+    assert.equal(back.content[0].type, "thinking");
+    assert.equal(back.content[0].signature, "sig-1");
+    assert.match(openaiJsonToAnthropicSse(back), /thinking_delta/);
+
+    const streamed = sseToOpenAIResponse(
+      { dialect: "anthropic" },
+      [
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":"","signature":""}}\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"plan"}}\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig-1"}}\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"text","text":""}}\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"text_delta","text":"done"}}\n',
+        'event: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n',
+      ].join("\n"),
+      "claude",
+    );
+    assert.equal(streamed.choices[0].message.thinking_blocks[0].signature, "sig-1");
+    assert.equal(streamed.choices[0].message.content, "done");
+
+    const usage = geminiToOpenAI({
+      candidates: [{ content: { parts: [{ text: "hi" }] }, finishReason: "STOP" }],
+      usageMetadata: { promptTokenCount: 10, candidatesTokenCount: 4, thoughtsTokenCount: 7, toolUsePromptTokenCount: 3 },
+    }, "gemini").usage;
+    assert.equal(usage.prompt_tokens, 13);
+    assert.equal(usage.completion_tokens, 11);
+    assert.equal(usage.total_tokens, 24);
+
+    const toolImage = openaiToGemini({
+      messages: [
+        { role: "assistant", content: null, tool_calls: [{ id: "c1", type: "function", function: { name: "shot", arguments: "{}" } }] },
+        { role: "tool", tool_call_id: "c1", content: [{ type: "text", text: "see" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }] },
+      ],
+    }, { dialect: "gemini" });
+    assert.equal(toolImage.contents[1].parts.some((part) => part.inlineData?.data === "AAAA"), true);
+
+    const chat = responsesRequestToChat({
+      model: "auto",
+      input: [{ role: "user", content: [{ type: "input_text", text: "read" }, { type: "input_file", file_id: "file-1", filename: "a.pdf" }] }],
+      text: { format: { type: "json_schema", name: "out", strict: true, schema: { type: "object" } } },
+    });
+    assert.equal(chat.messages[0].content[1].type, "file");
+    assert.equal(chat.messages[0].content[1].file.file_id, "file-1");
+    assert.equal(chat.response_format.json_schema.name, "out");
+    assert.throws(
+      () => responsesRequestToChat({ model: "auto", input: [{ role: "user", content: [{ type: "input_file", file_url: "https://example.test/a.pdf" }] }] }),
+      (err) => err.status === 400,
+    );
+    assert.throws(
+      () => responsesRequestToChat({ model: "auto", input: [{ role: "user", content: [{ type: "input_file" }] }] }),
+      (err) => err.status === 400,
+    );
+    assert.throws(() => responsesRequestToChat(null), (err) => err.status === 400);
+    assert.throws(() => openaiToAnthropic({ max_tokens: 0, messages: [{ role: "user", content: "hi" }] }, { model: "claude" }), (err) => err.status === 400);
+    assert.throws(
+      () => openaiToGemini({ messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "ftp://x" } }] }] }, { dialect: "gemini" }),
+      (err) => err.status === 400,
+    );
   });
 });

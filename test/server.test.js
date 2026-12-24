@@ -1306,6 +1306,95 @@ describe("server", () => {
     }
   });
 
+  it("books paid sidecar spend against the calling agent budget", async () => {
+    const image = "data:image/png;base64,SIDECARBUDGETIMAGE01";
+    const vision = await startMock((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          id: "sidecar",
+          choices: [{ message: { role: "assistant", content: "a small blue square" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 1000000, completion_tokens: 0 },
+        }));
+      });
+    });
+    const paid = await startMock((req, res) => {
+      req.resume();
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({
+          id: "paid",
+          choices: [{ message: { role: "assistant", content: "paid saw text" }, finish_reason: "stop" }],
+          usage: { prompt_tokens: 8, completion_tokens: 2 },
+        }));
+      });
+    });
+    setImageCachePath(path.join(home, "image-cache.json"));
+    resetImageCacheForTests();
+    const config = makeConfig(vision.port, paid.port, { blobDir, waterfall: ["paid-text"] });
+    config.settings.visionSidecarProfile = "cheap-vision";
+    config.providers = [
+      {
+        ...config.providers[0],
+        id: "vision",
+        model: "mock-vision",
+        supportsVision: true,
+        isFree: false,
+        inputCostPer1M: 1,
+        outputCostPer1M: 1,
+      },
+      {
+        ...config.providers[1],
+        id: "paid-text",
+        model: "mock-paid-text",
+        supportsVision: false,
+        isFree: false,
+        inputCostPer1M: 1,
+        outputCostPer1M: 1,
+      },
+    ];
+    config.profiles = {
+      auto: { compression: "off", outputStyle: "off", dailyBudgetUsd: 1, waterfall: ["paid-text"] },
+      "cheap-vision": { compression: "off", outputStyle: "off", dailyBudgetUsd: 10, waterfall: ["vision"] },
+      "sidecar-bench": {
+        compression: "off",
+        outputStyle: "off",
+        dailyBudgetUsd: 0.5,
+        waterfall: ["paid-text"],
+        visionOffload: "sidecar",
+      },
+    };
+    const proxy = createProxyServer(config);
+    const port = await listen(proxy);
+    try {
+      const first = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-stingy-agent": "alice" },
+        body: JSON.stringify({
+          model: "sidecar-bench",
+          messages: [{ role: "user", content: [{ type: "text", text: "describe" }, { type: "image_url", image_url: { url: image } }] }],
+        }),
+      });
+      // The paid sidecar spends $1 against alice, which already exceeds the $0.50 parent budget.
+      assert.equal(first.status, 429);
+      const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+      assert.equal((health.today?.byAgent?.alice || 0) >= 1, true);
+      assert.equal(health.today?.byAgent?.sidecar || 0, 0);
+      const second = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-stingy-agent": "alice" },
+        body: JSON.stringify({ model: "sidecar-bench", messages: [{ role: "user", content: "again" }] }),
+      });
+      assert.equal(second.status, 429);
+    } finally {
+      resetImageCacheForTests();
+      await close(proxy);
+      await close(vision.server);
+      await close(paid.server);
+    }
+  });
+
   it("returns HTTP 413 before closing an oversized request", async () => {
     const first = await startMock((req, res) => res.end("{}"));
     const second = await startMock((req, res) => res.end("{}"));

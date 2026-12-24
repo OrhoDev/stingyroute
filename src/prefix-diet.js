@@ -368,7 +368,8 @@ export function trimOlderNarration(messages, provider, settings) {
   (messages || []).forEach((msg, index) => {
     if (msg?.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length) callIndexes.push(index);
   });
-  const recent = new Set(callIndexes.slice(-Math.max(keep, 1)));
+  const keepCount = Math.max(0, Number(keep) || 0);
+  const recent = new Set(keepCount > 0 ? callIndexes.slice(-keepCount) : []);
   let saved = 0;
   const next = (messages || []).map((msg, index) => {
     if (msg?.role !== "assistant" || !Array.isArray(msg.tool_calls) || !msg.tool_calls.length) return msg;

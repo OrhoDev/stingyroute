@@ -391,11 +391,11 @@ describe("production audit regressions", () => {
     const cwd = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-cwd-"));
     const homeConfig = {
       profiles: { auto: { waterfall: ["home"], compression: "off" } },
-      providers: [{ id: "home", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "home-model" }],
+      providers: [{ id: "home", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "home-model", inputCostPer1M: 1, outputCostPer1M: 1 }],
     };
     const cwdConfig = {
       profiles: { auto: { waterfall: ["cwd"], compression: "off" } },
-      providers: [{ id: "cwd", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "cwd-model" }],
+      providers: [{ id: "cwd", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "cwd-model", inputCostPer1M: 1, outputCostPer1M: 1 }],
     };
     fs.writeFileSync(path.join(home, "providers.json"), JSON.stringify(homeConfig));
     fs.writeFileSync(path.join(cwd, "providers.json"), JSON.stringify(cwdConfig));

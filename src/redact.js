@@ -11,7 +11,12 @@ const SECRET_PATTERNS = [
   /(?<![A-Za-z0-9_-])Bearer\s+[A-Za-z0-9._\-+/=]{20,}/gi,
   /(?<![A-Za-z0-9_-])github_pat_[A-Za-z0-9_]{20,}/g,
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}/g,
+  /(?<![A-Za-z0-9_-])(?:sk|rk)_live_[A-Za-z0-9]{16,}/g,
+  /(?<![A-Za-z0-9_-])xox[bapr]-[A-Za-z0-9-]{10,}/g,
+  /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----/g,
 ];
+
+const AWS_SECRET = /(aws_secret_access_key\s*[=:]\s*["']?)[A-Za-z0-9/+=]{40}(?![A-Za-z0-9/+=])/gi;
 
 export function redactSecrets(text) {
   let out = String(text ?? "");
@@ -19,5 +24,6 @@ export function redactSecrets(text) {
     pattern.lastIndex = 0;
     out = out.replace(pattern, "[REDACTED_SECRET]");
   }
-  return out;
+  AWS_SECRET.lastIndex = 0;
+  return out.replace(AWS_SECRET, "$1[REDACTED_SECRET]");
 }

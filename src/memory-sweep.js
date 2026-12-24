@@ -77,7 +77,8 @@ function attemptTarget(args) {
   return canonicalArgs(args);
 }
 
-function archiveBlob(raw, blobDir) {
+function archiveBlob(raw, blobDir, writeBlobs = true) {
+  if (writeBlobs === false) return "sizing";
   return writeBlob(raw, blobDir);
 }
 
@@ -160,13 +161,17 @@ export function shouldRunMemorySweep(provider, settings, estimatedTokens) {
 }
 
 function replaceToolContent(msg, text) {
-  return { ...msg, content: typeof msg.content === "string" || msg.content == null ? text : [{ type: "text", text }] };
+  if (typeof msg.content === "string" || msg.content == null) return { ...msg, content: text };
+  if (!Array.isArray(msg.content)) return { ...msg, content: text };
+  const kept = msg.content.filter((part) => !(typeof part === "string" || (part && typeof part === "object" && typeof part.text === "string")));
+  return { ...msg, content: [{ type: "text", text }, ...kept] };
 }
 
 export function sweepWorkingMemory(messages, options = {}) {
   const stats = { memorySupersededCount: 0, memoryErrorsCollapsedCount: 0, memorySweepTokensSaved: 0 };
   if (!Array.isArray(messages)) return { messages, ...stats };
   const blobDir = options.blobDir;
+  const writeBlobs = options.writeBlobs !== false;
   const keep = options.keepRecentToolMessages ?? 2;
   const next = messages.map((msg) => ({ ...msg }));
   const protectedTools = recentToolIndexes(next, keep);
@@ -191,7 +196,7 @@ export function sweepWorkingMemory(messages, options = {}) {
       if (!contentToText(next[newer.index].content).trim()) continue;
       const original = contentToText(next[older.index].content);
       if (!original || original.startsWith("[Superseded by later identical call")) break;
-      const hash = archiveBlob(original, blobDir);
+      const hash = archiveBlob(original, blobDir, writeBlobs);
       const replacement = `[Superseded by later identical call to ${older.call.name} — blob:${hash}]`;
       stats.memorySweepTokensSaved += Math.max(0, estimateTokensFromText(original) - estimateTokensFromText(replacement));
       next[older.index] = replaceToolContent(next[older.index], replacement);
@@ -224,13 +229,18 @@ export function sweepWorkingMemory(messages, options = {}) {
     let end = cursor;
     while (end + 1 < attempts.length && attempts[end + 1].failed && attempts[end + 1].name === start.name && attempts[end + 1].target === start.target) end += 1;
     const run = attempts.slice(cursor, end + 1);
-    const laterSuccess = attempts.slice(end + 1).some((item) => item.name === start.name && item.target === start.target && !item.failed);
+    const laterSuccess = attempts.slice(end + 1).some((item) => (
+      item.name === start.name
+      && item.target === start.target
+      && !item.failed
+      && Boolean(contentToText(next[item.index].content).trim())
+    ));
     if (run.length >= 2 && laterSuccess) {
       run.forEach((item, offset) => {
         if (isProtectedIndex(next, item.index, protectedTools)) return;
         const original = contentToText(next[item.index].content);
         if (!original || original.startsWith("[Resolved failed attempt")) return;
-        const hash = archiveBlob(original, blobDir);
+        const hash = archiveBlob(original, blobDir, writeBlobs);
         const preview = original.replace(/\s+/g, " ").slice(0, 100);
         const replacement = `[Resolved failed attempt #${offset + 1}: ${preview} — blob:${hash}]`;
         stats.memorySweepTokensSaved += Math.max(0, estimateTokensFromText(original) - estimateTokensFromText(replacement));

@@ -10,6 +10,9 @@ hook-state.json
 hook-loops.json
 openrouter-models.json
 state.lock
+image-cache.json.lock
+hook-loops.json.lock
+*.lock
 .cursor/
 blobs/
 *.tmp

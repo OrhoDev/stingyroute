@@ -54,11 +54,6 @@ function emptyCache() {
   return { version: 1, order: [], entries: {} };
 }
 
-function sleepMs(ms) {
-  const slot = new Int32Array(new SharedArrayBuffer(4));
-  Atomics.wait(slot, 0, 0, ms);
-}
-
 function stripBom(text) {
   const value = String(text || "");
   return value.charCodeAt(0) === 0xfeff ? value.slice(1) : value;
@@ -71,11 +66,16 @@ function damagedCacheError(cause) {
   return error;
 }
 
+function isPlainEntriesObject(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
 function normalizeCache(parsed) {
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw damagedCacheError();
-  const rawEntries = parsed.entries && typeof parsed.entries === "object" && !Array.isArray(parsed.entries)
-    ? parsed.entries
-    : {};
+  if (Object.prototype.hasOwnProperty.call(parsed, "entries") && !isPlainEntriesObject(parsed.entries)) {
+    throw damagedCacheError();
+  }
+  const rawEntries = isPlainEntriesObject(parsed.entries) ? parsed.entries : {};
   const entries = {};
   for (const [key, value] of Object.entries(rawEntries)) {
     if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
@@ -105,7 +105,6 @@ function readCacheFromDisk() {
       if (err.code === "EJSON") throw err;
       lastError = err;
       if (!RETRYABLE_READ_CODES.has(err.code) && attempt >= 1) throw err;
-      sleepMs(15 * (attempt + 1));
     }
   }
   throw lastError;
@@ -148,10 +147,13 @@ function acquireImageCacheLock() {
         }
         continue;
       }
-    } catch {
-      // Lock disappeared or is unreadable; retry.
+      if (Number.isInteger(holder) && holder > 0 && lockHolderAlive(holder)) {
+        throw new Error(`Could not take the image cache lock at ${file}.`);
+      }
+    } catch (err) {
+      if (String(err?.message || "").includes("Could not take the image cache lock")) throw err;
+      // Lock disappeared or is unreadable; retry without blocking the event loop.
     }
-    sleepMs(12 * (attempt + 1));
   }
   throw new Error(`Could not take the image cache lock at ${file}.`);
 }
@@ -362,6 +364,11 @@ function collectImageSlots(messages) {
       if (source) slots.push({ messageIndex, partIndex: null, source, part: msg.content });
       return;
     }
+    if (msg?.content && typeof msg.content === "object" && !Array.isArray(msg.content)) {
+      const source = imageSourceFromPart(msg.content);
+      if (source) slots.push({ messageIndex, partIndex: null, source, part: msg.content });
+      return;
+    }
     if (!Array.isArray(msg?.content)) return;
     msg.content.forEach((part, partIndex) => {
       const source = imageSourceFromPart(part);
@@ -374,7 +381,8 @@ function collectImageSlots(messages) {
 function replaceSlot(messages, slot, text) {
   const msg = messages[slot.messageIndex];
   if (slot.partIndex == null) {
-    messages[slot.messageIndex] = { ...msg, content: text };
+    const objectContent = msg?.content && typeof msg.content === "object" && !Array.isArray(msg.content);
+    messages[slot.messageIndex] = { ...msg, content: objectContent ? { type: "text", text } : text };
     return;
   }
   const content = msg.content.map((part, index) => (index === slot.partIndex ? { type: "text", text } : part));
