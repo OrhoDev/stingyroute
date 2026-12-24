@@ -50,6 +50,14 @@ const EMPTY = () => ({
     jsonTablePackedTokens: 0,
     systemDedupTokens: 0,
     narrationTrimmedTokens: 0,
+    claudeSubRequests: 0,
+    claudeSubInputTokens: 0,
+    claudeSubCacheReadTokens: 0,
+    claudeSubCacheWriteTokens: 0,
+    claudeSubOutputTokens: 0,
+    claudeSubTokensStripped: 0,
+    subOffloadedCount: 0,
+    subOffloadedTokens: 0,
   },
   prefixAnatomy: null,
   days: {},
@@ -730,6 +738,51 @@ export function reconcileRecentCost(state, { generationId, actualCost, now = new
   }
   scheduleSave();
   return true;
+}
+
+// Subscription turns cost no API money and stay out of the request, spend and cache-rate totals.
+export function recordSubscriptionTurn(state, entry, now = new Date()) {
+  const totals = state.totals;
+  const add = (key, value) => {
+    totals[key] = (totals[key] || 0) + (value || 0);
+  };
+  add("claudeSubRequests", 1);
+  add("claudeSubInputTokens", entry.inputTokens);
+  add("claudeSubCacheReadTokens", entry.cacheReadTokens);
+  add("claudeSubCacheWriteTokens", entry.cacheWriteTokens);
+  add("claudeSubOutputTokens", entry.outputTokens);
+  add("claudeSubTokensStripped", entry.tokensStripped);
+  const prompt = (entry.inputTokens || 0) + (entry.cacheReadTokens || 0) + (entry.cacheWriteTokens || 0);
+  pushRecent(state, {
+    at: now.toISOString(),
+    status: "subscription",
+    mode: entry.mode,
+    agent: "default",
+    profile: entry.mode,
+    provider: entry.mode,
+    model: entry.model || "",
+    prompt,
+    cached: entry.cacheReadTokens || 0,
+    completion: entry.outputTokens || 0,
+    rawTokens: prompt + (entry.tokensStripped || 0),
+    forwardedTokens: prompt,
+    cacheWriteTokens: entry.cacheWriteTokens || 0,
+    cacheHitRate: cacheHitRate(entry.cacheReadTokens, prompt),
+    tokensStripped: entry.tokensStripped || 0,
+    costUsd: 0,
+    shadowUsd: 0,
+    isFree: false,
+    skipReasons: [],
+    failovers: [],
+    route: [entry.mode],
+  });
+  scheduleSave();
+}
+
+export function recordSubscriptionOffload(state, tokens) {
+  state.totals.subOffloadedCount = (state.totals.subOffloadedCount || 0) + 1;
+  state.totals.subOffloadedTokens = (state.totals.subOffloadedTokens || 0) + (tokens || 0);
+  scheduleSave();
 }
 
 export function recordLoopBlock(state) {
