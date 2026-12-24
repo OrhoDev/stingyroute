@@ -34,7 +34,52 @@ export const DEFAULT_SETTINGS = {
   passthroughCompression: "light",
   passthroughOutputStyle: "off",
   cacheSafeMode: "auto",
+  subscriptionPassthrough: {
+    claude: false,
+    codex: false,
+    cacheSafeOnly: true,
+    offloadHints: { enabled: false, classes: ["auxiliary", "compaction"], agentTypes: [], targetModel: "auto" },
+  },
 };
+
+const OFFLOAD_CLASSES = new Set(["subagent", "workflow", "compaction", "auxiliary"]);
+
+function plainObject(value, label) {
+  if (value == null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  return value;
+}
+
+// Fills defaults and rejects wrong types. Every switch is opt-in, so only a real `true` turns one on.
+export function normalizeSubscriptionPassthrough(value) {
+  const label = "settings.subscriptionPassthrough";
+  const defaults = DEFAULT_SETTINGS.subscriptionPassthrough;
+  const raw = plainObject(value, label);
+  const hints = { ...defaults.offloadHints, ...plainObject(raw.offloadHints, `${label}.offloadHints`) };
+  for (const [name, flag] of [["claude", raw.claude], ["codex", raw.codex], ["offloadHints.enabled", hints.enabled]]) {
+    if (flag != null && typeof flag !== "boolean") throw new Error(`${label}.${name} must be a boolean`);
+  }
+  if (!Array.isArray(hints.classes) || hints.classes.some((item) => !OFFLOAD_CLASSES.has(item))) {
+    throw new Error(`${label}.offloadHints.classes may only list ${[...OFFLOAD_CLASSES].join(", ")}`);
+  }
+  if (!Array.isArray(hints.agentTypes) || hints.agentTypes.some((item) => typeof item !== "string" || !item)) {
+    throw new Error(`${label}.offloadHints.agentTypes must be an array of strings`);
+  }
+  if (typeof hints.targetModel !== "string" || !hints.targetModel.trim()) {
+    throw new Error(`${label}.offloadHints.targetModel must be a non-empty string`);
+  }
+  return {
+    claude: raw.claude === true,
+    codex: raw.codex === true,
+    cacheSafeOnly: true,
+    offloadHints: {
+      enabled: hints.enabled === true,
+      classes: [...hints.classes],
+      agentTypes: [...hints.agentTypes],
+      targetModel: hints.targetModel.trim(),
+    },
+  };
+}
 
 export const DEFAULT_OPENROUTER_PREFIX_MAP = {
   "claude-": "anthropic/",
@@ -358,6 +403,7 @@ export function validateConfig(raw) {
   if (!["auto", "always", "off"].includes(settings.cacheSafeMode)) {
     throw new Error('settings.cacheSafeMode must be "auto", "always", or "off"');
   }
+  settings.subscriptionPassthrough = normalizeSubscriptionPassthrough(settings.subscriptionPassthrough);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -643,6 +689,13 @@ export function mergeEditableConfig(live, payload) {
   }
 
   const settings = { ...live.settings, ...(payload.settings || {}) };
+  const liveSub = live.settings?.subscriptionPassthrough || {};
+  const nextSub = plainObject(payload.settings?.subscriptionPassthrough, "settings.subscriptionPassthrough");
+  settings.subscriptionPassthrough = normalizeSubscriptionPassthrough({
+    ...liveSub,
+    ...nextSub,
+    offloadHints: { ...liveSub.offloadHints, ...plainObject(nextSub.offloadHints, "settings.subscriptionPassthrough.offloadHints") },
+  });
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');
   }
