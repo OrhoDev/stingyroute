@@ -120,5 +120,5 @@ node ./bin/stingyroute.js doctor    live 1-token ping of every enabled provider
 node ./bin/stingyroute.js add       add a custom provider endpoint
 node ./bin/stingyroute.js models <providerId-or-baseUrl> [--search <term>]
 
-More detail: README.md in the repository.
+More detail: docs/docs.html in the repository, or https://orhodev.github.io/stingyroute/docs.html
 Website: https://orhodev.github.io/stingyroute/

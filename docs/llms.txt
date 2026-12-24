@@ -41,6 +41,7 @@ Gemini AI Studio, Vaaya, Groq, OpenRouter, DeepSeek, Anthropic, OpenAI, and loca
 
 ## Links
 
+- [Full documentation](https://orhodev.github.io/stingyroute/docs.html)
 - [Setup guide for coding agents](https://orhodev.github.io/stingyroute/install.txt)
 - [Website](https://orhodev.github.io/stingyroute/)
 - [GitHub repository](https://github.com/OrhoDev/stingyroute)
