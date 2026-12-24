@@ -167,7 +167,7 @@ describe("v1.4 prefix diet", () => {
     const live = {
       settings: { historyTruncation: "free-only", memorySweep: "free-only", keepRecentToolMessages: 2, olderToolMaxChars: 600, singleToolMaxChars: 12000, loopThreshold: 3 },
       profiles: { auto: { compression: "off", outputStyle: "off", waterfall: ["mock"], dailyBudgetUsd: 1 } },
-      providers: [{ id: "mock", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m" }],
+      providers: [{ id: "mock", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", inputCostPer1M: 1, outputCostPer1M: 1 }],
       runtime: { dailyBudgetDefault: 1 },
     };
     const ok = mergeEditableConfig(live, {

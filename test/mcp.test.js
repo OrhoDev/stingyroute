@@ -6,6 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { handleMcpMessage, assertPublicHttpUrl, readBlobSlice, fetchClean, readImageCached, reviewLocal } from "../src/mcp.js";
+import { optimizeText, detectClipKind } from "../src/optimizer.js";
 import { writeBlob } from "../src/blobs.js";
 import { storeCachedImage, sha256Hex, setImageCachePath, resetImageCacheForTests } from "../src/image-cache.js";
 import { selectCandidates } from "../src/router.js";
@@ -62,6 +63,10 @@ describe("mcp", () => {
       await assert.rejects(() => assertPublicHttpUrl(url), /blocked|http/);
     }
     await assert.rejects(() => fetchClean("http://127.0.0.1/redirect", { config }), /blocked/);
+    const json = JSON.stringify({ note: "<script>keep-me</script>", html: "<!-- keep -->" });
+    assert.equal(detectClipKind(json), "json");
+    assert.match(optimizeText(json, { contentKind: "json", redact: false }).text, /keep-me/);
+    assert.equal(optimizeText(json, { contentKind: "dom", redact: false }).text.includes("keep-me"), false);
   });
 
   it("skips paid providers when X-Stingy-Free-Only is set", () => {

@@ -6,6 +6,7 @@ import {
   defaultExamplePath,
   ensureHome,
   envCandidates,
+  hasControlChars,
   isLocalBaseUrl,
   loadDotEnv,
   parseEnv,
@@ -366,6 +367,10 @@ export function saveProviderFiles({
   overwrite,
 }) {
   if (!providersPath) throw new Error("providers.json path is required");
+  const keyText = apiKey == null ? "" : String(apiKey);
+  if (keyText && hasControlChars(keyText)) {
+    throw new Error("API key contains invalid control characters");
+  }
   const raw = JSON.parse(fs.readFileSync(providersPath, "utf8"));
   applyProviderToConfig(raw, provider, { profileNames, position, overwrite });
   const serialized = `${JSON.stringify(raw, null, 2)}\n`;

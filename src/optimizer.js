@@ -71,6 +71,9 @@ function contentToText(content) {
 
 function mapTextContent(content, fn) {
   if (typeof content === "string") return fn(content);
+  if (content && typeof content === "object" && !Array.isArray(content) && typeof content.text === "string") {
+    return { ...content, text: fn(content.text) };
+  }
   if (!Array.isArray(content)) return content;
   return content.map((part) => {
     if (typeof part === "string") return fn(part);
@@ -314,10 +317,18 @@ function compressToolText(text, compression, kind) {
   return slimAggressive(text);
 }
 
+function looksLikeHtmlSource(text) {
+  const scripts = String(text || "").match(/<script\b[^>]*>[\s\S]*?<\/script>/gi) || [];
+  return scripts.some((block) => /\n/.test(block) && /\b(function|const|let|var|import|export)\b/.test(block));
+}
+
 export function detectClipKind(text) {
   const value = String(text || "");
   const trimmed = value.trim();
-  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) return "dom";
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
+    // A fetched page is cleaned as DOM. An HTML source file keeps its scripts.
+    return looksLikeHtmlSource(trimmed) ? "file" : "dom";
+  }
   if (looksLikeJson(trimmed)) return "json";
   const lines = value.split(/\r?\n/).filter((line) => line.trim());
   const logLines = lines.filter((line) => ISO_TS.test(line) || CLOCK_TS.test(line) || /^(?:INFO|WARN|WARNING|ERROR|DEBUG|TRACE)\b/.test(line));
@@ -661,26 +672,41 @@ export function applyLeadTransforms(input, provider, settings, profile) {
   if (Array.isArray(body.messages)) body.messages = relocateVolatileSystem(body.messages, settings);
 
   const redact = Boolean(settings.redactSecretsOnFreeTiers && provider?.mayLogOrTrain && provider?.isFree);
+  if (redact && typeof body.system === "string") {
+    const cleaned = redactSecrets(body.system);
+    cuts.secrets += Math.max(0, countMatches(cleaned, /\[REDACTED_SECRET\]/g) - countMatches(body.system, /\[REDACTED_SECRET\]/g));
+    body.system = cleaned;
+  }
   if (Array.isArray(body.messages)) {
     body.messages = body.messages.map((msg) => {
       if (!redact) return msg;
-      const before = JSON.stringify([msg.content ?? null, msg.tool_calls ?? null, msg.function_call ?? null]);
+      const snapshot = (m) => JSON.stringify([m.content ?? null, m.tool_calls ?? null, m.function_call ?? null, m.reasoning ?? null, m.reasoning_content ?? null]);
+      const before = snapshot(msg);
       // Tool-call arguments carry the same secrets as message text, in every shape clients use.
       const content = redactToolInputs(mapTextContent(msg.content, redactSecrets));
       const next = { ...msg, content };
+      for (const field of ["reasoning", "reasoning_content"]) {
+        if (typeof msg[field] === "string") next[field] = redactSecrets(msg[field]);
+      }
       if (Array.isArray(msg.tool_calls)) {
         next.tool_calls = msg.tool_calls.map((call) => {
           if (typeof call?.function?.arguments === "string") {
             return { ...call, function: { ...call.function, arguments: redactSecrets(call.function.arguments) } };
           }
+          if (call?.function?.arguments && typeof call.function.arguments === "object") {
+            return { ...call, function: { ...call.function, arguments: redactDeep(call.function.arguments) } };
+          }
           if (typeof call?.arguments === "string") return { ...call, arguments: redactSecrets(call.arguments) };
+          if (call?.arguments && typeof call.arguments === "object") return { ...call, arguments: redactDeep(call.arguments) };
           return call;
         });
       }
       if (typeof msg.function_call?.arguments === "string") {
         next.function_call = { ...msg.function_call, arguments: redactSecrets(msg.function_call.arguments) };
+      } else if (msg.function_call?.arguments && typeof msg.function_call.arguments === "object") {
+        next.function_call = { ...msg.function_call, arguments: redactDeep(msg.function_call.arguments) };
       }
-      const after = JSON.stringify([next.content ?? null, next.tool_calls ?? null, next.function_call ?? null]);
+      const after = snapshot(next);
       cuts.secrets += Math.max(0, countMatches(after, /\[REDACTED_SECRET\]/g) - countMatches(before, /\[REDACTED_SECRET\]/g));
       return next;
     });
@@ -857,6 +883,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
       blobDir,
       keepRecentToolMessages: settings.keepRecentToolMessages ?? 2,
       referenced,
+      writeBlobs: runtime.writeBlobs,
     });
     body.messages = swept.messages;
     cuts.memorySupersededCount = swept.memorySupersededCount;
@@ -919,16 +946,25 @@ export async function optimizeRequestAsync(input, provider, settings, profile, r
   return optimized;
 }
 
+function contentLooksLikeImage(part) {
+  if (typeof part === "string") return /^data:image\//i.test(part.trim());
+  if (!part || typeof part !== "object") return false;
+  const type = part.type;
+  return type === "image_url" || type === "image" || type === "input_image" || Boolean(part.image_url || part.image);
+}
+
 export function detectCapabilities(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : [];
   let hasImages = false;
   for (const msg of messages) {
-    const parts = Array.isArray(msg?.content) ? msg.content : [];
+    const content = msg?.content;
+    if (typeof content === "string" || (content && typeof content === "object" && !Array.isArray(content))) {
+      if (contentLooksLikeImage(content)) hasImages = true;
+      continue;
+    }
+    const parts = Array.isArray(content) ? content : [];
     for (const part of parts) {
-      const type = part?.type;
-      if (type === "image_url" || type === "image" || type === "input_image" || part?.image_url || part?.image) {
-        hasImages = true;
-      }
+      if (contentLooksLikeImage(part)) hasImages = true;
     }
   }
   const hasTools = Array.isArray(body?.tools) && body.tools.length > 0;

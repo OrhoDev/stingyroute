@@ -76,6 +76,18 @@ function convertContentPart(part) {
     const text = asText(part.refusal || part.text);
     return text ? { type: "text", text } : null;
   }
+  if (type === "input_file" || type === "file") {
+    if (part.file_url || part.file?.file_url) throw badRequest("input_file file_url is not supported. Send file_id or file_data instead.");
+    const fileId = part.file_id || part.file?.file_id;
+    const fileData = part.file_data || part.file?.file_data;
+    if (!fileId && !fileData) throw badRequest("input_file needs file_id or file_data");
+    const file = {};
+    if (fileId) file.file_id = fileId;
+    if (fileData) file.file_data = fileData;
+    const filename = part.filename || part.file?.filename;
+    if (filename) file.filename = filename;
+    return { type: "file", file };
+  }
   return null;
 }
 
@@ -280,6 +292,17 @@ export function responsesRequestToChat(body) {
   if (tools) chat.tools = tools;
   const toolChoice = mapToolChoice(body.tool_choice);
   if (toolChoice !== undefined) chat.tool_choice = toolChoice;
+  const format = body.text?.format;
+  if (format && typeof format === "object") {
+    if (format.type === "json_schema") {
+      chat.response_format = {
+        type: "json_schema",
+        json_schema: { name: format.name, schema: format.schema, strict: format.strict },
+      };
+    } else if (format.type === "json_object" || format.type === "text") {
+      chat.response_format = { type: format.type };
+    }
+  }
   return chat;
 }
 
@@ -333,8 +356,9 @@ export function chatResponseToResponses(chat, model) {
     });
   }
   for (const call of message.tool_calls || []) {
+    if (!call || typeof call !== "object") continue;
     const args = call.function?.arguments ?? call.arguments;
-    if (lengthStop && !isJsonObjectArguments(args)) continue;
+    if (!isJsonObjectArguments(args)) continue;
     output.push({
       id: hexId("fc"),
       type: "function_call",
