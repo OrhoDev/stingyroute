@@ -1,0 +1,21 @@
+{
+  "name": "stingyroute",
+  "version": "1.0.0",
+  "description": "Agent skill that helps coding agents install, configure, and use StingyRoute, a local cost-saving LLM proxy with hooks and an MCP server.",
+  "author": {
+    "name": "OrhoDev",
+    "url": "https://github.com/OrhoDev"
+  },
+  "homepage": "https://orhodev.github.io/stingyroute/",
+  "repository": "https://github.com/OrhoDev/stingyroute",
+  "license": "MIT",
+  "keywords": [
+    "stingyroute",
+    "llm",
+    "proxy",
+    "cost-saving",
+    "mcp",
+    "hooks"
+  ],
+  "skills": "./skills/"
+}
