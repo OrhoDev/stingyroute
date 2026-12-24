@@ -1,0 +1,408 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>StingyRoute docs: routing, providers, client setup, and benchmarks</title>
+  <meta name="description" content="Full StingyRoute documentation: quick start and CLI, routing modes, providers and models, profiles and daily budgets, client setup, cache-safe optimization, hooks and MCP, tunnel and security, and the verified benchmark." />
+  <link rel="canonical" href="https://orhodev.github.io/stingyroute/docs.html" />
+  <meta name="robots" content="index, follow" />
+  <meta property="og:title" content="StingyRoute docs" />
+  <meta property="og:description" content="Full documentation for StingyRoute, the local cost-saving proxy for coding agents." />
+  <meta property="og:type" content="website" />
+  <meta property="og:url" content="https://orhodev.github.io/stingyroute/docs.html" />
+  <meta property="og:site_name" content="StingyRoute" />
+  <meta name="twitter:card" content="summary" />
+  <meta name="twitter:title" content="StingyRoute docs" />
+  <meta name="twitter:description" content="Full documentation for StingyRoute, the local cost-saving proxy for coding agents." />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32' fill='none'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='%23111419' stroke='%238b949e' stroke-width='1.3'/%3E%3Cpath d='M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6' stroke='%238b949e' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+  <meta name="theme-color" content="#111419" />
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #121212;
+      --surface: #1a1a1a;
+      --border: #2e2e2e;
+      --text: #ececec;
+      --text-muted: #a3a3a3;
+    }
+    * { box-sizing: border-box; }
+    html, body { margin: 0; background: var(--bg); color: var(--text); scroll-behavior: smooth; }
+    body { font: 15px/1.5 system-ui, sans-serif; }
+    main { max-width: 760px; margin: 0 auto; padding: 28px 28px 40px; }
+    header {
+      display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
+    .brand svg { width: 20px; height: 20px; display: block; flex: 0 0 auto; }
+    .brand span { font-size: 22px; }
+    nav { display: flex; gap: 16px; }
+    nav a { color: var(--text-muted); text-decoration: none; }
+    nav a:hover { color: var(--text); }
+    p { margin: 14px 0 0; }
+    .lead { margin-top: 28px; }
+    ul, ol { margin: 12px 0 0; padding: 0; list-style: none; }
+    li { margin: 0 0 6px; padding-left: 1.1em; position: relative; }
+    li::before { content: "–"; position: absolute; left: 0; color: var(--text-muted); }
+    li:last-child { margin: 0; }
+    .toc { margin-top: 12px; columns: 2; column-gap: 28px; }
+    .toc li { break-inside: avoid; }
+    pre {
+      margin: 14px 0 0;
+      padding: 10px 12px;
+      overflow-x: auto;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      color: var(--text);
+      font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    code {
+      font: 0.9em ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 0 4px;
+    }
+    pre code { background: none; border: 0; padding: 0; font: inherit; }
+    a { color: inherit; text-decoration: underline; text-decoration-color: var(--text-muted); text-underline-offset: 3px; }
+    a:hover { text-decoration-color: var(--text); }
+    header a, .toc a, footer a { text-decoration: none; }
+    .toc a { color: var(--text-muted); }
+    .toc a:hover { color: var(--text); }
+    section { margin-top: 40px; scroll-margin-top: 16px; }
+    h2 { margin: 0; font-size: 18px; font-weight: 400; }
+    h3 { margin: 24px 0 0; font-size: 15px; font-weight: 400; color: var(--text-muted); }
+    .label { margin: 28px 0 0; font-size: 15px; font-weight: 400; color: var(--text-muted); }
+    .table { overflow-x: auto; margin-top: 14px; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; vertical-align: top; padding: 7px 10px 7px 0; border-bottom: 1px solid var(--border); }
+    th { font-weight: 400; color: var(--text-muted); }
+    td code, th code { white-space: nowrap; }
+    .top { margin-top: 14px; font-size: 13px; }
+    .top a { color: var(--text-muted); text-decoration: none; }
+    .top a:hover { color: var(--text); }
+    footer { margin-top: 40px; color: var(--text-muted); font-size: 13px; }
+    footer a { color: var(--text-muted); }
+    footer a:hover { color: var(--text); }
+    @media (max-width: 767px) {
+      main { padding: 20px 20px 32px; }
+      .toc { columns: 1; }
+    }
+  </style>
+</head>
+<body>
+  <main id="top">
+    <header>
+      <a class="brand" href="./">
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="20" height="20" fill="none" aria-hidden="true">
+          <circle cx="16" cy="16" r="12.5" fill="#111419" stroke="#8b949e" stroke-width="1.3"/>
+          <path d="M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6" stroke="#8b949e" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span>StingyRoute docs</span>
+      </a>
+      <nav>
+        <a href="./">Home</a>
+        <a href="https://github.com/OrhoDev/stingyroute">GitHub</a>
+      </nav>
+    </header>
+
+    <p class="lead">StingyRoute is a local proxy that sits between your coding agent and the model providers you already use, and spends less to get the same work done. It keeps prompt prefixes cache-stable, slims bulky tool output, and stops identical tool-call loops before they burn quota. Your API keys stay on your machine.</p>
+
+    <p class="label">Contents</p>
+    <ul class="toc">
+      <li><a href="#quick-start">Quick start and CLI commands</a></li>
+      <li><a href="#routing-modes">Routing modes</a></li>
+      <li><a href="#providers-models">Providers and models</a></li>
+      <li><a href="#profiles-budgets">Profiles and daily budgets</a></li>
+      <li><a href="#client-setup">Client setup</a></li>
+      <li><a href="#cache-safe">Cache-safe optimization</a></li>
+      <li><a href="#hooks-mcp-clip">Hooks, MCP, and clip</a></li>
+      <li><a href="#tunnel-security">Tunnel, security, and dashboard</a></li>
+      <li><a href="#benchmark">Benchmark</a></li>
+    </ul>
+
+    <section id="quick-start">
+      <h2>Quick start and CLI commands</h2>
+      <pre><code>git clone https://github.com/OrhoDev/stingyroute.git
+cd stingyroute
+node ./bin/stingyroute.js init
+node ./bin/stingyroute.js start</code></pre>
+      <p>The proxy listens on <code>http://127.0.0.1:8787</code>, and the dashboard is at <code>http://127.0.0.1:8787/</code>. Requires Node.js 20 or newer. There are no npm dependencies. On Windows you can also double-click <code>start-stingyroute.bat</code>.</p>
+      <p>Setting this up with a coding agent? Point it at <a href="install.txt">install.txt</a> and it can do the install and client setup in one go.</p>
+
+      <h3>What init does</h3>
+      <p><code>init</code> asks which mode you want and for the provider keys you have. It writes <code>~/.stingyroute/.env</code> (mode 0600 on POSIX) and <code>~/.stingyroute/providers.json</code>, enables only the providers whose keys you entered, and prints paste-ready client settings.</p>
+      <p>Config lookup order:</p>
+      <ul>
+        <li><code>~/.stingyroute/providers.json</code> and <code>~/.stingyroute/.env</code> by default.</li>
+        <li>With <code>--local</code>, <code>./providers.json</code> and <code>./.env</code> are preferred, then the home files.</li>
+      </ul>
+      <p>Copy <code>providers.json.example</code> and <code>.env.example</code> if you prefer to edit by hand. <code>.env</code> is hidden and gitignored, so it will not show up beside <code>.env.example</code>. <code>stingyroute start</code> prints the env file it loaded. Never commit real keys.</p>
+
+      <h3>Endpoints</h3>
+      <ul>
+        <li><code>POST /v1/chat/completions</code> (OpenAI-compatible)</li>
+        <li><code>POST /v1/messages</code> (Anthropic-compatible)</li>
+        <li><code>POST /v1/responses</code> (stateless)</li>
+        <li><code>GET /v1/models</code></li>
+      </ul>
+      <p>If <code>PROXY_API_KEY</code> is set, <code>/v1/*</code> requires <code>Authorization: Bearer &lt;PROXY_API_KEY&gt;</code> or <code>x-api-key: &lt;PROXY_API_KEY&gt;</code>.</p>
+
+      <h3>CLI</h3>
+      <div class="table">
+        <table>
+          <thead><tr><th>Command</th><th>Purpose</th></tr></thead>
+          <tbody>
+            <tr><td><code>stingyroute init</code></td><td>Interactive key wizard and home-directory config</td></tr>
+            <tr><td><code>stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]</code></td><td>Run the proxy</td></tr>
+            <tr><td><code>stingyroute stats</code></td><td>ASCII spend, cache, and free-tier summary</td></tr>
+            <tr><td><code>stingyroute doctor</code></td><td>Live 1-token ping of every enabled provider</td></tr>
+            <tr><td><code>stingyroute sync</code></td><td>Refresh the OpenRouter $0 catalog and warn about dead slugs</td></tr>
+            <tr><td><code>stingyroute add</code></td><td>Interactive wizard for a custom provider endpoint</td></tr>
+            <tr><td><code>stingyroute models &lt;providerId-or-baseUrl&gt; [--search &lt;term&gt;] [--dialect openai|gemini|anthropic]</code></td><td>List models from a configured provider or raw URL</td></tr>
+            <tr><td><code>stingyroute clean-memory &lt;file&gt; [--dry-run] [--apply] [--merge] [--stale-days 30]</code></td><td>Audit a memory file; <code>--apply</code> writes only after a <code>.bak</code> backup</td></tr>
+            <tr><td><code>stingyroute hook --target &lt;name&gt; [pre-tool|post-tool]</code></td><td>Subscription-safe lifecycle hook for one harness</td></tr>
+            <tr><td><code>stingyroute mcp</code></td><td>Local stdio MCP server for delegate, image cache, clean fetch, and blobs</td></tr>
+            <tr><td><code>stingyroute clip</code></td><td>Slim clipboard or stdin text for web chats</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The commands above assume <code>stingyroute</code> is on your PATH (for example after <code>npm link</code>). Otherwise use <code>node ./bin/stingyroute.js &lt;command&gt;</code>.</p>
+
+      <h3>Add any provider</h3>
+      <p><code>stingyroute add</code> walks through a custom endpoint: dialect (<code>openai</code>, native <code>gemini</code>, or <code>anthropic</code>), base URL, env var name, API key, optional <code>/models</code> discovery, free-tier and limit metadata, and which profile waterfalls should include the new id. The key is written only to <code>.env</code> (mode 0600 on POSIX). <code>providers.json</code> stores <code>apiKeyEnv</code>, never the secret. Local Ollama and LM Studio can leave the key blank.</p>
+      <pre><code>stingyroute add
+stingyroute models groq-free --search llama
+stingyroute models https://api.cerebras.ai/v1 --dialect openai --search qwen</code></pre>
+      <p><code>stingyroute models</code> reads a configured provider's key from <code>.env</code>, or <code>API_KEY</code> when you pass a raw URL. Restart <code>stingyroute start</code> after adding a new provider so the running proxy loads it.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="routing-modes">
+      <h2>Routing modes</h2>
+      <ul>
+        <li><code>free-first</code> (default): uses free providers first and falls back to paid only when free capacity is gone. Free tiers are tracked with TPM/RPM/TPD/RPD sliding windows, shared <code>quotaGroup</code> pools, and <code>Retry-After</code> cooldowns.</li>
+        <li><code>free-only</code>: a hard $0 lock. Paid providers are skipped.</li>
+        <li><code>paid-only</code>: keeps the same strong paid model and spends less on it. Free providers are skipped, so there are no silent quality downgrades.</li>
+      </ul>
+      <p>Each profile has a <code>routingMode</code>. <code>settings.globalFreeTierMode</code> can override every profile with <code>free-only</code> or <code>paid-only</code>; <code>profile</code> respects each profile. <code>X-Stingy-Free-Only: 1</code> always wins and locks the request to free providers.</p>
+
+      <h3>Model names</h3>
+      <p>The primary way to use StingyRoute is to send one of these <code>model</code> values:</p>
+      <ul>
+        <li><code>auto</code>: free-first waterfall, then paid fallback.</li>
+        <li><code>free</code>: hard $0 lock (<code>routingMode: "free-only"</code>, terse output, $0 daily paid budget).</li>
+        <li>A real model name: <code>claude-opus-5-5</code>, <code>deepseek/deepseek-v4-flash</code>, <code>gemini-3.5-flash-lite</code>, <code>anthropic/claude-opus-5-5</code>, and other enabled provider slugs.</li>
+      </ul>
+      <p><code>GET /v1/models</code> lists <code>auto</code>, <code>free</code>, enabled providers' real model slugs, any models from the last <code>stingyroute sync</code> cache, then the optional preset profile ids. Older <code>providers.json</code> files that omit <code>free</code> or <code>modelPrefixes</code> still get those defaults in memory at startup.</p>
+      <p>Hybrid routing resolves <code>model</code> in this order: exact profile name, then a scoped profile from <code>/p/&lt;profile&gt;/...</code> or <code>X-Stingy-Profile</code>, then passthrough to a configured provider id, exact provider model, <code>modelPrefixes</code>, OpenRouter vendor mapping, or a unique synced OpenRouter cache id. Direct enabled providers such as <code>anthropic-paid</code>, <code>openai-paid</code>, and <code>gemini-free</code> win before OpenRouter's mapped fallback. Unknown models return HTTP 404 unless <code>settings.unknownModelBehavior</code> is <code>"auto"</code>. A trailing <code>[1m]</code> hint is stripped before matching. Passthrough never swaps the requested slug for a weaker default model. Direct real-model requests use <code>settings.passthroughCompression</code> (default <code>"light"</code>) and <code>settings.passthroughOutputStyle</code> (default <code>"off"</code>). Named profiles and <code>/p/&lt;profile&gt;/</code> keep that profile's own compression and style.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="providers-models">
+      <h2>Providers and models</h2>
+      <div class="table">
+        <table>
+          <thead><tr><th>Provider</th><th>Base URL</th><th>Notes</th></tr></thead>
+          <tbody>
+            <tr><td>Gemini AI Studio</td><td><code>https://generativelanguage.googleapis.com/v1beta/openai</code> or native <code>.../v1beta</code></td><td>Free-tier quotas vary by key and region. The native dialect strips <code>$schema</code>, <code>strict</code>, and <code>additionalProperties</code> when <code>stripStrictSchema</code> is true, and preserves <code>thoughtSignature</code> on tool calls.</td></tr>
+            <tr><td>Vaaya</td><td><code>https://vaaya.ai/api/llm/v1</code></td><td>Not <code>api.vaaya.ai</code>. Default free model is <code>deepseek/deepseek-v4.1-flash:free</code>; the older <code>deepseek/deepseek-v4-flash:free</code> alias and <code>vaaya/free</code> still work. Shared free pool, <code>resetUtcHour: 18.5</code> (midnight IST), <code>maxBodyBytes: 524288</code>, <code>maxOutputTokens: 8192</code>.</td></tr>
+            <tr><td>Groq</td><td><code>https://api.groq.com/openai/v1</code></td><td>Example free limits for <code>openai/gpt-oss-120b</code>: <code>rpmLimit</code> 10, <code>rpdLimit</code> 100, <code>tpmLimit</code> 8000, <code>tpdLimit</code> 200000. Returns HTTP 400 if <code>logprobs</code>, <code>logit_bias</code>, <code>top_logprobs</code>, or <code>messages[].name</code> are present, or if <code>n</code> is not 1.</td></tr>
+            <tr><td>OpenRouter</td><td><code>https://openrouter.ai/api/v1</code></td><td>Prefer <code>openrouter/free</code> over a stale hardcoded <code>:free</code> slug. Sticky routing hashes the first system/developer message and the first non-system message. <code>explicitCacheControl</code> attaches <code>cache_control</code>. Privacy-sensitive profiles can set <code>extraBody.provider.zdr = true</code>.</td></tr>
+            <tr><td>DeepSeek</td><td><code>https://api.deepseek.com</code></td><td>Automatic prefix cache; usage may report <code>prompt_cache_hit_tokens</code> or <code>prompt_tokens_details.cached_tokens</code>.</td></tr>
+            <tr><td>Anthropic</td><td><code>https://api.anthropic.com</code></td><td>Upstream dialect uses <code>x-api-key</code> and <code>anthropic-version: 2023-06-01</code>.</td></tr>
+            <tr><td>OpenAI</td><td><code>https://api.openai.com/v1</code></td><td>Configured as <code>openai-paid</code> in <code>providers.json.example</code>.</td></tr>
+            <tr><td>Ollama</td><td><code>http://127.0.0.1:11434/v1</code></td><td>Disabled example entry for a local model. LM Studio works the same way.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Edit model ids before relying on them. Catalogs move. Provider details and harness hook contracts are in <a href="https://github.com/OrhoDev/stingyroute/blob/main/REFERENCE.md">REFERENCE.md</a>.</p>
+
+      <h3>What counts as free</h3>
+      <p>A provider marked <code>isFree: true</code> is free only for its configured model, a model listed in optional <code>freeModels</code>, or a local/loopback endpoint. An invented <code>:free</code> suffix is free only when the provider sets <code>allowArbitraryFreeSuffix: true</code>. Free providers also drop client <code>models</code>, <code>route</code>, <code>plugins</code>, <code>provider</code>, <code>transforms</code>, and <code>web_search_options</code> before the request is forwarded.</p>
+      <p>Any other forwarded model is treated as paid: <code>free-only</code> and <code>X-Stingy-Free-Only: 1</code> block it, daily budgets apply, and a missing <code>usage.cost</code> is recorded with <code>costSource: "estimated_unknown_model"</code> at a conservative high rate rather than the default model's price.</p>
+
+      <h3>Quotas and logging</h3>
+      <p><code>quotaGroup</code> lets several models on one free account share a single rolling quota pool. Free-tier providers marked <code>mayLogOrTrain: true</code> get secret redaction when <code>redactSecretsOnFreeTiers</code> is enabled. That is a best-effort scrub of obvious key patterns, not a guarantee that a prompt is safe to send to a logging tier. The <code>coding</code> profile sets <code>excludeTrainingFree: true</code> so those providers are skipped.</p>
+      <p>StingyRoute does not invent free quota. Provider limits change by account, region, and date. Treat the numbers in <code>providers.json.example</code> as conservative starting points and confirm them in each provider console.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="profiles-budgets">
+      <h2>Profiles and daily budgets</h2>
+      <p>Optional preset profiles remain available for older configs and clients: <code>cheap-smart</code>, <code>cheap-high</code>, <code>browser</code>, <code>coding</code>, <code>auto-terse</code>, <code>cheap-fast</code>, and <code>cheap-vision</code>. The <code>browser</code> profile is a free-first, terse, $0.25 waterfall for browser agents such as OpenBot, browser-use, Playwright, or Nanobrowser.</p>
+      <pre><code># Profile waterfall
+curl http://127.0.0.1:8787/v1/chat/completions -d '{"model":"coding","messages":[{"role":"user","content":"hi"}]}'
+
+# Same coding compression and budget, real Claude slug
+curl http://127.0.0.1:8787/p/coding/v1/chat/completions -d '{"model":"claude-opus-5-5","messages":[{"role":"user","content":"hi"}]}'</code></pre>
+      <p><code>/p/&lt;profile&gt;/...</code> is accepted only for <code>/v1/*</code> and <code>/messages</code>. You can also send:</p>
+      <ul>
+        <li><code>X-Stingy-Profile: coding</code> to pick a waterfall and daily budget.</li>
+        <li><code>X-Stingy-Agent: browser-agent</code> to keep per-agent spend separate.</li>
+      </ul>
+      <p><code>PROXY_API_KEY</code> is only for authenticating to the proxy. It is never treated as an agent name.</p>
+      <p>Each profile may set <code>outputStyle</code> to <code>off</code> (default), <code>terse</code>, <code>caveman</code>, or <code>minimal-code</code>. A non-<code>off</code> style appends one fixed line to the static system message before volatile lines are moved, so the prefix stays stable across turns. <code>auto-terse</code> uses the same waterfall as <code>auto</code> and is there for an A/B comparison. There is no per-request style header.</p>
+
+      <h3>Daily paid budgets</h3>
+      <p>Daily paid budget is not global. Spend is stored separately per agent and per profile, and a paid provider is skipped only for the request being routed. A paid provider is skipped when either of these is already at or above that request's profile <code>dailyBudgetUsd</code>:</p>
+      <ul>
+        <li>today's paid spend for this agent, summed across every profile;</li>
+        <li>today's paid spend for this profile, summed across every agent.</li>
+      </ul>
+      <p>The cap used is the requested profile's <code>dailyBudgetUsd</code>, not a separate per-agent limit. One agent's spend does not count against a different agent. One profile's spend does not count against a different profile, except that an agent's own total follows that agent when it switches profiles. Example: <code>browser-agent</code> spending $0.25 does not lock <code>browser-agent</code> out of <code>coding</code> while <code>coding</code> allows $1.00, and it does not lock a different agent such as <code>researcher</code>. The same $0.25 does block <code>browser-agent</code> on a profile whose cap is $0.25.</p>
+      <p>When paid providers are skipped for budget and a free provider remains, the request still runs. If nothing remains, the proxy returns HTTP 429 and records a <code>budget_capped</code> row without adding spend.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="client-setup">
+      <h2>Client setup</h2>
+      <div class="table">
+        <table>
+          <thead><tr><th>Client</th><th>How to connect</th></tr></thead>
+          <tbody>
+            <tr><td>OpenAI-compatible clients, Cline, OpenCode, Aider</td><td>Base URL <code>http://127.0.0.1:8787/v1</code></td></tr>
+            <tr><td>Claude Code</td><td><code>ANTHROPIC_BASE_URL=http://127.0.0.1:8787</code> plus <code>ANTHROPIC_AUTH_TOKEN</code></td></tr>
+            <tr><td>Codex CLI</td><td>Custom provider with <code>wire_api = "responses"</code>, function tools only</td></tr>
+            <tr><td>Cursor / Grok Build</td><td><code>stingyroute start --tunnel</code>, because these editors reject localhost addresses</td></tr>
+            <tr><td>OpenBot Desktop</td><td><code>http://127.0.0.1:8787/v1</code> directly. OpenBot Cloud needs <code>--tunnel</code>.</td></tr>
+            <tr><td>Claude Desktop, GitHub Copilot, Antigravity CLI, Gemini CLI</td><td>Hooks and/or the local MCP server (see <a href="#hooks-mcp-clip">Hooks, MCP, and clip</a>)</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h3>OpenAI-compatible clients</h3>
+      <pre><code>export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
+export OPENAI_API_KEY=&lt;PROXY_API_KEY&gt;</code></pre>
+      <p>Use model <code>auto</code>, <code>free</code>, or a real model name such as <code>gemini-3.5-flash-lite</code>. Cline, OpenCode, and Aider work the same way: point the OpenAI-compatible base URL at <code>http://127.0.0.1:8787/v1</code> and set the API key to <code>PROXY_API_KEY</code>.</p>
+
+      <h3>Claude Code</h3>
+      <p>Claude Code needs both variables. Without <code>ANTHROPIC_AUTH_TOKEN</code> it stays on OAuth login and never talks to StingyRoute.</p>
+      <pre><code>export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+export ANTHROPIC_AUTH_TOKEN=&lt;PROXY_API_KEY&gt;
+export ANTHROPIC_MODEL=auto</code></pre>
+      <p>Set <code>ANTHROPIC_MODEL</code> to <code>auto</code>, <code>free</code>, a real Claude slug such as <code>claude-opus-5-5</code>, or an optional preset profile. StingyRoute does not silently alias raw <code>claude-*</code> names onto Gemini or another free model. If <code>anthropic-paid</code> is enabled, <code>claude-*</code> goes there. If only <code>openrouter-paid</code> is enabled, StingyRoute maps <code>claude-opus-5-5</code> to <code>anthropic/claude-opus-5-5</code> on OpenRouter and keeps that request paid, so <code>X-Stingy-Free-Only: 1</code> and the <code>free</code> profile still block it. An unconfigured <code>claude-*</code> request returns HTTP 404 <code>not_found_error</code> unless a matching paid provider is enabled, or you explicitly set <code>settings.unknownModelBehavior</code> to <code>"auto"</code>.</p>
+
+      <h3>Codex CLI</h3>
+      <p>Codex talks to <code>POST {base_url}/responses</code> when <code>wire_api = "responses"</code>. StingyRoute accepts that route in stateless mode: send the full <code>input[]</code> on every turn. <code>previous_response_id</code> and OpenAI-hosted tools such as <code>web_search</code>, <code>file_search</code>, <code>code_interpreter</code>, <code>computer_use_preview</code>, and <code>image_generation</code> return HTTP 400. Custom tools such as <code>apply_patch</code> also return 400. Stay on standard function tools.</p>
+      <p>Codex CLI defaults have not been live-verified against this proxy. If Codex sends hosted or custom tools, disable those tools in the Codex config and keep <code>wire_api = "responses"</code> with function tools only. <code>openai</code>, <code>ollama</code>, and <code>lmstudio</code> are reserved built-in provider IDs in Codex, so the custom provider must use another id such as <code>stingyroute</code>.</p>
+      <pre><code>model = "auto"
+model_provider = "stingyroute"
+
+[model_providers.stingyroute]
+name = "StingyRoute"
+base_url = "http://127.0.0.1:8787/v1"
+wire_api = "responses"
+env_key = "STINGYROUTE_API_KEY"</code></pre>
+      <p>Set <code>STINGYROUTE_API_KEY</code> to the same value as <code>PROXY_API_KEY</code> when the proxy requires a key.</p>
+
+      <h3>Cursor / Grok Build</h3>
+      <p>Cursor was renamed Grok Build in late November 2026. Legacy Cursor builds still exist. Both products send BYOK traffic through their cloud backend and reject <code>127.0.0.1</code> and LAN addresses with HTTP 403.</p>
+      <ul>
+        <li>Be on a paid plan that allows a custom OpenAI base URL.</li>
+        <li>Run <code>stingyroute start --tunnel</code> (<code>PROXY_API_KEY</code> is mandatory).</li>
+        <li>Paste the public tunnel URL and Bearer key.</li>
+      </ul>
+      <p>Override OpenAI Base URL currently strips <code>reasoning_effort</code>. Use the <code>cheap-high</code> profile (<code>defaultReasoningEffort: "high"</code>) if you need that flag restored. Tab autocomplete stays on the editor's built-in models. Override settings may reset after updates.</p>
+
+      <h3>OpenBot</h3>
+      <p>OpenBot Desktop can call <code>http://127.0.0.1:8787/v1</code> directly. No tunnel is required. OpenBot Cloud blocks private addresses, so run <code>stingyroute start --tunnel</code>, then paste the printed <code>https://*.trycloudflare.com/v1</code> URL and Bearer key.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="cache-safe">
+      <h2>Cache-safe optimization</h2>
+      <p>Each failover attempt clones the original request and optimizes for that provider. Aggressive free-tier mutations never leak into a later paid cached attempt.</p>
+      <ul>
+        <li><code>tools[]</code> are sorted by function name. Object keys inside schemas are sorted. Arrays such as <code>enum</code> and <code>required</code> stay in caller order. <code>includeTools</code> and <code>excludeTools</code> stay locked for the session and still keep tools already named in earlier <code>tool_calls</code>. <code>dynamicToolPruning</code> defaults to <code>off</code>. Set it to <code>free-only</code> to drop unused tools on free providers only; a missing-tool error retries once with the dynamically pruned tools restored.</li>
+        <li>Only explicit volatile system lines (<code>Current time:</code>, <code>Current date:</code>, <code>Local time:</code>, <code>Timestamp:</code>, <code>Session ID:</code>, <code>Request ID:</code>) move into a trailing <code>[Runtime Context]</code> block. Static dates and UUIDs in policies stay put. <code>safeTrailingRuntimeNote</code> defaults to true and appends them as a trailing note instead of rewriting an older user turn.</li>
+        <li><code>historyTruncation: "free-only"</code> (default) shortens older tool output only for <code>isFree: true</code> providers. Paid cached providers keep prior cleaned messages immutable.</li>
+        <li>File-read tool results keep code, HTML, JSX, braces, and indentation. They are truncated only after <code>singleToolMaxChars</code>, and the full text is archived as a blob. Browser and fetch results can be slimmed. Shell and other tool results only lose ANSI codes, progress-bar overwrites, and repeated log lines.</li>
+        <li><code>compression: "light"</code> minifies JSON for browser and fetch tool output. Deep DOM attribute stripping and tracking-parameter removal run only when compression is <code>aggressive</code>. Both modes fold runs of 3 or more log lines that start with a timestamp or a log level.</li>
+        <li>Newer duplicate tool outputs (400 chars or more) and repeated inline images can be replaced with a hash stub. A stub never removes the only remaining full copy, and matches more than 16 messages back are left alone.</li>
+        <li><code>explicitCacheControl</code> providers attach <code>cache_control</code> only when the static prefix meets <code>minCacheTokens</code> and the prefix is reused or the thread already has 4 or more messages. Once enabled, the breakpoint stays sticky for the 10-minute TTL. Implicit-cache providers such as DeepSeek, OpenAI, and Gemini are left unchanged.</li>
+        <li>Optional <code>longContextThreshold</code> marks <code>nearCliff</code> and applies long-context multipliers. Optional <code>maxRequestCostUsd</code> skips a paid provider when the uncached worst-case input cost exceeds the cap. If nothing cheaper remains, the proxy returns HTTP 429 <code>max_request_cost_exceeded</code>. Do not set that cap too low on large cached threads: the check ignores cache discounts on purpose.</li>
+        <li><code>visionOffload: "sidecar"</code> is opt-in per profile and runs only on paid providers. Cache hits reuse a stored description; misses call <code>visionSidecarProfile</code> (default <code>cheap-vision</code>). A <code>paid-only</code> request skips free vision sidecars unless <code>allowFreeVisionSidecarOnPaidOnly</code> is <code>true</code>. Send <code>X-Stingy-Raw-Vision: 1</code> to keep original pixels.</li>
+        <li><code>memorySweep</code> defaults to <code>free-only</code>. <code>milestone</code> also compacts paid threads at <code>compactAtTokens</code> (default 80000). System messages and the last <code>keepRecentToolMessages</code> stay untouched, and standing rules are never summarized.</li>
+        <li><code>stingyroute clean-memory &lt;file&gt;</code> audits duplicates, stale dates, and oversized blocks. <code>--dry-run</code> is the default and overrides <code>--apply</code>. <code>--apply</code> writes a <code>.bak.&lt;timestamp&gt;</code> backup first. <code>&lt;!-- immutable --&gt;</code> blocks and <code># Rules</code>, <code>## Security</code>, and <code>SOUL</code> sections are never modified.</li>
+      </ul>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="hooks-mcp-clip">
+      <h2>Hooks, MCP, and clip</h2>
+      <p>StingyRoute can save tokens for consumer and flat-rate subscriptions without proxying OAuth. Hooks, MCP, and clip never read, store, or forward Claude, Google, OpenAI, Cursor, or Copilot login tokens.</p>
+      <div class="table">
+        <table>
+          <thead><tr><th>Surface</th><th>What works</th></tr></thead>
+          <tbody>
+            <tr><td>Claude Code</td><td><code>PostToolUse</code> output rewrite and <code>PreToolUse</code> loop deny</td></tr>
+            <tr><td>Claude Desktop</td><td>MCP tools only</td></tr>
+            <tr><td>GitHub Copilot AI Credits</td><td>camelCase <code>modifiedResult</code> rewrite and loop deny</td></tr>
+            <tr><td>Cursor / Grok Build</td><td>MCP output rewrite only; built-in Shell and Read stay observe-only</td></tr>
+            <tr><td>Codex CLI</td><td><code>PreToolUse</code> loop deny only; Codex rejects <code>updatedToolOutput</code></td></tr>
+            <tr><td>Antigravity CLI <code>agy</code></td><td><code>PreToolUse</code> loop deny only; pair with <code>stingyroute mcp</code></td></tr>
+            <tr><td>Legacy Gemini CLI</td><td><code>BeforeTool</code> loop deny only</td></tr>
+            <tr><td>OpenCode</td><td>Use the stdio MCP server; do not point OpenCode at a subscription OAuth session</td></tr>
+            <tr><td>Web chats</td><td><code>stingyroute clip</code> for Claude.ai, ChatGPT, and Gemini</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><code>stingyroute hook --target &lt;name&gt; --print-config</code> and <code>stingyroute mcp --print-config</code> print paste-ready snippets. Hook targets are <code>claude</code>, <code>copilot</code>, <code>cursor</code>, <code>codex</code>, <code>antigravity</code>, and <code>gemini-cli</code>. Config still loads from <code>~/.stingyroute/</code> unless <code>--local</code> is passed.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="tunnel-security">
+      <h2>Tunnel, security, and local dashboard</h2>
+
+      <h3>Tunnel</h3>
+      <p><code>--tunnel</code> shells out to a system <code>cloudflared</code> binary. StingyRoute never bundles that binary. The command refuses to start without <code>PROXY_API_KEY</code>. If <code>cloudflared</code> is missing, it prints install commands for winget, Homebrew, and apt.</p>
+      <pre><code>stingyroute start --tunnel</code></pre>
+
+      <h3>Security</h3>
+      <p>StingyRoute is localhost-first. The default bind is <code>127.0.0.1</code>. Treat a tunnel or a non-loopback <code>--host</code> as exposing a local proxy to a wider network, and require <code>PROXY_API_KEY</code> in those cases.</p>
+      <p>API keys live in a plaintext <code>.env</code> file under the OS user account. On POSIX, <code>init</code> writes that file with mode 0600. Protection is the operating system's user ACLs, not an encrypted vault. Secret redaction on logging free tiers is a regex scrub of obvious key patterns, not full DLP.</p>
+      <p>Streaming responses are buffered until the upstream finishes, then sent to the client. The proxy does not forward tokens as they arrive.</p>
+      <p>Defaults:</p>
+      <ul>
+        <li>Binds to <code>127.0.0.1</code> unless you override <code>--host</code>.</li>
+        <li>When <code>--tunnel</code> is off and the bind address is loopback, <code>Host</code> must be loopback (<code>127.0.0.1</code>, <code>localhost</code>, <code>[::1]</code>, or <code>::ffff:127.0.0.1</code>) or the proxy returns HTTP 403.</li>
+        <li>A non-loopback <code>--host</code> requires <code>PROXY_API_KEY</code>.</li>
+        <li>Browser <code>Origin</code> values other than localhost / <code>127.0.0.1</code> / <code>[::1]</code> get HTTP 403 on all routes.</li>
+        <li><code>--tunnel</code> requires <code>PROXY_API_KEY</code> and protects <code>/</code>, <code>/health</code>, <code>/api/balances</code>, <code>/v1/*</code>, and <code>/messages</code>.</li>
+        <li>Request bodies larger than 15 MB return HTTP 413.</li>
+        <li>API keys and Authorization headers are not written to request logs. <code>stingyroute start --tunnel</code> prints the proxy key once so you can paste it into the client.</li>
+      </ul>
+
+      <h3>Local dashboard</h3>
+      <p>The dashboard at <code>http://127.0.0.1:8787/</code> shows savings, paid spend, tokens, free and cache rates, the provider waterfall, and a request feed. <code>stingyroute stats</code> prints the same ledger in the terminal. Its <strong>Saved</strong> figure compares against the Shadow Bill, which prices the original unoptimized request at the configured baseline <code>SHADOW_BILL_INPUT_PER_1M</code> / <code>SHADOW_BILL_OUTPUT_PER_1M</code> (defaults $0.50 input and $2.00 output per 1M tokens). That baseline is a comparison yardstick, not any model's list price.</p>
+      <p>The Config drawer can edit profiles, waterfalls, provider enable/limits, and optimizer settings, then save and hot-reload them without a restart. It can also set or clear a configured provider key on loopback only; it never reads a key back. <code>GET /api/config</code> returns only <code>apiKeyEnv</code> names and a <code>hasKey</code> boolean. <code>POST /api/config</code> and <code>POST /api/keys</code> are loopback-only and are refused while <code>--tunnel</code> is active.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="benchmark">
+      <h2>Benchmark</h2>
+      <p>On 23 December 2026, a paid A/B eval (<code>scripts/eval-quality.js</code>) ran the same six exact-recall tasks twice on <code>deepseek/deepseek-v4-flash</code> through OpenRouter, in <code>paid-only</code> mode.</p>
+      <div class="table">
+        <table>
+          <thead><tr><th></th><th>Without compression</th><th>With compression</th></tr></thead>
+          <tbody>
+            <tr><td>Settings</td><td><code>compression: off</code>, <code>outputStyle: off</code></td><td><code>compression: aggressive</code>, <code>outputStyle: terse</code></td></tr>
+            <tr><td>Tasks passed</td><td>6/6</td><td>6/6</td></tr>
+            <tr><td>Tokens sent</td><td>15,375</td><td>8,245</td></tr>
+            <tr><td>Cost (OpenRouter <code>usage.cost</code>)</td><td>$0.00145</td><td>$0.00075</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>With compression on, the model was sent 46% fewer tokens and the cost was 48% lower, with the same 6/6 score. The run with compression missed no fact that the run without it got right.</p>
+      <p>The big savings came from noisy HTML and ANSI logs. File reads and some JSON stayed slightly larger with compression, because those paths keep source text as it is and terse adds one system line.</p>
+      <p>This is one run on one model. It is not a guarantee for every model, prompt, or provider.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <footer>
+      <a href="./">Home</a> · <a href="llms.txt">llms.txt</a> · <a href="install.txt">install.txt</a> · <a href="https://github.com/OrhoDev/stingyroute">GitHub</a> · MIT
+    </footer>
+  </main>
+</body>
+</html>
