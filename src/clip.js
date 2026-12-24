@@ -51,7 +51,7 @@ export function clipboardWriteCommand() {
   if (process.platform === "win32") {
     return {
       command: "powershell.exe",
-      args: ["-NoProfile", "-NonInteractive", "-Command", `${WIN_UTF8}; $text = [Console]::In.ReadToEnd(); Set-Clipboard -Value $text`],
+      args: ["-NoProfile", "-NonInteractive", "-Command", `${WIN_UTF8}; $text = [Console]::In.ReadToEnd(); if ([string]::IsNullOrEmpty($text)) { Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear() } else { Set-Clipboard -Value $text }`],
       inputViaStdin: true,
     };
   }
