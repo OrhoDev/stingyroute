@@ -481,6 +481,47 @@ function imagePayload(part) {
   return "";
 }
 
+function hasCacheMark(item) {
+  if (!item || typeof item !== "object") return false;
+  if (item.cache_control || item.prompt_cache_breakpoint) return true;
+  // Blocks can nest, for example text blocks inside an Anthropic tool_result.
+  return [item.content, item.output].some((parts) => Array.isArray(parts) && parts.some(hasCacheMark));
+}
+
+export function findLastCacheBreakpointIndex(messages) {
+  if (!Array.isArray(messages)) return -1;
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    if (hasCacheMark(messages[i])) return i;
+  }
+  return -1;
+}
+
+export function hasExplicitCaching(body, provider) {
+  return Boolean(
+    body?.cache_control ||
+      body?.prompt_cache_options ||
+      body?.prompt_cache_key ||
+      findLastCacheBreakpointIndex(body?.messages) >= 0 ||
+      provider?.explicitCacheControl === true ||
+      provider?.cacheSafe === true,
+  );
+}
+
+function hasCallerCacheMarks(body) {
+  return Boolean(body?.cache_control) || findLastCacheBreakpointIndex(body?.messages) >= 0 || (Array.isArray(body?.tools) && body.tools.some(hasCacheMark));
+}
+
+export function isCacheSafe(body, provider, settings, runtime = {}) {
+  // Subscription passthrough sets runtime.cacheSafe, and no setting can turn that off.
+  if (runtime.cacheSafe === true) return true;
+  const mode = settings?.cacheSafeMode || "auto";
+  if (mode === "off") return false;
+  if (mode === "always") return true;
+  // Free tiers are bound by token limits, not price, so they keep compacting unless marked cacheSafe.
+  if (provider?.isFree === true) return provider.cacheSafe === true;
+  return hasExplicitCaching(body, provider);
+}
+
 export function dedupTailMessages(messages, precomputed = {}) {
   const stats = { tailDedupTextTokens: 0, tailDedupImagesCount: 0, referenced: new Set() };
   if (!Array.isArray(messages)) return { messages, ...stats };
@@ -488,6 +529,8 @@ export function dedupTailMessages(messages, precomputed = {}) {
   const seenText = new Map();
   const seenImage = new Map();
   const textHashes = precomputed.textHashes || {};
+  // Messages up to this index are already cached upstream and are never rewritten.
+  const protectedEnd = precomputed.protectedPrefixEnd ?? -1;
 
   for (let index = 0; index < next.length; index += 1) {
     const msg = next[index];
@@ -499,6 +542,7 @@ export function dedupTailMessages(messages, precomputed = {}) {
         const prior = seenText.get(hash);
         const currentStubbed = isStubbedContent(msg.content);
         if (
+          index > protectedEnd &&
           prior &&
           index - prior.index <= DEDUP_MAX_GAP &&
           !prior.stubbed &&
@@ -522,7 +566,7 @@ export function dedupTailMessages(messages, precomputed = {}) {
       if (!source) continue;
       const hash = sha256Hex12(source);
       const prior = seenImage.get(hash);
-      if (prior && index - prior.index <= DEDUP_MAX_GAP && !prior.stubbed && !isStubbedContent(next[prior.index].content)) {
+      if (index > protectedEnd && prior && index - prior.index <= DEDUP_MAX_GAP && !prior.stubbed && !isStubbedContent(next[prior.index].content)) {
         const replacement = `[Same image as earlier turn #${prior.index}, unchanged — sha256:${hash}]`;
         if (Array.isArray(next[index].content)) next[index].content[p] = { type: "text", text: replacement };
         else next[index] = { ...next[index], content: replacement };
@@ -664,12 +708,16 @@ export function applyOutputStyle(messages, profile) {
   return next;
 }
 
-export function applyLeadTransforms(input, provider, settings, profile) {
+export function applyLeadTransforms(input, provider, settings, profile, runtime = {}) {
   const body = cloneJson(input);
   const cuts = { secrets: 0 };
-  if (Array.isArray(body.messages)) body.messages = applyOutputStyle(body.messages, profile);
-  if (Array.isArray(body.tools)) body.tools = alignTools(body.tools);
-  if (Array.isArray(body.messages)) body.messages = relocateVolatileSystem(body.messages, settings);
+  const cacheSafe = isCacheSafe(input, provider, settings, runtime);
+  const styleAllowed = !cacheSafe || (profile?.forceOutputStyle === true && !hasCallerCacheMarks(input));
+  if (styleAllowed && Array.isArray(body.messages)) body.messages = applyOutputStyle(body.messages, profile);
+  if (!cacheSafe) {
+    if (Array.isArray(body.tools)) body.tools = alignTools(body.tools);
+    if (Array.isArray(body.messages)) body.messages = relocateVolatileSystem(body.messages, settings);
+  }
 
   const redact = Boolean(settings.redactSecretsOnFreeTiers && provider?.mayLogOrTrain && provider?.isFree);
   if (redact && typeof body.system === "string") {
@@ -718,8 +766,10 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
   const compression = profile?.compression || "aggressive";
   const blobDir = runtime.blobSpilloverDir || path.join(process.cwd(), "blobs");
   const rawTokens = promptTokenEstimate(input);
-  const lead = runtime.leadApplied ? { body: cloneJson(input), secrets: runtime.leadSecrets || 0 } : applyLeadTransforms(input, provider, settings, profile);
+  const cacheSafe = isCacheSafe(input, provider, settings, runtime);
+  const lead = runtime.leadApplied ? { body: cloneJson(input), secrets: runtime.leadSecrets || 0 } : applyLeadTransforms(input, provider, settings, profile, runtime);
   const body = lead.body;
+  const protectedPrefixEnd = cacheSafe ? findLastCacheBreakpointIndex(body.messages) : -1;
   const cuts = {
     dom: 0,
     base64: 0,
@@ -745,9 +795,12 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
   const cleanedText = {};
   const textHashes = {};
 
-  if (Array.isArray(body.messages)) body.messages = stripThinking(body.messages);
+  // Dropping thinking breaks a cached prefix, so only strip it where nothing is cached or it cannot be sent.
+  const keepsThinking = provider?.preserveThinking ?? Boolean(provider?.explicitCacheControl || provider?.dialect === "anthropic");
+  const dropThinking = !cacheSafe && !keepsThinking;
+  if (dropThinking && Array.isArray(body.messages)) body.messages = stripThinking(body.messages);
 
-  if (Array.isArray(body.messages)) {
+  if (!cacheSafe && Array.isArray(body.messages)) {
     body.messages = body.messages.map((msg) => {
       if (msg?.role !== "system" && msg?.role !== "developer") return msg;
       if (typeof msg.content !== "string") return msg;
@@ -759,7 +812,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
 
   const originalTools = Array.isArray(body.tools) ? body.tools : null;
   let dynamicPrunedNames = [];
-  if (Array.isArray(body.tools)) {
+  if (!cacheSafe && Array.isArray(body.tools)) {
     const diet = applySchemaDiet(body.tools, profile, settings);
     body.tools = diet.tools;
     cuts.schemaTokensSaved += diet.saved;
@@ -783,7 +836,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
 
   if (Array.isArray(body.messages) && compression !== "off") {
     body.messages = body.messages.map((msg, index) => {
-      if (msg.role !== "tool") return msg;
+      if (msg.role !== "tool" || index <= protectedPrefixEnd) return msg;
       const named = toolCompressionKind(toolNameForMessage(body.messages, index));
       const original = contentToText(msg.content);
       // Web cleanup strips scripts and attributes, so only full HTML documents get it.
@@ -839,7 +892,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
 
   let referenced = new Set();
   if (Array.isArray(body.messages)) {
-    const deduped = dedupTailMessages(body.messages, { cleanedText, textHashes });
+    const deduped = dedupTailMessages(body.messages, { cleanedText, textHashes, protectedPrefixEnd });
     body.messages = deduped.messages;
     cuts.tailDedupTextTokens = deduped.tailDedupTextTokens;
     cuts.tailDedupImagesCount = deduped.tailDedupImagesCount;
@@ -850,12 +903,14 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
     const keep = settings.keepRecentToolMessages ?? 2;
     const protectedTools = protectedToolIndexes(body.messages, keep);
     const truncationMode = settings.historyTruncation || "free-only";
+    // Which messages count as "older" changes every turn, which would rewrite cached bytes.
     const allowOlderTruncation =
-      truncationMode === "always" || (truncationMode === "free-only" && provider?.isFree);
+      !cacheSafe && (truncationMode === "always" || (truncationMode === "free-only" && provider?.isFree));
 
     body.messages = body.messages.map((msg, index) => {
-      if (msg.role !== "tool") return msg;
-      if (referenced.has(index)) return msg;
+      if (msg.role !== "tool" || index <= protectedPrefixEnd) return msg;
+      // In cache-safe mode the size cap must not depend on whether a later turn repeats this output.
+      if (!cacheSafe && referenced.has(index)) return msg;
       const original = contentToText(msg.content);
       let text = original;
       const isOlder = !protectedTools.has(index);
@@ -872,13 +927,13 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
     });
   }
 
-  if (Array.isArray(body.messages)) {
+  if (!cacheSafe && Array.isArray(body.messages)) {
     const trimmed = trimOlderNarration(body.messages, provider, settings);
     body.messages = trimmed.messages;
     cuts.narrationTrimmedTokens = trimmed.saved;
   }
 
-  if (Array.isArray(body.messages) && shouldRunMemorySweep(provider, settings, promptTokenEstimate(body))) {
+  if (!cacheSafe && Array.isArray(body.messages) && shouldRunMemorySweep(provider, settings, promptTokenEstimate(body))) {
     const swept = sweepWorkingMemory(body.messages, {
       blobDir,
       keepRecentToolMessages: settings.keepRecentToolMessages ?? 2,
@@ -894,8 +949,12 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
   const cacheDecision = runtime.observePrefix === false
     ? { attach: false, reason: "", hash: "", prefixTokens: 0 }
     : decideCacheControl(provider, body, runtime.now || Date.now());
-  if (provider?.explicitCacheControl) {
-    if (cacheDecision.attach && Array.isArray(body.messages)) {
+  // Extra marks next to the caller's could cache trimmed bytes or exceed the provider's breakpoint limit.
+  const attach = cacheDecision.attach && !(cacheSafe && hasCallerCacheMarks(input));
+  // Providers that cannot take marks may reject the request, so only keep them where they mean something.
+  const keepMarks = provider?.explicitCacheControl || (cacheSafe && (runtime.cacheSafe === true || provider?.cacheSafe === true || provider?.dialect === "anthropic"));
+  if (keepMarks) {
+    if (attach && Array.isArray(body.messages)) {
       body.messages = attachCacheControl(body.messages);
     }
     // Keep caller cache_control marks when this provider allows them. Do not invent marks unless attaching.
@@ -912,7 +971,8 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
     tokensStripped: Math.max(0, rawTokens - forwardedTokens),
     cuts,
     cacheSkipReason: cacheDecision.reason || "",
-    cacheControlAttached: Boolean(cacheDecision.attach),
+    cacheControlAttached: Boolean(attach && keepMarks),
+    cacheSafe,
     prefixAnatomy: buildPrefixAnatomy(body),
     originalTools,
     dynamicPrunedNames,
@@ -920,7 +980,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
 }
 
 export async function optimizeRequestAsync(input, provider, settings, profile, runtime = {}) {
-  const lead = applyLeadTransforms(input, provider, settings, profile);
+  const lead = applyLeadTransforms(input, provider, settings, profile, runtime);
   let source = lead.body;
   let vision = { imageCacheHits: 0, imageCacheMisses: 0, imageTokensSavedEst: 0 };
   if (runtime.skipVisionOffload !== true) {
@@ -937,6 +997,8 @@ export async function optimizeRequestAsync(input, provider, settings, profile, r
   }
   const optimized = optimizeRequest(source, provider, settings, profile, {
     ...runtime,
+    // Lead transforms and vision offload do not change the decision made on the caller's request.
+    cacheSafe: isCacheSafe(input, provider, settings, runtime) || runtime.cacheSafe,
     leadApplied: true,
     leadSecrets: lead.secrets,
   });
@@ -969,4 +1031,87 @@ export function detectCapabilities(body) {
   }
   const hasTools = Array.isArray(body?.tools) && body.tools.length > 0;
   return { hasImages, hasTools };
+}
+
+// Same-protocol trimmers. Clients resend the whole history, so every tool output is trimmed on every turn, wherever
+// it sits relative to cache breakpoints. The result depends only on the output, its tool name, and the settings,
+// which keeps the bytes a provider cached on one turn identical on the next.
+function trimNativeText(text, toolName, settings, runtime) {
+  const compression = runtime.compression || "aggressive";
+  if (compression === "off") return text;
+  let next = text;
+  // File contents must stay exact for later edits, and an unknown tool may have read a file.
+  const kind = classifyContentKind(toolName);
+  if (toolName && kind !== "file") {
+    next = stripLogNoise(next, compression).text;
+    if (compression === "aggressive" && !looksLikeDiff(next)) {
+      next = next.replace(/(?<=[^ \t\n])[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
+    }
+  }
+  const max = settings?.singleToolMaxChars ?? 12000;
+  if (max > 0 && next.length > max) {
+    const id = spillBlob(text, runtime.blobSpilloverDir || path.join(process.cwd(), "blobs"), runtime.writeBlobs);
+    next = `${next.slice(0, max)}\n[truncated; full raw output saved: blob:${id}]`;
+  }
+  return next;
+}
+
+function trimNativeContent(content, fn) {
+  if (typeof content === "string") return fn(content);
+  if (!Array.isArray(content)) return content;
+  let changed = false;
+  const next = content.map((part) => {
+    if (!part || typeof part.text !== "string") return part;
+    const text = fn(part.text);
+    if (text === part.text) return part;
+    changed = true;
+    return { ...part, text };
+  });
+  return changed ? next : content;
+}
+
+function nativeResult(input, body) {
+  const rawTokens = estimateTokensFromText(JSON.stringify(input));
+  const forwardedTokens = body === input ? rawTokens : estimateTokensFromText(JSON.stringify(body));
+  return { body, rawTokens, forwardedTokens, tokensStripped: Math.max(0, rawTokens - forwardedTokens) };
+}
+
+export function optimizeNativeAnthropicTrailing(body, settings = {}, runtime = {}) {
+  const messages = body?.messages;
+  if (!Array.isArray(messages)) return nativeResult(body, body);
+  const names = new Map();
+  let changed = false;
+  const next = messages.map((msg) => {
+    if (!Array.isArray(msg?.content)) return msg;
+    for (const block of msg.content) if (block?.type === "tool_use") names.set(block.id, block.name);
+    if (msg.role !== "user") return msg;
+    let touched = false;
+    const content = msg.content.map((block) => {
+      if (block?.type !== "tool_result") return block;
+      const trimmed = trimNativeContent(block.content, (text) => trimNativeText(text, names.get(block.tool_use_id), settings, runtime));
+      if (trimmed === block.content) return block;
+      touched = true;
+      return { ...block, content: trimmed };
+    });
+    if (!touched) return msg;
+    changed = true;
+    return { ...msg, content };
+  });
+  return nativeResult(body, changed ? { ...body, messages: next } : body);
+}
+
+export function optimizeNativeResponsesTrailing(body, settings = {}, runtime = {}) {
+  const input = body?.input;
+  if (!Array.isArray(input)) return nativeResult(body, body);
+  const names = new Map();
+  let changed = false;
+  const next = input.map((item) => {
+    if (item?.type === "function_call" || item?.type === "custom_tool_call") names.set(item.call_id, item.name);
+    if (item?.type !== "function_call_output" && item?.type !== "custom_tool_call_output") return item;
+    const output = trimNativeContent(item.output, (text) => trimNativeText(text, names.get(item.call_id), settings, runtime));
+    if (output === item.output) return item;
+    changed = true;
+    return { ...item, output };
+  });
+  return nativeResult(body, changed ? { ...body, input: next } : body);
 }

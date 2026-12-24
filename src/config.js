@@ -33,6 +33,7 @@ export const DEFAULT_SETTINGS = {
   passthroughRouting: true,
   passthroughCompression: "light",
   passthroughOutputStyle: "off",
+  cacheSafeMode: "auto",
 };
 
 export const DEFAULT_OPENROUTER_PREFIX_MAP = {
@@ -352,6 +353,10 @@ export function validateConfig(raw) {
   if (settings.passthroughOutputStyle == null || settings.passthroughOutputStyle === "") settings.passthroughOutputStyle = "off";
   if (!PASSTHROUGH_OUTPUT_STYLES.has(settings.passthroughOutputStyle)) {
     throw new Error('settings.passthroughOutputStyle must be "off" or "terse"');
+  }
+  if (settings.cacheSafeMode == null || settings.cacheSafeMode === "") settings.cacheSafeMode = "auto";
+  if (!["auto", "always", "off"].includes(settings.cacheSafeMode)) {
+    throw new Error('settings.cacheSafeMode must be "auto", "always", or "off"');
   }
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
