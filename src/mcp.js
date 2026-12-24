@@ -325,6 +325,23 @@ function reviewTarget(target, filePath) {
   throw new Error('review_local target must be "git-diff", "git-staged", or "file"');
 }
 
+// Resolve symlinks in the part of the path that exists, so a workspace reached
+// through a symlinked directory (macOS /var -> /private/var) compares equal to its real path.
+function realpathNearest(target) {
+  let current = path.resolve(target);
+  const tail = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), ...tail);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(target);
+      tail.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function pathEscapesRoot(rootReal, candidate) {
   const relative = path.relative(rootReal, candidate);
   return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
@@ -544,7 +561,7 @@ function loadReviewFile(filePath) {
   } catch {
     throw new Error("review_local could not resolve workspace");
   }
-  const requested = path.resolve(raw);
+  const requested = realpathNearest(raw);
   const rootResolved = path.resolve(process.cwd());
   if (pathEscapesRoot(rootResolved, requested) && pathEscapesRoot(rootReal, requested)) {
     throw new Error("review_local path escapes workspace");
