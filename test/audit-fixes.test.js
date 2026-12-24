@@ -382,13 +382,82 @@ describe("audit fixes", () => {
     assert.match(redactSecrets("see src/task-management-dashboard.ts"), /task-management-dashboard/);
   });
 
+  it("records spend when a paid provider received a request whose attempt failed", async () => {
+    let mode = "nonjson";
+    const handler = (body, res) => {
+      if (mode === "nonjson") {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end("not json");
+      } else if (mode === "doneonly") {
+        res.writeHead(200, { "content-type": "text/event-stream" });
+        res.end("data: [DONE]\n\n");
+      } else if (mode === "timeout") {
+        // Never answers; the proxy times out first.
+      } else {
+        res.writeHead(500, { "content-type": "application/json" });
+        res.end("{}");
+      }
+    };
+    const upstream = await startMock(async (req, res) => handler(await readReq(req), res));
+    const proxy = createProxyServer({
+      settings: { loopThreshold: 99, historyTruncation: "off", requestTimeoutMs: 300, defaultCooldownSeconds: 0 },
+      profiles: plain(["paid"]),
+      providers: [provider("paid", upstream.port)],
+      runtime: { host: "127.0.0.1", port: 0, proxyApiKey: "", tunnel: false, maxBodyBytes: 1e6, blobSpilloverDir: blobDir, dailyBudgetDefault: 1 },
+    });
+    const port = await listen(proxy);
+    try {
+      for (mode of ["nonjson", "doneonly", "timeout"]) {
+        resetMemoryForTests();
+        const res = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ model: "auto", stream: mode === "doneonly", messages: [{ role: "user", content: "hi" }] }),
+        });
+        await res.text();
+        assert.equal(res.status, 502, mode);
+        assert.equal(loadState().totals.paidSpendUsd > 0, true, mode);
+        assert.equal(loadState().recent[0].status, "failed", mode);
+      }
+      mode = "http500";
+      resetMemoryForTests();
+      const failed = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "auto", messages: [{ role: "user", content: "hi" }] }),
+      });
+      await failed.text();
+      assert.equal(loadState().totals.paidSpendUsd, 0);
+    } finally {
+      proxy.closeAllConnections();
+      upstream.server.closeAllConnections();
+      await close(proxy);
+      await close(upstream.server);
+    }
+  });
+
+  it("rejects paid providers without prices and non-numeric budgets or cost caps", () => {
+    const make = (provider, profile = {}, settings = {}) => ({
+      settings: { historyTruncation: "off", ...settings },
+      profiles: { auto: { waterfall: ["paid"], ...profile } },
+      providers: [{ id: "paid", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", isFree: false, ...provider }],
+    });
+    assert.throws(() => validateConfig(make({})), /inputCostPer1M/);
+    assert.throws(() => validateConfig(make({ inputCostPer1M: "free", outputCostPer1M: 1 })), /inputCostPer1M/);
+    validateConfig(make({ inputCostPer1M: 1, outputCostPer1M: 1 }));
+    validateConfig(make({ isFree: true }));
+    assert.throws(() => validateConfig(make({ inputCostPer1M: 1, outputCostPer1M: 1 }, { dailyBudgetUsd: "unlimited" })), /dailyBudgetUsd/);
+    assert.throws(() => validateConfig(make({ inputCostPer1M: 1, outputCostPer1M: 1 }, { maxRequestCostUsd: "nope" })), /maxRequestCostUsd/);
+    assert.throws(() => validateConfig(make({ inputCostPer1M: 1, outputCostPer1M: 1 }, {}, { maxRequestCostUsd: "nope" })), /maxRequestCostUsd/);
+  });
+
   it("rejects a shared quota group whose providers reset at different hours", () => {
     const make = (hourB) => ({
       settings: { historyTruncation: "off" },
       profiles: { auto: { waterfall: ["a"] } },
       providers: [
-        { id: "a", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", quotaGroup: "g", resetUtcHour: 0 },
-        { id: "b", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", quotaGroup: "g", resetUtcHour: hourB },
+        { id: "a", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", quotaGroup: "g", resetUtcHour: 0, inputCostPer1M: 1, outputCostPer1M: 1 },
+        { id: "b", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", quotaGroup: "g", resetUtcHour: hourB, inputCostPer1M: 1, outputCostPer1M: 1 },
       ],
     });
     assert.throws(() => validateConfig(make(12)), /resetUtcHour/);
@@ -413,6 +482,41 @@ describe("audit fixes", () => {
       assert.equal(fs.readFileSync(target, "utf8"), "new");
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("writes through a hard-linked file without splitting the other name", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-hard-"));
+    const target = path.join(dir, "real.md");
+    const link = path.join(dir, "alias.md");
+    fs.writeFileSync(target, "old");
+    fs.linkSync(target, link);
+    try {
+      atomicWriteFile(link, "new");
+      assert.equal(fs.statSync(target).nlink, 2);
+      assert.equal(fs.readFileSync(target, "utf8"), "new");
+      assert.equal(fs.readFileSync(link, "utf8"), "new");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("times out a clean-memory merge when the local proxy never answers", async () => {
+    const hang = http.createServer(() => {});
+    const port = await listen(hang);
+    const started = Date.now();
+    try {
+      await assert.rejects(
+        () => mergeMemoryChunk({
+          settings: { requestTimeoutMs: 250 },
+          profiles: { auto: { waterfall: ["free"] } },
+          providers: [{ id: "free", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", isFree: true, enabled: true }],
+          runtime: { port, proxyApiKey: "" },
+        }, "chunk", { profile: "auto" }),
+      );
+      assert.equal(Date.now() - started < 4000, true);
+    } finally {
+      await close(hang);
     }
   });
 
@@ -506,7 +610,7 @@ describe("audit fixes", () => {
     res.end(frames.map((frame) => `data: ${typeof frame === "string" ? frame : JSON.stringify(frame)}\n\n`).join(""));
   };
 
-  it("charges nothing and counts no request for failed attempts without output", async () => {
+  it("records failed attempts without output as failed, charges their prompt, and counts no request", async () => {
     const handler = (body, res) => {
       if (body.model === "good") return sse(res, { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 5, completion_tokens: 1 } }, "[DONE]");
       if (body.model === "bad") return sse(res, { error: { message: "rate limited" } });
@@ -517,7 +621,8 @@ describe("audit fixes", () => {
       assert.equal((await post({ stream: true })).status, 200);
       const state = loadState();
       assert.equal(state.totals.requests, 1);
-      assert.deepEqual(state.recent.map((row) => [row.provider, row.status]), [["good", "ok"]]);
+      assert.deepEqual(state.recent.map((row) => [row.provider, row.status]), [["good", "ok"], ["empty", "failed"], ["bad", "failed"]]);
+      assert.equal(state.recent[1].costUsd > 0 && state.recent[2].costUsd > 0, true);
     });
   });
 
@@ -806,6 +911,50 @@ describe("audit fixes", () => {
     } finally {
       await close(proxy);
       await close(upstream.server);
+    }
+  });
+
+  it("returns 400 when an adapter rejects max_tokens or an unsupported Gemini image URL", async () => {
+    process.env.MOCK_KEY = "mock-secret";
+    const anthropicUp = await startMock((req, res) => jsonOk(res, "no"));
+    const geminiUp = await startMock((req, res) => jsonOk(res, "no"));
+    const anthropicProxy = createProxyServer({
+      settings: { loopThreshold: 99, historyTruncation: "off", requestTimeoutMs: 3000 },
+      profiles: { auto: { compression: "off", outputStyle: "off", dailyBudgetUsd: 1, waterfall: ["claude"] } },
+      providers: [provider("claude", anthropicUp.port, { dialect: "anthropic", baseUrl: `http://127.0.0.1:${anthropicUp.port}` })],
+      runtime: { host: "127.0.0.1", port: 0, proxyApiKey: "", tunnel: false, maxBodyBytes: 1024 * 1024, blobSpilloverDir: blobDir, dailyBudgetDefault: 1 },
+    });
+    const geminiProxy = createProxyServer({
+      settings: { loopThreshold: 99, historyTruncation: "off", requestTimeoutMs: 3000 },
+      profiles: { auto: { compression: "off", outputStyle: "off", dailyBudgetUsd: 1, waterfall: ["gemini"] } },
+      providers: [provider("gemini", geminiUp.port, { dialect: "gemini", baseUrl: `http://127.0.0.1:${geminiUp.port}` })],
+      runtime: { host: "127.0.0.1", port: 0, proxyApiKey: "", tunnel: false, maxBodyBytes: 1024 * 1024, blobSpilloverDir: blobDir, dailyBudgetDefault: 1 },
+    });
+    const anthropicPort = await listen(anthropicProxy);
+    const geminiPort = await listen(geminiProxy);
+    try {
+      const badMax = await fetch(`http://127.0.0.1:${anthropicPort}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ model: "auto", max_tokens: 0, messages: [{ role: "user", content: "hi" }] }),
+      });
+      assert.equal(badMax.status, 400);
+      assert.match((await badMax.json()).error.message, /max_tokens/);
+      const badImage = await fetch(`http://127.0.0.1:${geminiPort}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          model: "auto",
+          messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: "ftp://cdn.example.test/a.png" } }] }],
+        }),
+      });
+      assert.equal(badImage.status, 400);
+      assert.match((await badImage.json()).error.message, /unsupported image_url/);
+    } finally {
+      await close(anthropicProxy);
+      await close(geminiProxy);
+      await close(anthropicUp.server);
+      await close(geminiUp.server);
     }
   });
 });

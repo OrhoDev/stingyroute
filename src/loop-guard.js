@@ -31,7 +31,7 @@ function loopThresholdOf(settings) {
   const raw = settings?.loopThreshold;
   if (raw == null || raw === "") return 3;
   const n = Number(raw);
-  if (!Number.isFinite(n) || n < 0) return 3;
+  if (!Number.isFinite(n) || n < 1) return 3;
   return n;
 }
 
@@ -76,7 +76,7 @@ function trailingIdentical(calls, allowlist) {
 
 export function checkHistoryLoop(messages, settings) {
   const threshold = loopThresholdOf(settings);
-  if (!threshold) return { blocked: false, count: 0 };
+  if (!(threshold >= 1)) return { blocked: false, count: 0 };
   const calls = recentAssistantCalls(messages);
   const trail = trailingIdentical(calls, settings?.loopAllowlist);
   if (trail.count >= threshold) {
@@ -93,7 +93,7 @@ export function extractResponseToolCalls(response) {
 
 export function checkResponseLoop(messages, response, settings) {
   const threshold = loopThresholdOf(settings);
-  if (!threshold) return { blocked: false };
+  if (!(threshold >= 1)) return { blocked: false };
   const incoming = extractResponseToolCalls(response);
   if (!incoming.length) return { blocked: false };
   const history = recentAssistantCalls(messages);

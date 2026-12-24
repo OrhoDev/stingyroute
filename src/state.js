@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { execFileSync } from "node:child_process";
 import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
 
 const EMPTY = () => ({
@@ -140,6 +141,35 @@ function lockHolderAlive(pid) {
   }
 }
 
+function processStartToken(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return "";
+  try {
+    if (process.platform === "win32") {
+      return execFileSync(
+        "powershell.exe",
+        ["-NoProfile", "-Command", `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`],
+        { encoding: "utf8", timeout: 4000, windowsHide: true },
+      ).trim();
+    }
+    const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+    const start = stat.slice(stat.lastIndexOf(")") + 2).split(" ")[19];
+    return start || "";
+  } catch {
+    return "";
+  }
+}
+
+function readLock(file) {
+  const text = fs.readFileSync(file, "utf8").trim();
+  const [pidLine, tokenLine] = text.split(/\r?\n/);
+  return { pid: Number(pidLine), token: tokenLine || "" };
+}
+
+function lockPayload() {
+  const token = processStartToken(process.pid);
+  return token ? `${process.pid}\n${token}` : String(process.pid);
+}
+
 // Only one process may write a home folder's state.json. The lock names its holder,
 // so a lock left behind by a crashed process can be replaced.
 export function acquireStateLock() {
@@ -148,16 +178,20 @@ export function acquireStateLock() {
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = fs.openSync(file, "wx");
-      fs.writeSync(fd, String(process.pid));
+      fs.writeSync(fd, lockPayload());
       fs.closeSync(fd);
       return;
     } catch (err) {
       if (err.code !== "EEXIST") throw err;
     }
-    const holder = Number(fs.readFileSync(file, "utf8").trim());
-    if (holder === process.pid) return;
-    if (lockHolderAlive(holder)) {
-      throw new Error(`Another StingyRoute process (pid ${holder}) is already writing ${stateFilePath()}. Stop it first.`);
+    const held = readLock(file);
+    if (held.pid === process.pid) return;
+    if (lockHolderAlive(held.pid)) {
+      const liveToken = held.token ? processStartToken(held.pid) : "";
+      // A live PID with a different start token is a reused PID, not the original writer.
+      if (!held.token || !liveToken || liveToken === held.token) {
+        throw new Error(`Another StingyRoute process (pid ${held.pid}) is already writing ${stateFilePath()}. Stop it first.`);
+      }
     }
     try {
       fs.unlinkSync(file);
@@ -171,7 +205,7 @@ export function acquireStateLock() {
 export function releaseStateLock() {
   const file = stateLockPath();
   try {
-    if (Number(fs.readFileSync(file, "utf8").trim()) === process.pid) fs.unlinkSync(file);
+    if (readLock(file).pid === process.pid) fs.unlinkSync(file);
   } catch {
     // No lock, or it is already gone.
   }
@@ -220,7 +254,7 @@ function readDisk() {
     ...base,
     ...parsed,
     totals: { ...base.totals, ...(parsed.totals && typeof parsed.totals === "object" ? parsed.totals : {}) },
-    days: parsed.days && typeof parsed.days === "object" ? parsed.days : {},
+    days: parsed.days && typeof parsed.days === "object" ? fillDayBuckets(parsed.days) : {},
     quotas: parsed.quotas && typeof parsed.quotas === "object" ? parsed.quotas : {},
     calibration: parsed.calibration && typeof parsed.calibration === "object" ? parsed.calibration : {},
     recent: Array.isArray(parsed.recent) ? parsed.recent : [],
@@ -359,11 +393,26 @@ function hookFlush() {
   process.on("exit", flush);
 }
 
+function emptyDay() {
+  return { paidSpendUsd: 0, shadowBillUsd: 0, byAgent: {}, byProfile: {} };
+}
+
+function ensureDayShape(day) {
+  if (!day || typeof day !== "object" || Array.isArray(day)) return emptyDay();
+  if (!day.byAgent || typeof day.byAgent !== "object" || Array.isArray(day.byAgent)) day.byAgent = {};
+  if (!day.byProfile || typeof day.byProfile !== "object" || Array.isArray(day.byProfile)) day.byProfile = {};
+  return day;
+}
+
+function fillDayBuckets(days) {
+  for (const key of Object.keys(days)) days[key] = ensureDayShape(days[key]);
+  return days;
+}
+
 function dayBucket(state, now = new Date()) {
   const key = todayKey(now);
-  if (!state.days[key]) {
-    state.days[key] = { paidSpendUsd: 0, shadowBillUsd: 0, byAgent: {}, byProfile: {} };
-  }
+  if (!state.days[key]) state.days[key] = emptyDay();
+  else state.days[key] = ensureDayShape(state.days[key]);
   return state.days[key];
 }
 
@@ -659,8 +708,9 @@ export function reconcileRecentCost(state, { generationId, actualCost, now = new
   state.totals.estimatedCostUsd = Math.max(0, (state.totals.estimatedCostUsd || 0) - previous);
   state.totals.reportedCostUsd = (state.totals.reportedCostUsd || 0) + actualCost;
   const dayKey = ledger?.dayKey || (row?.at ? String(row.at).slice(0, 10) : todayKey(now));
-  if (!state.days[dayKey]) state.days[dayKey] = { paidSpendUsd: 0, shadowBillUsd: 0, byAgent: {}, byProfile: {} };
-  const day = state.days[dayKey];
+  if (!state.days[dayKey]) state.days[dayKey] = emptyDay();
+  const day = ensureDayShape(state.days[dayKey]);
+  state.days[dayKey] = day;
   day.paidSpendUsd = (day.paidSpendUsd || 0) + delta;
   const agent = ledger?.agent || row?.agent;
   const profile = ledger?.profile || row?.profile;

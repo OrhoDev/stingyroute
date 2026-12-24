@@ -61,7 +61,7 @@ function imagePartFromUrl(url) {
   if (/^https?:\/\//i.test(value)) {
     return { fileData: { fileUri: value, mimeType: mimeTypeFromUrl(value) } };
   }
-  throw new Error(`unsupported image_url: ${value || "(empty)"}`);
+  throw Object.assign(new Error(`unsupported image_url: ${value || "(empty)"}`), { status: 400 });
 }
 
 function partsFromContent(content) {
@@ -142,23 +142,24 @@ export function openaiToGemini(body, provider) {
     }
     if (msg.role === "tool") {
       // Gemini wants the function name and an object response, and parallel results in one turn.
+      // Multipart tool results keep image parts beside functionResponse instead of collapsing through textOf.
+      const converted = toolContentParts(msg.content);
       const part = {
         functionResponse: {
           name: callNames.get(msg.tool_call_id) || msg.name || msg.tool_call_id || "tool",
-          response: responseObject(msg.content),
+          response: converted.response,
         },
       };
-      const last = contents[contents.length - 1];
-      if (last?.role === "user" && last.parts.every((item) => item.functionResponse)) last.parts.push(part);
-      else contents.push({ role: "user", parts: [part] });
+      pushTurn(contents, "user", [part, ...converted.media]);
       continue;
     }
-    if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
-      for (const call of msg.tool_calls) {
+    const toolCalls = survivingToolCalls(msg.tool_calls);
+    if (msg.role === "assistant" && toolCalls.length) {
+      for (const call of toolCalls) {
         if (call.id && call.function?.name) callNames.set(call.id, call.function.name);
       }
       const textParts = msg.content == null || msg.content === "" ? [] : partsFromContent(msg.content).filter(isMediaPart);
-      const parts = msg.tool_calls.map((call) => {
+      const parts = toolCalls.map((call) => {
         const part = {
           functionCall: {
             name: call.function?.name,
@@ -170,18 +171,11 @@ export function openaiToGemini(body, provider) {
         if (signature) part.thoughtSignature = signature;
         return part;
       });
-      contents.push({ role: "model", parts: [...textParts, ...parts] });
+      pushTurn(contents, "model", [...textParts, ...parts]);
       continue;
     }
     const role = msg.role === "assistant" ? "model" : "user";
-    const parts = partsFromContent(msg.content);
-    const last = contents[contents.length - 1];
-    // Keep user text/images that follow tool results on the same Gemini user turn.
-    if (role === "user" && last?.role === "user" && last.parts.some((item) => item.functionResponse)) {
-      last.parts.push(...parts);
-      continue;
-    }
-    contents.push({ role, parts });
+    pushTurn(contents, role, partsFromContent(msg.content));
   }
 
   const payload = { contents };
@@ -224,7 +218,7 @@ function tryParse(value) {
 }
 
 function responseObject(content) {
-  const text = typeof content === "string" ? content : textOf(content);
+  const text = typeof content === "string" ? content : Array.isArray(content) ? content.map((part) => (typeof part === "string" ? part : part?.text || "")).filter(Boolean).join("\n") : textOf(content);
   let parsed;
   try {
     parsed = JSON.parse(text || "{}");
@@ -232,6 +226,37 @@ function responseObject(content) {
     return { result: text || "" };
   }
   return parsed && typeof parsed === "object" && !Array.isArray(parsed) ? parsed : { result: parsed };
+}
+
+function toolContentParts(content) {
+  if (!Array.isArray(content)) return { response: responseObject(content), media: [] };
+  const media = [];
+  const texts = [];
+  for (const part of content) {
+    if (!part) continue;
+    if (typeof part === "string") {
+      if (part) texts.push(part);
+      continue;
+    }
+    if (part.type === "image_url" || part.image_url) {
+      const url = part.image_url?.url || part.image_url || "";
+      media.push(imagePartFromUrl(url));
+      continue;
+    }
+    if (part.text) texts.push(part.text);
+  }
+  return { response: responseObject(texts.join("\n")), media };
+}
+
+function survivingToolCalls(toolCalls) {
+  return Array.isArray(toolCalls) ? toolCalls.filter((call) => call && typeof call === "object") : [];
+}
+
+function pushTurn(contents, role, parts) {
+  const nextParts = Array.isArray(parts) && parts.length ? parts : [{ text: "" }];
+  const last = contents[contents.length - 1];
+  if (last?.role === role) last.parts.push(...nextParts);
+  else contents.push({ role, parts: [...nextParts] });
 }
 
 export function geminiToOpenAI(gemini, model) {
@@ -259,8 +284,8 @@ export function geminiToOpenAI(gemini, model) {
     }
   }
   const usageMeta = gemini?.usageMetadata || {};
-  const prompt = Number(usageMeta.promptTokenCount || 0);
-  const completion = Number(usageMeta.candidatesTokenCount || 0);
+  const prompt = Number(usageMeta.promptTokenCount || 0) + Number(usageMeta.toolUsePromptTokenCount || 0);
+  const completion = Number(usageMeta.candidatesTokenCount || 0) + Number(usageMeta.thoughtsTokenCount || 0);
   const cached = Number(usageMeta.cachedContentTokenCount || 0);
   const message = { role: "assistant", content: texts.join("") || null };
   if (toolCalls.length) {

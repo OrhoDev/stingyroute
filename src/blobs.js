@@ -58,7 +58,19 @@ export function writeBlob(raw, blobDir) {
   const id = crypto.createHash("sha256").update(String(raw)).digest("hex").slice(0, 16);
   restrictDir(blobDir);
   const file = path.join(blobDir, `${id}.txt`);
-  if (!fs.existsSync(file)) atomicWriteFile(file, String(raw));
+  const body = String(raw);
+  if (fs.existsSync(file)) {
+    let existing = "";
+    try {
+      existing = fs.readFileSync(file, "utf8");
+    } catch {
+      existing = "";
+    }
+    const existingId = crypto.createHash("sha256").update(existing).digest("hex").slice(0, 16);
+    if (existingId !== id) atomicWriteFile(file, body);
+  } else {
+    atomicWriteFile(file, body);
+  }
   pruneBlobs(blobDir);
   return id;
 }

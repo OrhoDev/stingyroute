@@ -105,7 +105,7 @@ describe("state cache metrics", () => {
     const { spawn } = await import("node:child_process");
     acquireStateLock();
     acquireStateLock();
-    assert.equal(fs.readFileSync(stateLockPath(), "utf8"), String(process.pid));
+    assert.equal(fs.readFileSync(stateLockPath(), "utf8").split(/\r?\n/)[0], String(process.pid));
     const rival = `const s = await import(${JSON.stringify(new URL("../src/state.js", import.meta.url).href)}); s.setStatePath(${JSON.stringify(stateFilePath())}); try { s.acquireStateLock(); console.log("took"); } catch (err) { console.log(err.message); }`;
     const out = await new Promise((resolve) => {
       const child = spawn(process.execPath, ["--input-type=module", "-e", rival], { env: { ...process.env } });
@@ -120,8 +120,48 @@ describe("state cache metrics", () => {
     await new Promise((resolve) => dead.on("exit", resolve));
     fs.writeFileSync(stateLockPath(), String(dead.pid));
     acquireStateLock();
-    assert.equal(fs.readFileSync(stateLockPath(), "utf8"), String(process.pid));
+    assert.equal(fs.readFileSync(stateLockPath(), "utf8").split(/\r?\n/)[0], String(process.pid));
     releaseStateLock();
+  });
+
+  it("fills missing day spend maps and replaces a lock whose live PID is not the original writer", async () => {
+    const { acquireStateLock, releaseStateLock, stateLockPath, paidSpendToday, recordCompletion } = await import("../src/state.js");
+    const { spawn } = await import("node:child_process");
+    const today = new Date().toISOString().slice(0, 10);
+    fs.writeFileSync(stateFilePath(), JSON.stringify({ days: { [today]: { paidSpendUsd: 1.25 } }, totals: { paidSpendUsd: 1.25 } }));
+    resetMemoryForTests();
+    const loaded = loadState({ reload: true });
+    assert.equal(paidSpendToday(loaded, "alice", "auto"), 0);
+    assert.deepEqual(loaded.days[today].byAgent, {});
+    recordCompletion(loaded, {
+      isFree: false,
+      promptTokens: 10,
+      cachedTokens: 0,
+      completionTokens: 2,
+      rawTokens: 10,
+      forwardedTokens: 10,
+      costUsd: 0.5,
+      shadowUsd: 0,
+      agent: "alice",
+      profile: "auto",
+      provider: "paid",
+    });
+    assert.equal(loaded.days[today].byAgent.alice, 0.5);
+    assert.equal(paidSpendToday({ days: { [today]: null } }, "alice", "auto"), 0);
+
+    const dummy = spawn(process.execPath, ["-e", "setTimeout(() => {}, 15000)"], { stdio: "ignore" });
+    try {
+      fs.writeFileSync(stateLockPath(), `${dummy.pid}\nnot-the-original-start`);
+      acquireStateLock();
+      assert.equal(fs.readFileSync(stateLockPath(), "utf8").split(/\r?\n/)[0], String(process.pid));
+      releaseStateLock();
+      fs.writeFileSync(stateLockPath(), String(dummy.pid));
+      assert.throws(() => acquireStateLock(), /already writing/);
+    } finally {
+      dummy.kill();
+      try { releaseStateLock(); } catch { /* already released */ }
+      try { fs.unlinkSync(stateLockPath()); } catch { /* gone */ }
+    }
   });
 
   it("converges calibration to the true ratio between actual and raw estimate", async () => {

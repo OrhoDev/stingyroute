@@ -31,7 +31,8 @@
     "providers.json.example",
     ".env.example",
     "assets/logo.svg",
-    "start-stingyroute.bat"
+    "start-stingyroute.bat",
+    "docs"
   ],
   "keywords": [
     "llm",
