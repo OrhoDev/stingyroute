@@ -65,6 +65,7 @@ export function captureThoughtSignatures(toolCalls) {
 }
 
 export function captureThoughtSignaturesFromResponse(response, provider) {
+  if (!response || typeof response !== "object") return;
   if (provider && !isGeminiProvider(provider)) return;
   const message = response?.choices?.[0]?.message || response?.choices?.[0]?.delta || response;
   const calls = message?.tool_calls;
@@ -84,20 +85,25 @@ function injectThoughtSignature(call, signature) {
   };
 }
 
+function stripThoughtSignatureFields(call) {
+  if (!call || typeof call !== "object") return call;
+  if (call.extra_content == null && call.thoughtSignature == null && call.thought_signature == null) return call;
+  const copy = { ...call };
+  delete copy.extra_content;
+  delete copy.thoughtSignature;
+  delete copy.thought_signature;
+  return copy;
+}
+
 export function applyThoughtSignatures(body, provider) {
-  if (!body || !Array.isArray(body.messages)) return body;
+  if (!body || typeof body !== "object" || !Array.isArray(body.messages)) return body;
   const gemini = isGeminiProvider(provider);
   body.messages = body.messages.map((msg) => {
     if (!Array.isArray(msg?.tool_calls) || !msg.tool_calls.length) return msg;
     return {
       ...msg,
-      tool_calls: msg.tool_calls.map((call) => {
-        if (!gemini) {
-          if (!call?.extra_content) return call;
-          const copy = { ...call };
-          delete copy.extra_content;
-          return copy;
-        }
+      tool_calls: msg.tool_calls.map((call, index) => {
+        if (!gemini) return stripThoughtSignatureFields(call);
         const provided = extractThoughtSignature(call);
         if (provided) {
           if (call?.extra_content?.google?.thought_signature) return call;
@@ -106,7 +112,9 @@ export function applyThoughtSignatures(body, provider) {
         const cached = lookupThoughtSignature(call?.id);
         if (typeof cached === "string" && cached) return injectThoughtSignature(call, cached);
         if (cached === null) return call;
-        return injectThoughtSignature(call, SKIP_THOUGHT_SIGNATURE);
+        // Cold-cache miss: Gemini only requires a signature on the first parallel call.
+        if (index === 0) return injectThoughtSignature(call, SKIP_THOUGHT_SIGNATURE);
+        return call;
       }),
     };
   });
@@ -117,19 +125,31 @@ export function isThoughtSignatureError(status, text) {
   return Number(status) === 400 && /thought[_ ]signature/i.test(String(text || ""));
 }
 
+const SCHEMA_NAME_MAPS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
+
 function stripSchemaKeys(value) {
   if (Array.isArray(value)) return value.map(stripSchemaKeys);
   if (!value || typeof value !== "object") return value;
   const out = {};
   for (const [key, child] of Object.entries(value)) {
+    // Schema keywords are stripped only on schema objects. Name maps such as
+    // `properties` keep user parameter names even when they are literally
+    // "strict" or "additionalProperties".
     if (key === "$schema" || key === "strict" || key === "additionalProperties") continue;
-    out[key] = stripSchemaKeys(child);
+    if (SCHEMA_NAME_MAPS.has(key) && child && typeof child === "object" && !Array.isArray(child)) {
+      const mapped = {};
+      for (const [name, schema] of Object.entries(child)) mapped[name] = stripSchemaKeys(schema);
+      out[key] = mapped;
+    } else {
+      out[key] = stripSchemaKeys(child);
+    }
   }
   return out;
 }
 
 function stripNamedFields(body, fields) {
-  const next = cloneJson(body);
+  const next = cloneJson(body && typeof body === "object" ? body : {});
+  if (!next || typeof next !== "object") return {};
   for (const field of fields || []) {
     if (field === "messages[].name" && Array.isArray(next.messages)) {
       next.messages = next.messages.map((msg) => {
@@ -195,20 +215,22 @@ function stripPaidRouting(next, provider) {
 }
 
 export function prepareOpenAIBody(body, provider, profile) {
-  let next = stripNamedFields(body, provider.stripFields || []);
-  if (provider.isFree === true) stripPaidRouting(next, provider);
-  if ((provider.stripFields || []).includes("messages[].name") || (provider.stripFields || []).length) {
-    if (body.n !== undefined || next.n !== undefined) next.n = 1;
+  const safeProvider = provider && typeof provider === "object" ? provider : {};
+  const safeBody = body && typeof body === "object" ? body : {};
+  let next = stripNamedFields(safeBody, safeProvider.stripFields || []);
+  if (safeProvider.isFree === true) stripPaidRouting(next, safeProvider);
+  if ((safeProvider.stripFields || []).includes("messages[].name") || (safeProvider.stripFields || []).length) {
+    if (safeBody.n !== undefined || next.n !== undefined) next.n = 1;
   }
-  if (provider.maxOutputTokens) {
-    if (next.max_tokens != null) next.max_tokens = Math.min(Number(next.max_tokens), provider.maxOutputTokens);
+  if (safeProvider.maxOutputTokens) {
+    if (next.max_tokens != null) next.max_tokens = Math.min(Number(next.max_tokens), safeProvider.maxOutputTokens);
     if (next.max_completion_tokens != null) {
-      next.max_completion_tokens = Math.min(Number(next.max_completion_tokens), provider.maxOutputTokens);
+      next.max_completion_tokens = Math.min(Number(next.max_completion_tokens), safeProvider.maxOutputTokens);
     }
-    if (next.max_tokens == null && next.max_completion_tokens == null) next.max_tokens = provider.maxOutputTokens;
+    if (next.max_tokens == null && next.max_completion_tokens == null) next.max_tokens = safeProvider.maxOutputTokens;
   }
-  if (provider.supportsSystemRole === false) next.messages = mergeSystemIntoUser(next.messages);
-  if (provider.stripStrictSchema) {
+  if (safeProvider.supportsSystemRole === false) next.messages = mergeSystemIntoUser(next.messages);
+  if (safeProvider.stripStrictSchema) {
     if (Array.isArray(next.tools)) {
       next.tools = next.tools.map((tool) => {
         const copy = cloneJson(tool);
@@ -223,7 +245,7 @@ export function prepareOpenAIBody(body, provider, profile) {
   if (profile?.defaultReasoningEffort && next.reasoning_effort == null) {
     next.reasoning_effort = profile.defaultReasoningEffort;
   }
-  next.model = provider.model;
+  next.model = safeProvider.model;
   if (Array.isArray(next.messages)) {
     next.messages = next.messages.map((msg) => {
       if (!msg || msg.is_error == null) return msg;
@@ -232,23 +254,28 @@ export function prepareOpenAIBody(body, provider, profile) {
       return copy;
     });
   }
-  next = { ...next, ...(provider.extraBody || {}) };
-  next = applyThoughtSignatures(next, provider);
-  if (next.stream && provider.supportsStreamOptions && !next.stream_options) {
+  next = { ...next, ...(safeProvider.extraBody || {}) };
+  if ((safeProvider.stripFields || []).length) next = stripNamedFields(next, safeProvider.stripFields);
+  next = applyThoughtSignatures(next, safeProvider);
+  if (next.stream && safeProvider.supportsStreamOptions && !next.stream_options) {
     next.stream_options = { include_usage: true };
   }
   return next;
 }
 
 export function openaiHeaders(provider, apiKey) {
+  const safeProvider = provider && typeof provider === "object" ? provider : {};
   return {
     "content-type": "application/json",
-    authorization: `Bearer ${apiKey}`,
-    ...(provider.extraHeaders || {}),
+    authorization: `Bearer ${apiKey || ""}`,
+    ...(safeProvider.extraHeaders || {}),
   };
 }
 
-export async function callOpenAI(provider, body, { apiKey, timeoutMs, stream, signal }) {
+export async function callOpenAI(provider, body, { apiKey, timeoutMs, stream, signal } = {}) {
+  if (!provider || typeof provider !== "object") {
+    return { status: 502, headers: {}, text: "missing provider", json: null };
+  }
   const url = joinUrl(provider.baseUrl, "chat/completions");
   const headers = openaiHeaders(provider, apiKey);
   const { res } = await requestUpstream({ url, headers, body, timeoutMs, signal });
@@ -273,7 +300,7 @@ function choiceSawToolCalls(choice, streaming) {
 }
 
 export function normalizeOpenAIJson(json) {
-  if (!json || !Array.isArray(json.choices)) return json;
+  if (!json || typeof json !== "object" || !Array.isArray(json.choices)) return json;
   for (const choice of json.choices) {
     if (choiceSawToolCalls(choice, false) && choice.finish_reason === "stop") {
       choice.finish_reason = "tool_calls";
@@ -327,24 +354,35 @@ export function normalizeOpenAISse(text) {
   return source.endsWith("\n") ? `${joined}\n` : joined;
 }
 
+function finiteNonNeg(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return n;
+}
+
+function truthyByok(value) {
+  return value === true || (typeof value === "string" && value.trim().toLowerCase() === "true");
+}
+
 export function parseUsage(usage = {}) {
-  const prompt = Number(usage.prompt_tokens || usage.input_tokens || usage.prompt || 0);
-  const completion = Number(usage.completion_tokens || usage.output_tokens || usage.completion || 0);
-  const cached = Number(
+  if (!usage || typeof usage !== "object") usage = {};
+  const prompt = finiteNonNeg(usage.prompt_tokens || usage.input_tokens || usage.prompt || 0);
+  const completion = finiteNonNeg(usage.completion_tokens || usage.output_tokens || usage.completion || 0);
+  const cached = finiteNonNeg(
     usage.prompt_tokens_details?.cached_tokens ??
       usage.prompt_cache_hit_tokens ??
       usage.cache_read_input_tokens ??
       usage.cached ??
       0,
   );
-  const cacheWrite = Number(usage.cache_creation_input_tokens ?? usage.cache_write_tokens ?? usage.cacheWrite ?? 0);
+  const cacheWrite = finiteNonNeg(usage.cache_creation_input_tokens ?? usage.cache_write_tokens ?? usage.cacheWrite ?? 0);
   let promptIncludesCached = true;
   if (usage.promptIncludesCached === false || usage.anthropic_usage) promptIncludesCached = false;
   else if (usage.promptIncludesCached === true) promptIncludesCached = true;
   else if (usage.cache_read_input_tokens != null && usage.prompt_tokens == null && usage.input_tokens != null) promptIncludesCached = false;
   const parsed = { prompt, completion, cached, cacheWrite, promptIncludesCached };
-  if (typeof usage.cost === "number" && Number.isFinite(usage.cost)) parsed.cost = usage.cost;
-  if (usage.is_byok === true || usage.isByok === true) parsed.is_byok = true;
+  if (typeof usage.cost === "number" && Number.isFinite(usage.cost) && usage.cost >= 0) parsed.cost = usage.cost;
+  if (truthyByok(usage.is_byok) || truthyByok(usage.isByok)) parsed.is_byok = true;
   if (typeof usage.id === "string" && usage.id) parsed.id = usage.id;
   return parsed;
 }

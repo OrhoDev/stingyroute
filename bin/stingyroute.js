@@ -14,8 +14,9 @@ import {
   defaultExamplePath,
   atomicWriteJson,
   applyInitProviderSelection,
+  hasControlChars,
 } from "../src/config.js";
-import { loadState, flushStateSync, cacheMetrics } from "../src/state.js";
+import { loadState, flushStateSync, cacheMetrics, acquireStateLock, releaseStateLock } from "../src/state.js";
 import { listenProxy } from "../src/server.js";
 import { findCloudflared, startTunnel, stopTunnel, cloudflaredInstallHelp } from "../src/tunnel.js";
 import { runDoctor } from "../src/doctor.js";
@@ -105,7 +106,13 @@ async function cmdInit() {
     ["OLLAMA_API_KEY", "Ollama key (optional, local Ollama usually needs none)"],
   ];
   for (const [envName, label] of prompts) {
-    keys[envName] = await ask(rl, `${label}: `);
+    const value = await ask(rl, `${label}: `);
+    if (value && hasControlChars(value)) {
+      rl.close();
+      console.error(`${envName} contains invalid control characters.`);
+      process.exit(1);
+    }
+    keys[envName] = value;
   }
   const enableOllama = (await ask(rl, "Enable local Ollama at http://127.0.0.1:11434/v1? [y/N]: ")).toLowerCase() === "y";
 
@@ -243,6 +250,8 @@ async function cmdStart(args) {
   }
   // Fail before listening if the ledger is damaged, rather than on the first request.
   loadState();
+  acquireStateLock();
+  process.on("exit", releaseStateLock);
   const server = await listenProxy(config);
   console.log(`StingyRoute listening on http://${config.runtime.host}:${config.runtime.port}`);
   console.log(`Dashboard: http://${config.runtime.host}:${config.runtime.port}/`);
@@ -255,13 +264,33 @@ async function cmdStart(args) {
     console.log(`  Base URL: ${tunnel.url}/v1`);
     console.log(`  Authorization: Bearer ${config.runtime.proxyApiKey}`);
   }
+  let stopping = false;
   const shutdown = () => {
-    flushStateSync();
+    if (stopping) return;
+    stopping = true;
     if (tunnel) stopTunnel(tunnel.child);
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 1000).unref();
+    // Closing client connections makes in-flight handlers abort and record their spend
+    // before the process exits.
+    const finish = () => {
+      flushStateSync();
+      releaseStateLock();
+      process.exit(0);
+    };
+    server.close();
+    server.closeAllConnections();
+    // Handlers record abort spend shortly after their connections close, so wait for them.
+    const deadline = Date.now() + 5000;
+    const waitForHandlers = () => {
+      if (!server.activeRequests || Date.now() > deadline) finish();
+      else setTimeout(waitForHandlers, 20);
+    };
+    waitForHandlers();
   };
   process.on("SIGINT", shutdown);
+  // Windows cannot deliver SIGINT to a child process, so a parent can ask over IPC instead.
+  process.on("message", (message) => {
+    if (message === "stingyroute:shutdown") shutdown();
+  });
   process.on("SIGTERM", shutdown);
 }
 
@@ -321,7 +350,7 @@ export async function mergeMemoryChunk(config, chunk, options) {
     });
     if (res.ok) {
       const json = await res.json();
-      if (json?.choices?.[0]?.finish_reason === "length") throw new Error("clean-memory merge was truncated");
+      if (json?.choices?.[0]?.finish_reason !== "stop") throw new Error("clean-memory merge requires finish_reason stop");
       const content = json?.choices?.[0]?.message?.content;
       const text = typeof content === "string" ? content : "";
       if (!text.trim()) throw new Error("clean-memory merge returned empty text");
@@ -335,6 +364,13 @@ export async function mergeMemoryChunk(config, chunk, options) {
     const code = err?.cause?.code || err?.code || "";
     if (code !== "ECONNREFUSED") throw err;
   }
+  // Routing here writes state.json from this process, which must not race a running proxy.
+  try {
+    acquireStateLock();
+  } catch (err) {
+    throw new Error(`${err.message} Start the proxy so clean-memory can use it, then retry.`);
+  }
+  process.on("exit", releaseStateLock);
   const result = await routeChat({
     config: { ...config, profiles: { ...config.profiles, [profileName]: { ...profile, waterfall } } },
     body: {
@@ -353,7 +389,7 @@ export async function mergeMemoryChunk(config, chunk, options) {
     log: null,
   });
   if (result.status !== 200) throw new Error("clean-memory merge failed");
-  if (result.json?.choices?.[0]?.finish_reason === "length") throw new Error("clean-memory merge was truncated");
+  if (result.json?.choices?.[0]?.finish_reason !== "stop") throw new Error("clean-memory merge requires finish_reason stop");
   const content = result.json?.choices?.[0]?.message?.content;
   const text = typeof content === "string" ? content : "";
   if (!text.trim()) throw new Error("clean-memory merge returned empty text");
@@ -374,11 +410,14 @@ async function cmdCleanMemory(args) {
     profile: args.profile || "auto",
     yes: Boolean(args.yes),
     mergeFn: args.merge ? (chunk, opts) => mergeMemoryChunk(config, chunk, opts) : undefined,
+    print: (text) => console.log(text),
   });
-  console.log(result.report);
-  if (result.diff) {
-    console.log("");
-    console.log(result.diff);
+  if (!result.shown) {
+    console.log(result.report);
+    if (result.diff) {
+      console.log("");
+      console.log(result.diff);
+    }
   }
   if (result.wrote) console.log(`Wrote ${file} (backup ${result.backup})`);
   else console.log(args.apply ? "No changes written." : "Dry run. Re-run with --apply to write.");

@@ -151,11 +151,26 @@ function mapTools(tools) {
 function mapToolChoice(choice) {
   if (choice == null) return undefined;
   if (choice === "auto" || choice === "none" || choice === "required") return choice;
+  if (typeof choice === "object" && (choice.type === "auto" || choice.type === "none" || choice.type === "required") && !choice.name && !choice.function) {
+    return choice.type;
+  }
   if (typeof choice === "object" && choice.type === "function") {
     const name = choice.name || choice.function?.name;
     if (name) return { type: "function", function: { name } };
   }
   return cloneJson(choice);
+}
+
+function isJsonObjectArguments(args) {
+  let parsed = args;
+  if (typeof args === "string" || args == null) {
+    try {
+      parsed = JSON.parse(args || "{}");
+    } catch {
+      return false;
+    }
+  }
+  return Boolean(parsed) && typeof parsed === "object" && !Array.isArray(parsed);
 }
 
 export function responsesRequestToChat(body) {
@@ -164,6 +179,9 @@ export function responsesRequestToChat(body) {
   }
   if (body.previous_response_id != null) {
     throw badRequest("StingyRoute /v1/responses is stateless; send full input[] instead of previous_response_id.");
+  }
+  if (Array.isArray(body.input) && body.input.some((item) => item?.type === "item_reference")) {
+    throw badRequest("StingyRoute /v1/responses is stateless; send full input[] instead of item_reference.");
   }
 
   const messages = [];
@@ -214,12 +232,18 @@ export function responsesRequestToChat(body) {
       flushCalls();
       pendingAssistant = flushAssistantText(messages, pendingAssistant);
 
+      if (item.type === "item_reference") {
+        throw badRequest("StingyRoute /v1/responses is stateless; send full input[] instead of item_reference.");
+      }
+
       if (item.type === "function_call_output") {
-        messages.push({
+        const toolMessage = {
           role: "tool",
           tool_call_id: item.call_id || item.id || "",
           content: stringifyOutput(item.output),
-        });
+        };
+        if (item.is_error) toolMessage.is_error = true;
+        messages.push(toolMessage);
         continue;
       }
 
@@ -294,33 +318,37 @@ export function chatResponseToResponses(chat, model) {
   const choice = chat?.choices?.[0] || {};
   const message = choice.message || {};
   const finish = choice.finish_reason;
-  const incomplete = finish === "length";
+  const lengthStop = finish === "length";
+  const filtered = finish === "content_filter";
+  const incomplete = lengthStop || filtered;
   const output = [];
   const text = assistantText(message);
   if (text) {
     output.push({
       id: hexId("msg"),
       type: "message",
-      status: "completed",
+      status: incomplete ? "incomplete" : "completed",
       role: "assistant",
       content: [{ type: "output_text", text, annotations: [] }],
     });
   }
   for (const call of message.tool_calls || []) {
+    const args = call.function?.arguments ?? call.arguments;
+    if (lengthStop && !isJsonObjectArguments(args)) continue;
     output.push({
       id: hexId("fc"),
       type: "function_call",
-      status: "completed",
+      status: incomplete ? "incomplete" : "completed",
       call_id: call.id || call.call_id || hexId("call"),
       name: call.function?.name || call.name || "",
-      arguments: stringifyArgs(call.function?.arguments ?? call.arguments),
+      arguments: stringifyArgs(args),
     });
   }
   if (!output.length) {
     output.push({
       id: hexId("msg"),
       type: "message",
-      status: "completed",
+      status: incomplete ? "incomplete" : "completed",
       role: "assistant",
       content: [{ type: "output_text", text: "", annotations: [] }],
     });
@@ -330,7 +358,7 @@ export function chatResponseToResponses(chat, model) {
     object: "response",
     created_at: Number(chat?.created) || Math.floor(Date.now() / 1000),
     status: incomplete ? "incomplete" : "completed",
-    incomplete_details: incomplete ? { reason: "max_output_tokens" } : null,
+    incomplete_details: lengthStop ? { reason: "max_output_tokens" } : filtered ? { reason: "content_filter" } : null,
     model: model || chat?.model || "stingyroute",
     output,
     usage: usageFromChat(chat),
@@ -341,13 +369,13 @@ function sseFrame(event) {
   return `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
 }
 
-function snapshotResponse(base, status, output, usage) {
+function snapshotResponse(base, status, output, usage, incompleteDetails) {
   return {
     ...base,
     status,
     output,
     usage: usage ?? null,
-    incomplete_details: status === "incomplete" ? { reason: "max_output_tokens" } : null,
+    incomplete_details: status === "incomplete" ? (incompleteDetails || { reason: "max_output_tokens" }) : null,
   };
 }
 
@@ -450,12 +478,13 @@ export function streamChatToResponsesSse(chat, model) {
     liveOutput.push(item);
   }
 
-  const terminalType = finalized.status === "incomplete" ? "response.incomplete" : "response.completed";
+  const terminalType = finalized.status === "failed" ? "response.failed" : finalized.status === "incomplete" ? "response.incomplete" : "response.completed";
   push({
     type: terminalType,
     response: {
       ...finalized,
       output: liveOutput,
+      incomplete_details: finalized.incomplete_details,
     },
   });
   return events.map(sseFrame).join("");

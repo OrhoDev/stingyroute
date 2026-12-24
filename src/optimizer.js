@@ -20,18 +20,36 @@ import {
 } from "./prefix-diet.js";
 
 const VOLATILE_LINE = /^(Current time:|Current date:|Local time:|Timestamp:|Session ID:|Request ID:)/;
-const THINK_BLOCK = /<think>[\s\S]*?<\/think>/gi;
+// Reasoning output starts a reply. Tags mentioned later, for example in code, are left alone.
+const LEADING_THINK_BLOCK = /^\s*<think>[\s\S]*?<\/think>\s*/i;
 export { redactSecrets };
 
 export function cloneJson(value) {
   return JSON.parse(JSON.stringify(value));
 }
 
+function assignOwn(target, key, value) {
+  Object.defineProperty(target, key, {
+    value,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+}
+
+function copyWalk(value, walk) {
+  if (Array.isArray(value)) return value.map(walk);
+  if (!value || typeof value !== "object") return value;
+  const out = {};
+  for (const key of Object.keys(value)) assignOwn(out, key, walk(value[key]));
+  return out;
+}
+
 export function sortKeysDeep(value) {
   if (Array.isArray(value)) return value.map(sortKeysDeep);
   if (!value || typeof value !== "object") return value;
   const out = {};
-  for (const key of Object.keys(value).sort()) out[key] = sortKeysDeep(value[key]);
+  for (const key of Object.keys(value).sort()) assignOwn(out, key, sortKeysDeep(value[key]));
   return out;
 }
 
@@ -67,7 +85,7 @@ function redactDeep(value) {
   if (typeof value === "string") return redactSecrets(value);
   if (Array.isArray(value)) return value.map(redactDeep);
   if (value && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redactDeep(item)]));
+    return copyWalk(value, redactDeep);
   }
   return value;
 }
@@ -229,9 +247,20 @@ function spillBlob(raw, blobDir, writeBlobs = true) {
   return writeBlob(raw, blobDir);
 }
 
-const FILE_TOOL = /file|grep|glob|edit|write|patch|diff|^(read|cat|view)$/i;
+// Whole words only, after splitting camelCase and separators, so profile/credit/overwrite/different are not file tools.
+const FILE_TOOL = /\b(?:file|grep|glob|edit|write|patch|diff|read|cat|view)\b/i;
 const LOG_TOOL = /^(bash|shell|terminal|powershell|cmd|test)$/i;
-const WEB_TOOL = /browser|web|fetch|scrape|crawl|page|snapshot|dom|html|navigate/i;
+// Whole words only, after splitting camelCase and separators, so random_pick is not a web tool.
+const WEB_TOOL = /\b(?:browser|web|fetch|scrape|crawl|page|snapshot|dom|html|navigate)\b/i;
+
+function toolNameWords(name) {
+  return String(name || "").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/[_\-.:/]+/g, " ");
+}
+
+function isFullHtmlDocument(text) {
+  const trimmed = String(text || "").trim();
+  return /^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed);
+}
 
 function toolNameForMessage(messages, index) {
   const msg = messages[index];
@@ -254,7 +283,8 @@ export function protectedToolIndexes(messages, keep) {
     if (msg?.role === "tool") toolIndexes.push(index);
     if (msg?.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length) lastCall = index;
   });
-  const protectedSet = new Set(toolIndexes.slice(-Math.max(0, keep)));
+  const keepCount = Math.max(0, Number(keep) || 0);
+  const protectedSet = new Set(keepCount > 0 ? toolIndexes.slice(-keepCount) : []);
   if (lastCall >= 0) {
     for (const index of toolIndexes) if (index > lastCall) protectedSet.add(index);
   }
@@ -264,9 +294,9 @@ export function protectedToolIndexes(messages, keep) {
 export function classifyContentKind(toolName) {
   const name = String(toolName || "").trim();
   if (!name) return "generic";
-  if (FILE_TOOL.test(name)) return "file";
+  if (FILE_TOOL.test(toolNameWords(name))) return "file";
   if (LOG_TOOL.test(name) || /bash|shell|terminal/i.test(name)) return "log";
-  if (WEB_TOOL.test(name)) return "dom";
+  if (WEB_TOOL.test(toolNameWords(name))) return "dom";
   return "generic";
 }
 
@@ -426,7 +456,7 @@ export function stripLogNoise(text, compression) {
 
 function isStubbedContent(content) {
   const text = contentToText(content);
-  return /\[truncated|blob:[0-9a-f]+|\[Unchanged from earlier turn|\[Same image as earlier turn/.test(text);
+  return /\[truncated(?:\]|; blob:|; full raw output saved:| older tool output;)|blob:[0-9a-f]+|\[Unchanged from earlier turn|\[Same image as earlier turn/.test(text);
 }
 
 function imagePayload(part) {
@@ -530,10 +560,10 @@ function stripThinking(messages) {
     if (msg?.role !== "assistant") return msg;
     const next = { ...msg };
     delete next.reasoning_content;
-    if (typeof next.content === "string") next.content = next.content.replace(THINK_BLOCK, "").trim();
+    if (typeof next.content === "string") next.content = next.content.replace(LEADING_THINK_BLOCK, "");
     else if (Array.isArray(next.content)) {
       next.content = next.content.map((part) =>
-        part && typeof part.text === "string" ? { ...part, text: part.text.replace(THINK_BLOCK, "").trim() } : part,
+        part && typeof part.text === "string" ? { ...part, text: part.text.replace(LEADING_THINK_BLOCK, "") } : part,
       );
     }
     return next;
@@ -578,7 +608,7 @@ function stripCacheControl(value) {
   const out = {};
   for (const [key, child] of Object.entries(value)) {
     if (key === "cache_control") continue;
-    out[key] = stripCacheControl(child);
+    assignOwn(out, key, stripCacheControl(child));
   }
   return out;
 }
@@ -728,8 +758,10 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
   if (Array.isArray(body.messages) && compression !== "off") {
     body.messages = body.messages.map((msg, index) => {
       if (msg.role !== "tool") return msg;
-      const kind = toolCompressionKind(toolNameForMessage(body.messages, index));
+      const named = toolCompressionKind(toolNameForMessage(body.messages, index));
       const original = contentToText(msg.content);
+      // Web cleanup strips scripts and attributes, so only full HTML documents get it.
+      const kind = named === "web" && !isFullHtmlDocument(original) ? "other" : named;
       if (kind === "file") {
         cleanedText[index] = original;
         if (original.length >= DEDUP_MIN_CHARS) textHashes[index] = sha256Hex12(original);
@@ -838,10 +870,8 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
   if (provider?.explicitCacheControl) {
     if (cacheDecision.attach && Array.isArray(body.messages)) {
       body.messages = attachCacheControl(body.messages);
-    } else {
-      body.messages = stripCacheControl(body.messages);
-      body.tools = stripCacheControl(body.tools);
     }
+    // Keep caller cache_control marks when this provider allows them. Do not invent marks unless attaching.
   } else {
     body.messages = stripCacheControl(body.messages);
     body.tools = stripCacheControl(body.tools);

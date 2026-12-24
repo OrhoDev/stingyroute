@@ -100,6 +100,40 @@ describe("state cache metrics", () => {
     assert.equal(loadState({ reload: true }).totals.paidSpendUsd, 0);
   });
 
+  it("lets one process hold the state lock and replaces a stale lock", async () => {
+    const { acquireStateLock, releaseStateLock, stateLockPath } = await import("../src/state.js");
+    const { spawn } = await import("node:child_process");
+    acquireStateLock();
+    acquireStateLock();
+    assert.equal(fs.readFileSync(stateLockPath(), "utf8"), String(process.pid));
+    const rival = `const s = await import(${JSON.stringify(new URL("../src/state.js", import.meta.url).href)}); s.setStatePath(${JSON.stringify(stateFilePath())}); try { s.acquireStateLock(); console.log("took"); } catch (err) { console.log(err.message); }`;
+    const out = await new Promise((resolve) => {
+      const child = spawn(process.execPath, ["--input-type=module", "-e", rival], { env: { ...process.env } });
+      let text = "";
+      child.stdout.on("data", (chunk) => { text += chunk; });
+      child.on("exit", () => resolve(text));
+    });
+    assert.match(out, new RegExp(`pid ${process.pid}`));
+    releaseStateLock();
+    assert.equal(fs.existsSync(stateLockPath()), false);
+    const dead = spawn(process.execPath, ["-e", ""]);
+    await new Promise((resolve) => dead.on("exit", resolve));
+    fs.writeFileSync(stateLockPath(), String(dead.pid));
+    acquireStateLock();
+    assert.equal(fs.readFileSync(stateLockPath(), "utf8"), String(process.pid));
+    releaseStateLock();
+  });
+
+  it("converges calibration to the true ratio between actual and raw estimate", async () => {
+    const { updateCalibration, calibrationFactor } = await import("../src/state.js");
+    const state = { calibration: {} };
+    for (let i = 0; i < 80; i += 1) {
+      const estimated = 100 * calibrationFactor(state, "p");
+      updateCalibration(state, "p", estimated, 160);
+    }
+    assert.equal(Math.abs(state.calibration.p - 1.6) < 0.01, true, String(state.calibration.p));
+  });
+
   it("returns a null cacheHitRate when there are no paid prompt tokens", () => {
     const metrics = cacheMetrics({ totalPaidCachedTokens: 0, totalPaidPromptTokens: 0 });
     assert.equal(metrics.cacheHitRate, null);

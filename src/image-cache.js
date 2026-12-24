@@ -10,6 +10,9 @@ const DESCRIBE_PROMPT =
 const IMAGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const INFLIGHT_MAX = 64;
 const INFLIGHT_TTL_MS = 60 * 1000;
+const CACHE_READ_RETRIES = 8;
+const CACHE_LOCK_RETRIES = 25;
+const RETRYABLE_READ_CODES = new Set(["EBUSY", "EPERM", "EACCES", "EAGAIN", "UNKNOWN"]);
 
 let cachePathOverride = null;
 let memoryCache = null;
@@ -51,23 +54,127 @@ function emptyCache() {
   return { version: 1, order: [], entries: {} };
 }
 
-export function loadImageCache() {
-  if (memoryCache) return memoryCache;
-  const file = imageCachePath();
-  try {
-    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
-    memoryCache = {
-      version: 1,
-      order: Array.isArray(parsed.order) ? parsed.order : Object.keys(parsed.entries || {}),
-      entries: parsed.entries && typeof parsed.entries === "object" ? parsed.entries : {},
-    };
-  } catch {
-    memoryCache = emptyCache();
-  }
-  return memoryCache;
+function sleepMs(ms) {
+  const slot = new Int32Array(new SharedArrayBuffer(4));
+  Atomics.wait(slot, 0, 0, ms);
 }
 
-export function saveImageCache(cache = loadImageCache()) {
+function stripBom(text) {
+  const value = String(text || "");
+  return value.charCodeAt(0) === 0xfeff ? value.slice(1) : value;
+}
+
+function damagedCacheError(cause) {
+  const error = new Error("image cache JSON is damaged");
+  error.code = "EJSON";
+  if (cause) error.cause = cause;
+  return error;
+}
+
+function normalizeCache(parsed) {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) throw damagedCacheError();
+  const rawEntries = parsed.entries && typeof parsed.entries === "object" && !Array.isArray(parsed.entries)
+    ? parsed.entries
+    : {};
+  const entries = {};
+  for (const [key, value] of Object.entries(rawEntries)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    entries[key] = value;
+  }
+  const order = Array.isArray(parsed.order)
+    ? parsed.order.filter((item) => typeof item === "string" && item !== "__proto__")
+    : Object.keys(entries);
+  return { version: 1, order, entries };
+}
+
+function readCacheFromDisk() {
+  const file = imageCachePath();
+  let lastError = null;
+  for (let attempt = 0; attempt < CACHE_READ_RETRIES; attempt += 1) {
+    try {
+      const raw = fs.readFileSync(file, "utf8");
+      let parsed;
+      try {
+        parsed = JSON.parse(stripBom(raw));
+      } catch (err) {
+        throw damagedCacheError(err);
+      }
+      return { missing: false, cache: normalizeCache(parsed) };
+    } catch (err) {
+      if (err.code === "ENOENT") return { missing: true, cache: emptyCache() };
+      if (err.code === "EJSON") throw err;
+      lastError = err;
+      if (!RETRYABLE_READ_CODES.has(err.code) && attempt >= 1) throw err;
+      sleepMs(15 * (attempt + 1));
+    }
+  }
+  throw lastError;
+}
+
+function imageCacheLockPath() {
+  return `${imageCachePath()}.lock`;
+}
+
+function lockHolderAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === "EPERM";
+  }
+}
+
+function acquireImageCacheLock() {
+  const file = imageCacheLockPath();
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  for (let attempt = 0; attempt < CACHE_LOCK_RETRIES; attempt += 1) {
+    try {
+      const fd = fs.openSync(file, "wx");
+      fs.writeSync(fd, String(process.pid));
+      fs.closeSync(fd);
+      return;
+    } catch (err) {
+      if (err.code !== "EEXIST" && err.code !== "EBUSY" && err.code !== "EPERM") throw err;
+    }
+    try {
+      const holder = Number(String(fs.readFileSync(file, "utf8") || "").trim());
+      if (holder === process.pid) return;
+      if (Number.isInteger(holder) && holder > 0 && !lockHolderAlive(holder)) {
+        try {
+          fs.unlinkSync(file);
+        } catch {
+          // Another process replaced the stale lock first.
+        }
+        continue;
+      }
+    } catch {
+      // Lock disappeared or is unreadable; retry.
+    }
+    sleepMs(12 * (attempt + 1));
+  }
+  throw new Error(`Could not take the image cache lock at ${file}.`);
+}
+
+function releaseImageCacheLock() {
+  const file = imageCacheLockPath();
+  try {
+    if (Number(String(fs.readFileSync(file, "utf8") || "").trim()) === process.pid) fs.unlinkSync(file);
+  } catch {
+    // No lock, or it is already gone.
+  }
+}
+
+function withImageCacheLock(fn) {
+  acquireImageCacheLock();
+  try {
+    return fn();
+  } finally {
+    releaseImageCacheLock();
+  }
+}
+
+function writeCacheUnlocked(cache) {
   ensureHome();
   const file = imageCachePath();
   restrictDir(path.dirname(file));
@@ -79,8 +186,62 @@ export function saveImageCache(cache = loadImageCache()) {
   memoryCache = cache;
 }
 
+function mergeCache(target, source) {
+  if (!source || typeof source !== "object") return target;
+  const entries = source.entries && typeof source.entries === "object" ? source.entries : {};
+  for (const [key, value] of Object.entries(entries)) {
+    if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    target.entries[key] = value;
+    target.order = target.order.filter((item) => item !== key);
+    target.order.push(key);
+  }
+  if (Array.isArray(source.order)) {
+    for (const key of source.order) {
+      if (!target.entries[key] || target.order.includes(key)) continue;
+      target.order.push(key);
+    }
+  }
+  return target;
+}
+
+function mutateDiskCache(mutator) {
+  return withImageCacheLock(() => {
+    const disk = readCacheFromDisk();
+    const cache = disk.cache;
+    const result = mutator(cache);
+    writeCacheUnlocked(cache);
+    return result;
+  });
+}
+
+export function loadImageCache() {
+  if (memoryCache) return memoryCache;
+  try {
+    const disk = readCacheFromDisk();
+    memoryCache = disk.cache;
+    return memoryCache;
+  } catch (err) {
+    if (memoryCache) return memoryCache;
+    throw err;
+  }
+}
+
+export function saveImageCache(cache = loadImageCache()) {
+  return withImageCacheLock(() => {
+    const disk = readCacheFromDisk();
+    const merged = disk.missing ? emptyCache() : disk.cache;
+    mergeCache(merged, cache);
+    writeCacheUnlocked(merged);
+    return merged;
+  });
+}
+
 export function imageCacheSize() {
-  return Object.keys(loadImageCache().entries).length;
+  try {
+    return Object.keys(loadImageCache().entries).length;
+  } catch {
+    return memoryCache ? Object.keys(memoryCache.entries).length : 0;
+  }
 }
 
 export function sha256Hex(value) {
@@ -125,40 +286,37 @@ function pruneExpired(cache, now = Date.now()) {
 
 export function lookupCachedImage(key, maxEntries = 500) {
   if (!key) return null;
-  const cache = loadImageCache();
-  const before = cache.order.length;
-  pruneExpired(cache);
-  if (cache.order.length !== before) saveImageCache(cache);
-  const entry = cache.entries[key];
-  if (entry?.description) entry.description = redactSecrets(entry.description);
-  if (!entry || entryExpired(entry)) {
-    if (entry) {
-      delete cache.entries[key];
-      cache.order = cache.order.filter((item) => item !== key);
-      saveImageCache(cache);
+  return mutateDiskCache((cache) => {
+    pruneExpired(cache);
+    const entry = cache.entries[key];
+    if (entry?.description) entry.description = redactSecrets(entry.description);
+    if (!entry || entryExpired(entry)) {
+      if (entry) {
+        delete cache.entries[key];
+        cache.order = cache.order.filter((item) => item !== key);
+      }
+      return null;
     }
-    return null;
-  }
-  entry.hits = (entry.hits || 0) + 1;
-  touchOrder(cache, key);
-  evictIfNeeded(cache, maxEntries);
-  saveImageCache(cache);
-  return entry;
+    entry.hits = (entry.hits || 0) + 1;
+    touchOrder(cache, key);
+    evictIfNeeded(cache, maxEntries);
+    return entry;
+  });
 }
 
 export function storeCachedImage(key, value, maxEntries = 500) {
-  const cache = loadImageCache();
-  cache.entries[key] = {
-    description: redactSecrets(String(value.description || "").trim()),
-    sidecarModel: value.sidecarModel || "",
-    createdAt: value.createdAt || new Date().toISOString(),
-    bytes: Number(value.bytes) || 0,
-    hits: Number(value.hits) || 0,
-  };
-  touchOrder(cache, key);
-  evictIfNeeded(cache, maxEntries);
-  saveImageCache(cache);
-  return cache.entries[key];
+  return mutateDiskCache((cache) => {
+    cache.entries[key] = {
+      description: redactSecrets(String(value.description || "").trim()),
+      sidecarModel: value.sidecarModel || "",
+      createdAt: value.createdAt || new Date().toISOString(),
+      bytes: Number(value.bytes) || 0,
+      hits: Number(value.hits) || 0,
+    };
+    touchOrder(cache, key);
+    evictIfNeeded(cache, maxEntries);
+    return cache.entries[key];
+  });
 }
 
 function estimateTokensFromText(text) {

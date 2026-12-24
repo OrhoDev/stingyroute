@@ -12,6 +12,7 @@ import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } 
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
 import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
+import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, readHookState } from "./hook.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -130,8 +131,19 @@ function remoteIsLoopback(req) {
   return addr === "127.0.0.1" || addr === "::1" || addr === "localhost";
 }
 
+const FORWARDING_HEADERS = [
+  "forwarded",
+  "x-forwarded-for",
+  "x-forwarded-host",
+  "x-forwarded-proto",
+  "x-forwarded-port",
+  "x-real-ip",
+  "cf-connecting-ip",
+];
+
 function hasForwardingHeaders(req) {
-  return Boolean(req.headers["x-forwarded-for"] || req.headers["cf-connecting-ip"] || req.headers["x-real-ip"] || req.headers.forwarded);
+  const headers = req.headers || {};
+  return FORWARDING_HEADERS.some((name) => Object.prototype.hasOwnProperty.call(headers, name));
 }
 
 function configWriteBlocked(req, config) {
@@ -164,8 +176,37 @@ function authRequired(config, pathname) {
   if (!key) return false;
   if (scopedApiPath(pathname)) return true;
   if (config.runtime.tunnel && (pathname === "/" || pathname === "/health" || pathname === "/api/balances")) return true;
-  if (!bindIsLoopback(config.runtime.host) && (pathname === "/health" || pathname === "/api/balances" || pathname.startsWith("/api/") || pathname === "/dashboard/cooldowns/reset")) return true;
+  if (!bindIsLoopback(config.runtime.host) && (
+    pathname === "/"
+    || pathname === "/dashboard.html"
+    || Boolean(STATIC_ASSETS[pathname])
+    || pathname === "/health"
+    || pathname === "/api/balances"
+    || pathname.startsWith("/api/")
+    || pathname === "/dashboard/cooldowns/reset"
+  )) return true;
   return false;
+}
+
+function rawRequestPath(reqUrl) {
+  const raw = String(reqUrl || "/");
+  const cut = raw.search(/[?#]/);
+  let pathPart = cut === -1 ? raw : raw.slice(0, cut);
+  if (/^https?:\/\//i.test(pathPart)) {
+    const slash = pathPart.indexOf("/", pathPart.indexOf("://") + 3);
+    pathPart = slash === -1 ? "/" : pathPart.slice(slash);
+  }
+  return pathPart || "/";
+}
+
+function rawPathIsProfileScoped(rawPath) {
+  return rawPath === "/p" || rawPath.startsWith("/p/");
+}
+
+function normalizedProfilePathAllowed(pathname) {
+  const match = /^\/p\/([^/]+)(\/.*)?$/.exec(pathname);
+  if (!match) return false;
+  return scopedApiPath(match[2] || "/");
 }
 
 function readBody(req, limit) {
@@ -354,7 +395,13 @@ async function handleChat(req, res, config, { anthropic }) {
   }
 
   if (anthropic) req.headers["x-stingy-anthropic-error"] = "1";
-  const openaiBody = anthropic ? anthropicRequestToOpenAI(parsed) : parsed;
+  let openaiBody;
+  try {
+    openaiBody = anthropic ? anthropicRequestToOpenAI(parsed) : parsed;
+  } catch (err) {
+    const status = err.status || 400;
+    return json(res, status, { type: "error", error: { type: anthropicErrorType(status), message: err.message } });
+  }
   const stream = Boolean(parsed.stream);
   const history = checkHistoryLoop(openaiBody.messages, config.settings);
   if (history.blocked) {
@@ -617,6 +664,18 @@ async function handleResponses(req, res, config) {
 
 export function createProxyServer(config) {
   const server = http.createServer(async (req, res) => {
+    server.activeRequests = (server.activeRequests || 0) + 1;
+    try {
+      await handleProxyRequest(req, res, config);
+    } finally {
+      server.activeRequests -= 1;
+    }
+  });
+  server.activeRequests = 0;
+  return server;
+}
+
+async function handleProxyRequest(req, res, config) {
     try {
       if (!originAllowed(req.headers.origin, config)) {
         return json(res, 403, { error: { message: "Forbidden origin" } });
@@ -626,6 +685,10 @@ export function createProxyServer(config) {
         url = new URL(req.url || "/", "http://127.0.0.1");
       } catch {
         return json(res, 400, { error: { message: "Invalid URL" } });
+      }
+      const rawPath = rawRequestPath(req.url);
+      if (rawPathIsProfileScoped(rawPath) && !normalizedProfilePathAllowed(url.pathname)) {
+        return json(res, 404, { error: { message: "Not found" } });
       }
       const scoped = scopedPath(url.pathname, config);
       if (scoped.error) return json(res, 404, { error: { message: "Not found" } });
@@ -660,6 +723,10 @@ export function createProxyServer(config) {
         if (req.method === "GET") return json(res, 200, sanitizeConfig(config));
         if (req.method === "POST") {
           if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
+          const contentType = String(req.headers["content-type"] || "");
+          if (!/^application\/json\b/i.test(contentType)) {
+            return json(res, 400, { error: { message: "Content-Type must be application/json" } });
+          }
           let raw;
           try {
             raw = await readBody(req, config.runtime.maxBodyBytes);
@@ -712,11 +779,7 @@ export function createProxyServer(config) {
           const saved = applyProviderApiKey(config, parsed);
           const touchesOpenRouter = (config.providers || []).some((provider) => {
             if (provider.apiKeyEnv !== saved.envVar) return false;
-            try {
-              return new URL(String(provider.baseUrl || "")).hostname === "openrouter.ai";
-            } catch {
-              return false;
-            }
+            return isOpenRouterUrl(provider.baseUrl);
           });
           if (touchesOpenRouter) invalidateBalanceCache();
           return json(res, 200, saved);
@@ -725,6 +788,8 @@ export function createProxyServer(config) {
         }
       }
       if (req.method === "POST" && (pathname === "/dashboard/cooldowns/reset" || pathname === "/api/reset-cooldowns")) {
+        const blocked = configWriteBlocked(req, config);
+        if (blocked) return json(res, 403, { error: { message: blocked } });
         if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
         if (config.runtime.proxyApiKey && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
           return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
@@ -790,20 +855,24 @@ export function createProxyServer(config) {
       if (!res.headersSent) json(res, 500, { error: { message: err.message || "internal error" } });
       else res.end();
     }
-  });
-  return server;
-}
+  }
 
 export function listenProxy(config) {
+  if (config.runtime.tunnel && !config.runtime.proxyApiKey) {
+    return Promise.reject(new Error("PROXY_API_KEY is required with --tunnel"));
+  }
   if (!bindIsLoopback(config.runtime.host) && !config.runtime.proxyApiKey) {
     return Promise.reject(new Error("PROXY_API_KEY is required when binding to a non-loopback host"));
   }
   const server = createProxyServer(config);
+  const listenHost = String(config.runtime.host || "").trim().toLowerCase() === "localhost"
+    ? "127.0.0.1"
+    : config.runtime.host;
   return new Promise((resolve, reject) => {
     server.once("error", (err) => {
       const where = `${config.runtime.host}:${config.runtime.port}`;
       reject(new Error(err.code === "EADDRINUSE" ? `Port already in use at ${where}` : `Could not listen on ${where}: ${err.message}`));
     });
-    server.listen(config.runtime.port, config.runtime.host, () => resolve(server));
+    server.listen(config.runtime.port, listenHost, () => resolve(server));
   });
 }

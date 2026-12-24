@@ -1,5 +1,13 @@
 import { joinUrl, requestUpstream, readStream } from "./http.js";
 
+function badRequest(message) {
+  return Object.assign(new Error(message), { status: 400 });
+}
+
+function asObject(value) {
+  return value && typeof value === "object" && !Array.isArray(value) ? value : {};
+}
+
 function textOf(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
@@ -25,40 +33,106 @@ function toAnthropicContent(content) {
   }).filter((block) => block.type !== "text" || block.text);
 }
 
+function cacheControlOf(msg) {
+  if (msg?.cache_control) return msg.cache_control;
+  if (Array.isArray(msg?.content)) {
+    const marked = msg.content.find((part) => part?.cache_control);
+    if (marked) return marked.cache_control;
+  }
+  return null;
+}
+
+function applyCacheControl(content, cacheControl) {
+  if (!cacheControl) return content;
+  if (typeof content === "string") return content ? [{ type: "text", text: content, cache_control: cacheControl }] : content;
+  if (Array.isArray(content) && content.length) {
+    const last = content[content.length - 1];
+    if (!last.cache_control) content[content.length - 1] = { ...last, cache_control: cacheControl };
+  }
+  return content;
+}
+
+function isAnthropicBlock(part) {
+  if (!part || typeof part !== "object") return false;
+  if (part.type === "image_url" || part.image_url) return false;
+  return part.type === "text" || part.type === "image" || part.type === "tool_result" || part.type === "tool_use";
+}
+
+function asContentBlocks(content) {
+  if (Array.isArray(content) && content.length && content.every(isAnthropicBlock)) return content;
+  const converted = toAnthropicContent(content);
+  if (Array.isArray(converted)) return converted;
+  if (converted == null || converted === "") return [];
+  return [{ type: "text", text: String(converted) }];
+}
+
+function toolResultContent(content) {
+  if (typeof content === "string" || content == null) return content || "";
+  if (!Array.isArray(content)) return String(content);
+  const hasImage = content.some((part) => part?.type === "image_url" || part?.image_url || part?.type === "image");
+  if (!hasImage) return textOf(content);
+  const blocks = toAnthropicContent(content);
+  return Array.isArray(blocks) ? blocks : [];
+}
+
+function toToolResult(msg) {
+  const block = {
+    type: "tool_result",
+    tool_use_id: msg.tool_call_id,
+    content: toolResultContent(msg.content),
+  };
+  if (msg.is_error) block.is_error = true;
+  const cacheControl = cacheControlOf(msg);
+  if (cacheControl) block.cache_control = cacheControl;
+  return block;
+}
+
+function pushMessage(messages, message) {
+  const last = messages[messages.length - 1];
+  if (message.role === "user" && last?.role === "user") {
+    last.content = [...asContentBlocks(last.content), ...asContentBlocks(message.content)];
+    return;
+  }
+  messages.push(message);
+}
+
+function skipEmpty(sourceMessages, index) {
+  while (index < sourceMessages.length && (!sourceMessages[index] || typeof sourceMessages[index] !== "object")) index += 1;
+  return index;
+}
+
 export function openaiToAnthropic(body, provider) {
+  body = asObject(body);
+  provider = asObject(provider);
   const systemParts = [];
   const messages = [];
-  const sourceMessages = (body.messages || []).map((msg) => {
-    if (!msg || msg.is_error == null) return msg;
-    const copy = { ...msg };
-    delete copy.is_error;
-    return copy;
-  });
-  for (const msg of sourceMessages) {
+  const sourceMessages = Array.isArray(body.messages) ? body.messages : [];
+  for (let i = 0; i < sourceMessages.length; i += 1) {
+    const msg = sourceMessages[i];
+    if (!msg || typeof msg !== "object") continue;
     if (msg.role === "system" || msg.role === "developer") {
-      systemParts.push(toAnthropicContent(msg.content));
+      systemParts.push(applyCacheControl(toAnthropicContent(msg.content), msg.cache_control));
       continue;
     }
     if (msg.role === "tool") {
-      messages.push({
-        role: "user",
-        content: [
-          {
-            type: "tool_result",
-            tool_use_id: msg.tool_call_id,
-            content: typeof msg.content === "string" ? msg.content : textOf(msg.content),
-            ...(Array.isArray(msg.content) && msg.content.find((part) => part?.cache_control)?.cache_control
-              ? { cache_control: msg.content.find((part) => part.cache_control).cache_control }
-              : {}),
-          },
-        ],
-      });
+      const blocks = [];
+      while (i < sourceMessages.length) {
+        i = skipEmpty(sourceMessages, i);
+        if (i >= sourceMessages.length || sourceMessages[i].role !== "tool") break;
+        blocks.push(toToolResult(sourceMessages[i]));
+        i += 1;
+      }
+      i = skipEmpty(sourceMessages, i);
+      if (i < sourceMessages.length && sourceMessages[i].role === "user") {
+        blocks.push(...asContentBlocks(applyCacheControl(toAnthropicContent(sourceMessages[i].content), sourceMessages[i].cache_control)));
+        i += 1;
+      }
+      i -= 1;
+      pushMessage(messages, { role: "user", content: blocks });
       continue;
     }
     if (msg.role === "assistant" && Array.isArray(msg.tool_calls) && msg.tool_calls.length) {
-      const content = [];
-      const assistantText = textOf(msg.content);
-      if (assistantText) content.push({ type: "text", text: assistantText });
+      const content = asContentBlocks(msg.content);
       for (const call of msg.tool_calls) {
         let input = {};
         try {
@@ -71,15 +145,20 @@ export function openaiToAnthropic(body, provider) {
       messages.push({ role: "assistant", content });
       continue;
     }
-    messages.push({
-      role: msg.role === "assistant" ? "assistant" : "user",
-      content: toAnthropicContent(msg.content),
+    const role = msg.role === "assistant" ? "assistant" : "user";
+    pushMessage(messages, {
+      role,
+      content: applyCacheControl(toAnthropicContent(msg.content), msg.cache_control),
     });
   }
 
+  const rawMax = body.max_tokens ?? body.max_completion_tokens ?? provider.maxOutputTokens ?? 1024;
+  const maxTokens = Number(rawMax);
+  if (!Number.isFinite(maxTokens) || maxTokens <= 0) throw badRequest("max_tokens must be greater than 0");
+
   const payload = {
     model: provider.model,
-    max_tokens: body.max_tokens || body.max_completion_tokens || provider.maxOutputTokens || 1024,
+    max_tokens: maxTokens,
     messages,
     stream: Boolean(body.stream),
   };
@@ -94,10 +173,14 @@ export function openaiToAnthropic(body, provider) {
   if (body.temperature != null) payload.temperature = body.temperature;
   if (body.top_p != null) payload.top_p = body.top_p;
   if (body.stop != null) payload.stop_sequences = Array.isArray(body.stop) ? body.stop : [body.stop];
-  if (body.tool_choice === "auto") payload.tool_choice = { type: "auto" };
-  else if (body.tool_choice === "required") payload.tool_choice = { type: "any" };
-  else if (body.tool_choice === "none") payload.tool_choice = { type: "none" };
+  if (body.tool_choice === "auto" || body.tool_choice?.type === "auto") payload.tool_choice = { type: "auto" };
+  else if (body.tool_choice === "required" || body.tool_choice?.type === "any") payload.tool_choice = { type: "any" };
+  else if (body.tool_choice === "none" || body.tool_choice?.type === "none") payload.tool_choice = { type: "none" };
   else if (body.tool_choice?.function?.name) payload.tool_choice = { type: "tool", name: body.tool_choice.function.name };
+  else if (body.tool_choice?.type === "tool" && body.tool_choice.name) payload.tool_choice = { type: "tool", name: body.tool_choice.name };
+  if (body.parallel_tool_calls === false) {
+    payload.tool_choice = { ...(payload.tool_choice || { type: "auto" }), disable_parallel_tool_use: true };
+  }
   return { ...payload, ...(provider.extraBody || {}) };
 }
 
@@ -174,6 +257,8 @@ export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream,
 }
 
 export function anthropicSseToOpenAIChunks(event, model, state) {
+  if (!event || typeof event !== "object") return null;
+  state = state && typeof state === "object" ? state : {};
   if (event.type === "message_start") {
     state.id = event.message?.id;
     state.usage = {

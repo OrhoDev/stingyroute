@@ -287,6 +287,17 @@ export function resolveConfigPaths(cwd = process.cwd(), local = false) {
   return { providersPath, envPath };
 }
 
+const GROQ_STRIP_FIELDS = ["logprobs", "logit_bias", "top_logprobs", "messages[].name"];
+
+function isGroqBaseUrl(baseUrl) {
+  try {
+    const host = new URL(String(baseUrl || "")).hostname.replace(/^www\./, "").toLowerCase();
+    return host === "groq.com" || host.endsWith(".groq.com");
+  } catch {
+    return /(?:^|[/.])groq\.com(?:[:/]|$)/i.test(String(baseUrl || ""));
+  }
+}
+
 function defaultProviderFields(provider) {
   const dialect = provider.dialect;
   const geminiHost = /generativelanguage\.googleapis\.com/i.test(provider.baseUrl || "");
@@ -298,7 +309,7 @@ function defaultProviderFields(provider) {
     supportsStreamOptions: dialect === "openai",
     stripStrictSchema: dialect === "gemini" || geminiHost,
     explicitCacheControl: dialect === "anthropic",
-    stripFields: [],
+    stripFields: isGroqBaseUrl(provider.baseUrl) ? GROQ_STRIP_FIELDS.slice() : [],
     extraHeaders: {},
     extraBody: {},
     enabled: true,

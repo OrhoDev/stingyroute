@@ -3,6 +3,7 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { atomicWriteFile, restrictFile } from "./config.js";
+import { redactSecrets } from "./optimizer.js";
 
 const PROTECTED_HEADING = /^(?:#{1,6}\s+)?(?:Rules|Hard Rules|Security|SOUL)\b/i;
 const DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/;
@@ -40,16 +41,47 @@ function headingLevel(line) {
   return match ? match[1].length : 0;
 }
 
+function fenceKind(line) {
+  const match = String(line).match(/^\s*(```|~~~)/);
+  return match ? match[1] : "";
+}
+
+function fencedLineMask(lines) {
+  const inside = new Array(lines.length).fill(false);
+  let index = 0;
+  while (index < lines.length) {
+    const open = fenceKind(lines[index]);
+    if (!open) {
+      index += 1;
+      continue;
+    }
+    let close = -1;
+    for (let cursor = index + 1; cursor < lines.length; cursor += 1) {
+      if (fenceKind(lines[cursor]) === open) {
+        close = cursor;
+        break;
+      }
+    }
+    // An unclosed opener is ordinary text so a later heading is still visible.
+    if (close === -1) {
+      index += 1;
+      continue;
+    }
+    for (let cursor = index; cursor <= close; cursor += 1) inside[cursor] = true;
+    index = close + 1;
+  }
+  return inside;
+}
+
 export function parseMemoryFile(text) {
   const lines = String(text || "").split(/\r?\n/);
   const protectedLines = new Set();
   let immutable = false;
   let protectedHeading = 0;
+  const fenced = fencedLineMask(lines);
 
-  let fence = false;
   lines.forEach((line, index) => {
-    const fenceLine = /^\s*```/.test(line);
-    if (!fence && !fenceLine) {
+    if (!fenced[index]) {
       if (IMMUTABLE_OPEN.test(line)) immutable = true;
       const level = headingLevel(line);
       if (level) {
@@ -61,8 +93,7 @@ export function parseMemoryFile(text) {
       }
     }
     if (immutable || protectedHeading) protectedLines.add(index);
-    if (!fence && !fenceLine && IMMUTABLE_CLOSE.test(line)) immutable = false;
-    if (fenceLine) fence = !fence;
+    if (!fenced[index] && IMMUTABLE_CLOSE.test(line)) immutable = false;
   });
 
   const entries = [];
@@ -199,7 +230,18 @@ export function formatAuditReport(file, audit) {
     lines.push(`L${finding.line} ${finding.reason}${flag}: ${finding.detail} (~${finding.tokens} tokens, save ~${finding.saved})`);
   }
   if (lines.length === 3) lines.push("no duplicate, stale, or oversized findings");
+  if (audit.skippedSecrets) lines.push(`sections left unchanged because they contain secrets: ${audit.skippedSecrets}`);
   return lines.join("\n");
+}
+
+function mergeReplyText(reply) {
+  if (reply && typeof reply === "object") {
+    const finish = reply.finish_reason ?? reply.choices?.[0]?.finish_reason;
+    if (finish !== "stop") throw new Error("clean-memory merge requires finish_reason stop");
+    const content = typeof reply.content === "string" ? reply.content : reply.choices?.[0]?.message?.content;
+    return typeof content === "string" ? content : "";
+  }
+  return String(reply);
 }
 
 function unifiedDiff(before, after, file) {
@@ -285,15 +327,35 @@ export async function runCleanMemory(options = {}) {
   if (typeof options.mergeFn !== "function") throw new Error("merge requires a configured model caller");
   const mutable = mutableSections(audit.parsed);
   const rewritten = [];
+  let skippedSecrets = 0;
   for (const chunk of mutable) {
-    rewritten.push(await options.mergeFn(chunk, { allowPaid: Boolean(options.allowPaid), profile: options.profile || "auto" }));
+    // A provider that may log or train only sees redacted text, so its rewrite would
+    // replace the real secret with the marker. Leave such sections untouched.
+    if (redactSecrets(chunk) !== chunk) {
+      rewritten.push(chunk);
+      skippedSecrets += 1;
+      continue;
+    }
+    const reply = mergeReplyText(await options.mergeFn(chunk, { allowPaid: Boolean(options.allowPaid), profile: options.profile || "auto" }));
+    rewritten.push(reply.includes("[REDACTED_SECRET]") ? chunk : reply);
   }
+  result.skippedSecrets = skippedSecrets;
+  if (skippedSecrets) result.report = formatAuditReport(abs, { ...audit, skippedSecrets });
   const nextText = rebuildWithMutable(audit.parsed, rewritten);
   result.diff = unifiedDiff(original, nextText, abs);
   result.nextText = nextText;
 
   if (!options.apply || options.dryRun) return result;
   if (!options.yes) {
+    // Show what would change before asking, so nobody approves an unseen rewrite.
+    if (typeof options.print === "function") {
+      options.print(report);
+      if (result.diff) {
+        options.print("");
+        options.print(result.diff);
+      }
+      result.shown = true;
+    }
     const ask = options.ask || defaultAsk;
     const answer = String(await ask("Apply changes? [y/N] ")).toLowerCase();
     if (answer !== "y" && answer !== "yes") return result;

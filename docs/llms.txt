@@ -1,0 +1,46 @@
+# StingyRoute
+
+> StingyRoute is a standalone, zero-dependency local proxy that sits between your coding agent and LLM providers. It keeps prompt prefixes cache-stable, slims bulky tool output, and stops identical tool-call loops before they burn quota.
+
+- Requires Node.js 20 or newer. There are no npm dependencies.
+- Runs locally at http://127.0.0.1:8787 by default. API keys stay on your machine.
+- Two modes: free-first / free-only (use $0 free tiers first, or lock to free providers only) and paid-only (stay on the same paid model and send fewer tokens).
+- License: MIT.
+
+## Quick start
+
+```bash
+git clone https://github.com/OrhoDev/stingyroute.git
+cd stingyroute
+node ./bin/stingyroute.js init
+node ./bin/stingyroute.js start
+```
+
+`init` asks for your provider keys and which mode you want. It writes `~/.stingyroute/.env` and `~/.stingyroute/providers.json`.
+
+## API endpoints
+
+- `POST /v1/chat/completions` (OpenAI-compatible)
+- `POST /v1/messages` (Anthropic-compatible)
+- `POST /v1/responses` (stateless; no `previous_response_id` or OpenAI-hosted tools)
+- `GET /v1/models`
+
+Send `auto` (free-first, then paid fallback), `free` (free providers only), or a real model name as the `model`.
+
+## Clients
+
+- OpenAI-compatible clients, Cline, OpenCode, Aider: base URL `http://127.0.0.1:8787/v1`
+- Claude Code: `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` plus `ANTHROPIC_AUTH_TOKEN`
+- Codex CLI: custom provider with `wire_api = "responses"` and function tools only
+- Cursor / Grok Build: needs `stingyroute start --tunnel`, because these editors reject localhost addresses
+- Claude Desktop, GitHub Copilot, Antigravity CLI, Gemini CLI: hooks and/or the local MCP server (`stingyroute hook`, `stingyroute mcp`)
+
+## Providers
+
+Gemini AI Studio, Vaaya, Groq, OpenRouter, DeepSeek, Anthropic, OpenAI, and local Ollama. Custom OpenAI, Gemini, or Anthropic dialect endpoints can be added with `stingyroute add`.
+
+## Links
+
+- [Setup guide for coding agents](https://orhodev.github.io/stingyroute/install.txt)
+- [Website](https://orhodev.github.io/stingyroute/)
+- [GitHub repository](https://github.com/OrhoDev/stingyroute)

@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
+import { isOpenRouterUrl } from "./adapters/http.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -78,12 +79,29 @@ const PASSTHROUGH_OUTPUT_STYLES = new Set(["off", "terse"]);
 const UNSAFE_MAP_KEYS = new Set(["__proto__", "constructor", "prototype", "*", "*/*"]);
 
 function isOpenRouterProvider(provider) {
+  return isOpenRouterUrl(provider?.baseUrl);
+}
+
+function stripBom(text) {
+  const value = String(text || "");
+  return value.charCodeAt(0) === 0xfeff ? value.slice(1) : value;
+}
+
+function readUtf8File(file) {
+  return fs.readFileSync(file, "utf8");
+}
+
+function parseJsonText(text, damagedMessage) {
   try {
-    const host = new URL(String(provider?.baseUrl || "")).hostname;
-    return host === "openrouter.ai" || host.endsWith(".openrouter.ai");
+    return JSON.parse(stripBom(text));
   } catch {
-    return false;
+    throw new Error(damagedMessage);
   }
+}
+
+function requireBoolean(value, label) {
+  if (typeof value !== "boolean") throw new Error(`${label} must be a boolean`);
+  return value;
 }
 
 function validatePassthroughPrefixMap(provider) {
@@ -110,13 +128,21 @@ export function openRouterModelsCachePath() {
 export function readOpenRouterModelCache(config) {
   const runtime = config?.runtime?.openRouterModels;
   if (Array.isArray(runtime)) return runtime.filter((id) => typeof id === "string" && id);
+  let text;
   try {
-    const parsed = JSON.parse(fs.readFileSync(openRouterModelsCachePath(), "utf8"));
-    const models = Array.isArray(parsed) ? parsed : parsed?.models;
-    return Array.isArray(models) ? models.filter((id) => typeof id === "string" && id) : [];
+    text = readUtf8File(openRouterModelsCachePath());
+  } catch {
+    // Missing or unreadable cache is treated as empty; parse errors are handled below.
+    return [];
+  }
+  let parsed;
+  try {
+    parsed = parseJsonText(text, "damaged openrouter-models.json");
   } catch {
     return [];
   }
+  const models = Array.isArray(parsed) ? parsed : parsed?.models;
+  return Array.isArray(models) ? models.filter((id) => typeof id === "string" && id) : [];
 }
 
 const UNKNOWN_MODEL_BEHAVIORS = new Set(["error", "auto"]);
@@ -354,6 +380,16 @@ export function validateConfig(raw) {
       provider.passthroughPrefixMap = { ...DEFAULT_OPENROUTER_PREFIX_MAP };
     }
   }
+  // Providers sharing a quota group share one daily counter, which can only have one reset hour.
+  const groupReset = new Map();
+  for (const provider of raw.providers) {
+    if (!provider.quotaGroup) continue;
+    const hour = Number(provider.resetUtcHour ?? 0) || 0;
+    if (!groupReset.has(provider.quotaGroup)) groupReset.set(provider.quotaGroup, hour);
+    else if (groupReset.get(provider.quotaGroup) !== hour) {
+      throw new Error(`quotaGroup ${provider.quotaGroup} must use one resetUtcHour`);
+    }
+  }
   if (!Object.hasOwn(raw.profiles, "free")) {
     raw.profiles.free = builtInFreeProfile(raw.profiles.auto);
   }
@@ -430,6 +466,12 @@ export function renameWithRetry(tmp, file) {
 }
 
 export function atomicWriteFile(file, contents, { mode = 0o600 } = {}) {
+  // Write through a symlink so the link survives and its target receives the change.
+  try {
+    if (fs.lstatSync(file).isSymbolicLink()) file = fs.realpathSync(file);
+  } catch (err) {
+    if (err.code !== "ENOENT") throw err;
+  }
   const dir = path.dirname(file);
   restrictDir(dir);
   const tmp = path.join(dir, `${path.basename(file)}.${process.pid}.${crypto.randomBytes(8).toString("hex")}.tmp`);
@@ -532,7 +574,22 @@ export function mergeEditableConfig(live, payload) {
   settings.olderToolMaxChars = nonNegative(settings.olderToolMaxChars, "settings.olderToolMaxChars");
   settings.singleToolMaxChars = nonNegative(settings.singleToolMaxChars, "settings.singleToolMaxChars");
   settings.loopThreshold = nonNegative(settings.loopThreshold, "settings.loopThreshold");
-  settings.redactSecretsOnFreeTiers = Boolean(settings.redactSecretsOnFreeTiers);
+  if (!(settings.loopThreshold >= 1)) {
+    throw new Error("settings.loopThreshold must be at least 1");
+  }
+  if (payload.settings && Object.prototype.hasOwnProperty.call(payload.settings, "redactSecretsOnFreeTiers")) {
+    requireBoolean(payload.settings.redactSecretsOnFreeTiers, "settings.redactSecretsOnFreeTiers");
+  }
+  if (settings.redactSecretsOnFreeTiers != null && typeof settings.redactSecretsOnFreeTiers !== "boolean") {
+    throw new Error("settings.redactSecretsOnFreeTiers must be a boolean");
+  }
+  settings.redactSecretsOnFreeTiers = settings.redactSecretsOnFreeTiers !== false;
+  if (payload.settings && Object.prototype.hasOwnProperty.call(payload.settings, "safeTrailingRuntimeNote")) {
+    requireBoolean(payload.settings.safeTrailingRuntimeNote, "settings.safeTrailingRuntimeNote");
+  }
+  if (settings.safeTrailingRuntimeNote != null && typeof settings.safeTrailingRuntimeNote !== "boolean") {
+    throw new Error("settings.safeTrailingRuntimeNote must be a boolean");
+  }
   settings.maxRequestCostUsd = nonNegative(settings.maxRequestCostUsd, "settings.maxRequestCostUsd", { allowNull: true });
   settings.imageCacheMaxEntries = nonNegative(settings.imageCacheMaxEntries ?? 500, "settings.imageCacheMaxEntries");
   settings.compactAtTokens = nonNegative(settings.compactAtTokens ?? 80000, "settings.compactAtTokens");
@@ -609,7 +666,9 @@ export function mergeEditableConfig(live, payload) {
       if (!model) throw new Error(`provider ${item.id} needs a model`);
       next.model = model;
     }
-    if (item.enabled != null) next.enabled = Boolean(item.enabled);
+    if (Object.prototype.hasOwnProperty.call(item, "enabled")) {
+      next.enabled = requireBoolean(item.enabled, `provider ${item.id} enabled`);
+    }
     if (Object.prototype.hasOwnProperty.call(item, "modelPrefixes")) {
       if (!Array.isArray(item.modelPrefixes) || item.modelPrefixes.some((prefix) => typeof prefix !== "string" || !prefix)) {
         throw new Error(`provider ${item.id} modelPrefixes must be an array of non-empty strings`);
@@ -653,8 +712,10 @@ export function mergeEditableConfig(live, payload) {
     if (Object.prototype.hasOwnProperty.call(next, "maxRequestCostUsd")) {
       next.maxRequestCostUsd = nonNegative(next.maxRequestCostUsd, `profile ${name} maxRequestCostUsd`, { allowNull: true });
     }
-    next.requireVision = Boolean(next.requireVision);
-    next.excludeTrainingFree = Boolean(next.excludeTrainingFree);
+    if (next.requireVision != null) requireBoolean(next.requireVision, `profile ${name} requireVision`);
+    next.requireVision = next.requireVision === true;
+    if (next.excludeTrainingFree != null) requireBoolean(next.excludeTrainingFree, `profile ${name} excludeTrainingFree`);
+    next.excludeTrainingFree = next.excludeTrainingFree === true;
     if (next.visionOffload == null || next.visionOffload === "") next.visionOffload = "off";
     if (!["off", "sidecar"].includes(next.visionOffload)) throw new Error(`profile ${name} has invalid visionOffload`);
     if (next.dynamicToolPruning == null || next.dynamicToolPruning === "") next.dynamicToolPruning = "off";
@@ -686,12 +747,12 @@ export function mergeEditableConfig(live, payload) {
 function readProvidersFile(file) {
   let text;
   try {
-    text = fs.readFileSync(file, "utf8");
+    text = readUtf8File(file);
   } catch (err) {
     if (err.code === "ENOENT") return null;
     throw err;
   }
-  return validateConfig(JSON.parse(text.charCodeAt(0) === 0xfeff ? text.slice(1) : text));
+  return validateConfig(parseJsonText(text, "damaged providers.json"));
 }
 
 // Put back providers that reached the file after the dashboard loaded it, so a save
@@ -738,7 +799,13 @@ export function loadConfig(options = {}) {
   const env = loadDotEnv(cwd, local);
   const file = options.providersPath || firstExisting(providersCandidates(cwd, local)) || (fs.existsSync(defaultExamplePath()) ? defaultExamplePath() : null);
   if (!file) throw new Error("No providers.json found. Run stingyroute init.");
-  const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+  let text;
+  try {
+    text = readUtf8File(file);
+  } catch (err) {
+    throw new Error(`Cannot read providers.json: ${err.message}`);
+  }
+  const parsed = parseJsonText(text, "damaged providers.json");
   const validated = validateConfig(parsed);
   const runtime = {
     port: num(options.port, envNumber("PORT", 8787)),
@@ -837,10 +904,10 @@ export function removeEnvAssignment(text, name) {
   return `${next.join(newline)}${newline}`;
 }
 
-function hasControlChars(value) {
+export function hasControlChars(value) {
   for (let i = 0; i < value.length; i += 1) {
     const code = value.charCodeAt(i);
-    if (code < 32 || code === 127) return true;
+    if (code < 32 || code === 127 || code === 0x85 || code === 0x2028 || code === 0x2029) return true;
   }
   return false;
 }

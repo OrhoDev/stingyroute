@@ -27,6 +27,14 @@ function allowlisted(name, allowlist) {
   return set.has(String(name || "").toLowerCase());
 }
 
+function loopThresholdOf(settings) {
+  const raw = settings?.loopThreshold;
+  if (raw == null || raw === "") return 3;
+  const n = Number(raw);
+  if (!Number.isFinite(n) || n < 0) return 3;
+  return n;
+}
+
 function loopWindowStart(messages) {
   if (!Array.isArray(messages)) return 0;
   for (let i = messages.length - 1; i >= 0; i -= 1) {
@@ -67,10 +75,10 @@ function trailingIdentical(calls, allowlist) {
 }
 
 export function checkHistoryLoop(messages, settings) {
-  const threshold = settings.loopThreshold ?? 3;
+  const threshold = loopThresholdOf(settings);
   if (!threshold) return { blocked: false, count: 0 };
   const calls = recentAssistantCalls(messages);
-  const trail = trailingIdentical(calls, settings.loopAllowlist);
+  const trail = trailingIdentical(calls, settings?.loopAllowlist);
   if (trail.count >= threshold) {
     return { blocked: true, count: trail.count, message: blockedMessage(trail.count) };
   }
@@ -84,14 +92,14 @@ export function extractResponseToolCalls(response) {
 }
 
 export function checkResponseLoop(messages, response, settings) {
-  const threshold = settings.loopThreshold ?? 3;
+  const threshold = loopThresholdOf(settings);
   if (!threshold) return { blocked: false };
   const incoming = extractResponseToolCalls(response);
   if (!incoming.length) return { blocked: false };
   const history = recentAssistantCalls(messages);
   for (const call of incoming) {
     const name = call?.function?.name || call?.name || "";
-    if (allowlisted(name, settings.loopAllowlist)) continue;
+    if (allowlisted(name, settings?.loopAllowlist)) continue;
     const fingerprint = fingerprintToolCall(call);
     let count = 1;
     for (let i = history.length - 1; i >= 0; i -= 1) {

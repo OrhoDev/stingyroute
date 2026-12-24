@@ -1,5 +1,5 @@
 import { resolveApiKey } from "./config.js";
-import { requestUpstream, readStream } from "./adapters/http.js";
+import { requestUpstream, readStream, isOpenRouterUrl } from "./adapters/http.js";
 import { loadState, reconcileRecentCost } from "./state.js";
 
 const MAX_PENDING = 50;
@@ -43,6 +43,7 @@ function sleep(ms) {
 let openRouterHost = "openrouter.ai";
 
 function isOpenRouterProvider(provider) {
+  if (isOpenRouterUrl(provider?.baseUrl)) return true;
   try {
     return new URL(String(provider?.baseUrl || "")).hostname === openRouterHost;
   } catch {

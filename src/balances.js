@@ -1,5 +1,5 @@
 import { resolveApiKey } from "./config.js";
-import { requestUpstream, readStream } from "./adapters/http.js";
+import { requestUpstream, readStream, isOpenRouterUrl } from "./adapters/http.js";
 
 const CACHE_MS = 60_000;
 let cache = { at: 0, payload: null };
@@ -27,6 +27,7 @@ export function invalidateBalanceCache() {
 function openRouterProvider(config) {
   return (config.providers || []).find((provider) => {
     if (!provider || provider.enabled === false) return false;
+    if (isOpenRouterUrl(provider.baseUrl)) return true;
     try {
       return new URL(String(provider.baseUrl || "")).hostname === openRouterHost;
     } catch {

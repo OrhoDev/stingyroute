@@ -189,7 +189,7 @@
           <div class="cfg-grid" style="margin-top:12px">
             <div class="cfg-field"><label for="profileCompression">compression</label><select id="profileCompression"></select></div>
             <div class="cfg-field"><label for="profileOutputStyle">outputStyle</label><select id="profileOutputStyle"></select></div>
-            <div class="cfg-field"><label for="profileBudget">dailyBudgetUsd</label><input id="profileBudget" type="number" min="0" step="0.01" /></div>
+            <div class="cfg-field"><label for="profileBudget">dailyBudgetUsd</label><input id="profileBudget" type="number" min="0" step="0.01" placeholder="default" /></div>
             <div class="cfg-field"><label for="profileMaxCost">maxRequestCostUsd</label><input id="profileMaxCost" type="number" min="0" step="0.0001" placeholder="off" /></div>
             <div class="cfg-field"><label for="profileReasoning">defaultReasoningEffort</label><select id="profileReasoning"></select></div>
             <label class="cfg-check"><input id="profileVision" type="checkbox" /> requireVision</label>
@@ -480,7 +480,8 @@
       if (!profile) return;
       profile.compression = document.getElementById("profileCompression").value;
       profile.outputStyle = document.getElementById("profileOutputStyle").value;
-      profile.dailyBudgetUsd = Number(document.getElementById("profileBudget").value);
+      const profileBudget = document.getElementById("profileBudget").value;
+      profile.dailyBudgetUsd = profileBudget === "" ? null : Number(profileBudget);
       const profileCap = document.getElementById("profileMaxCost").value;
       profile.maxRequestCostUsd = profileCap === "" ? null : Number(profileCap);
       const effort = document.getElementById("profileReasoning").value;
@@ -579,7 +580,7 @@
       fillSelect(document.getElementById("profileCompression"), ["off", "light", "aggressive"], profile.compression || "off");
       fillSelect(document.getElementById("profileOutputStyle"), ["off", "terse", "caveman", "minimal-code"], profile.outputStyle || "off");
       fillSelect(document.getElementById("profileReasoning"), ["none", "low", "medium", "high"], profile.defaultReasoningEffort || "none");
-      document.getElementById("profileBudget").value = profile.dailyBudgetUsd ?? 0;
+      document.getElementById("profileBudget").value = profile.dailyBudgetUsd ?? "";
       document.getElementById("profileMaxCost").value = profile.maxRequestCostUsd == null ? "" : String(profile.maxRequestCostUsd);
       document.getElementById("profileVision").checked = Boolean(profile.requireVision);
       document.getElementById("profileTraining").checked = Boolean(profile.excludeTrainingFree);

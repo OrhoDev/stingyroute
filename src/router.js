@@ -19,7 +19,7 @@ import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./opt
 import { DESCRIBE_PROMPT, rawVisionRequested } from "./image-cache.js";
 import { maybeReconcileOpenRouterCost } from "./reconcile.js";
 import { callOpenAI, prepareOpenAIBody, parseUsage, captureThoughtSignaturesFromResponse, isThoughtSignatureError, normalizeOpenAIJson, normalizeOpenAISse } from "./adapters/openai.js";
-import { callGemini, geminiToOpenAI, geminiChunkToOpenAI } from "./adapters/gemini.js";
+import { callGemini, geminiToOpenAI, geminiChunkToOpenAI, convertGeminiSseOnce as convertGeminiSseOnceNative } from "./adapters/gemini.js";
 import { callAnthropic, anthropicToOpenAI, anthropicSseToOpenAIChunks } from "./adapters/anthropic-up.js";
 import {
   readStream,
@@ -73,6 +73,7 @@ function matchPassthrough(config, model, profile, headers) {
     const providerId = model.slice(0, slash);
     const remainder = model.slice(slash + 1);
     if (remainder && Object.hasOwn(byId, providerId) && byId[providerId].enabled !== false) {
+      if (isRejectedFreeWildcard(byId[providerId], remainder)) return null;
       return { providers: [byId[providerId]], forwardModel: remainder, match: "provider" };
     }
   }
@@ -95,14 +96,41 @@ function matchPassthrough(config, model, profile, headers) {
   if (prefixed.length) {
     const upgraded = upgradeNonFreePrefixMatch(config, model, prefixed, routingMode);
     if (upgraded) return upgraded;
-    return { providers: orderMatchedProviders(prefixed, routingMode), forwardModel: model, match: "prefix" };
+    if (prefixed.some((provider) => isForwardedModelFree(provider, model))) {
+      return { providers: orderMatchedProviders(prefixed, routingMode), forwardModel: model, match: "prefix" };
+    }
+    // A free prefix hit that is not free for this model must not be forwarded.
+    // free-only still matches so skipReason can 429; otherwise unknown models 404.
+    if (routingMode === "free-only") {
+      const freePrefixed = prefixed.filter((provider) => provider.isFree === true);
+      if (freePrefixed.length) {
+        return { providers: orderMatchedProviders(freePrefixed, routingMode), forwardModel: model, match: "prefix" };
+      }
+    }
+    return null;
   }
 
+  const freeSuffix = matchFreeSuffixSlash(config, model, routingMode);
+  if (freeSuffix) return freeSuffix;
   const mapped = matchVendorPassthrough(config, model, routingMode);
   if (mapped) return mapped;
   const cached = matchOpenRouterCache(config, model, routingMode);
   if (cached) return cached;
   return null;
+}
+
+function isRejectedFreeWildcard(provider, forwardedModel) {
+  if (provider?.isFree !== true) return false;
+  const model = String(forwardedModel || "");
+  return model === "*" || model === "*/*";
+}
+
+function matchFreeSuffixSlash(config, model, routingMode) {
+  if (!String(model || "").includes("/") || !String(model).endsWith(":free")) return null;
+  if (/:online(?=:|$)/i.test(model)) return null;
+  const matched = enabledProviders(config).filter((provider) => provider.isFree === true && honorsFreeSuffix(provider));
+  if (!matched.length) return null;
+  return { providers: orderMatchedProviders(matched, routingMode), forwardModel: model, match: "free-suffix" };
 }
 
 function paidCatalogProviders(config) {
@@ -230,7 +258,9 @@ export function isForwardedModelFree(provider, forwardedModel) {
   if (Array.isArray(provider.freeModels) && provider.freeModels.includes(model)) return true;
   // The :online variant adds a billed web search, even on a :free model.
   if (/:online(?=:|$)/i.test(model)) return false;
-  if (model.endsWith(":free") && honorsFreeSuffix(provider)) return true;
+  if (model === "*" || model === "*/*") return false;
+  // Invented :free suffixes are paid unless the provider opts into arbitrary suffixes.
+  if (model.endsWith(":free") && honorsFreeSuffix(provider) && provider.allowArbitraryFreeSuffix === true) return true;
   return false;
 }
 
@@ -272,6 +302,9 @@ export function resolveRoute(config, body, headers = {}) {
 
   const matched = matchPassthrough(config, model, profile, headers);
   if (matched) {
+    if (matched.providers.some((provider) => isRejectedFreeWildcard(provider, matched.forwardModel))) {
+      return { error: unknownModelError(rawModel || model), rawModel };
+    }
     const freeSlug = matched.forwardModel.endsWith(":free");
     const providers = freeSlug ? matched.providers.filter((provider) => provider.isFree === true) : matched.providers;
     return {
@@ -315,13 +348,23 @@ export function cliffMultipliers(provider, inputTokens) {
   };
 }
 
+function finiteNonNeg(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return n;
+}
+
+function truthyByok(value) {
+  return value === true || (typeof value === "string" && value.trim().toLowerCase() === "true");
+}
+
 export function billedUsageParts(usage = {}) {
-  const cached = usage.cached || 0;
-  const cacheWrite = usage.cacheWrite || 0;
-  const prompt = usage.prompt || 0;
+  const cached = finiteNonNeg(usage.cached);
+  const cacheWrite = finiteNonNeg(usage.cacheWrite);
+  const prompt = finiteNonNeg(usage.prompt);
   const uncached = usage.promptIncludesCached === false ? prompt : Math.max(0, prompt - cached);
   const promptTokens = usage.promptIncludesCached === false ? uncached + cached + cacheWrite : prompt;
-  return { uncached, cached, cacheWrite, completion: usage.completion || 0, promptTokens };
+  return { uncached, cached, cacheWrite, completion: finiteNonNeg(usage.completion), promptTokens };
 }
 
 export function cacheRoi(provider, usage) {
@@ -392,16 +435,22 @@ export function estimateTokenCost(provider, usage) {
   return (parts.uncached * inputRate + parts.cached * cachedRate + parts.cacheWrite * writeRate + parts.completion * outputRate) / 1_000_000;
 }
 
+function safeCostUsd(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return n;
+}
+
 export function resolveCost(provider, usage = {}) {
   const reported = usage?.cost;
-  const byok = usage?.is_byok === true || usage?.isByok === true;
+  const byok = truthyByok(usage?.is_byok) || truthyByok(usage?.isByok);
   if (!byok && typeof reported === "number" && Number.isFinite(reported) && reported >= 0) {
     return { costUsd: reported, costSource: "reported" };
   }
   if (unknownPaidPassthrough(provider)) {
-    return { costUsd: estimateTokenCost(provider, usage), costSource: "estimated_unknown_model" };
+    return { costUsd: safeCostUsd(estimateTokenCost(provider, usage)), costSource: "estimated_unknown_model" };
   }
-  return { costUsd: estimateTokenCost(provider, usage), costSource: "estimated" };
+  return { costUsd: safeCostUsd(estimateTokenCost(provider, usage)), costSource: "estimated" };
 }
 
 export function computeCost(provider, usage) {
@@ -429,6 +478,8 @@ export function effectiveRoutingMode(config, profile, headers = {}, options = {}
   const parentMode = sidecar ? options.parentRoutingMode || "" : "";
   // A paid-only request must not send its images to free vision, whatever the vision profile says.
   if (parentMode === "paid-only" && config?.settings?.allowFreeVisionSidecarOnPaidOnly !== true) return "paid-only";
+  // Global paid-only overrides a free-only profile. Header free-only stays highest priority.
+  if (globalMode === "paid-only" && !sidecar) return "paid-only";
   if (profileMode === "free-only") return "free-only";
   if (sidecar) {
     if (config?.settings?.allowFreeVisionSidecar === false) return "paid-only";
@@ -466,7 +517,8 @@ export function skipReason(provider, ctx) {
   if (ctx.hasImages && !provider.supportsVision && !sidecarVisionPending(ctx.profile, ctx.headers)) return "vision";
   if (ctx.hasTools && !provider.supportsTools) return "tools";
   if (ctx.profile.excludeTrainingFree && provider.isFree && provider.mayLogOrTrain) return "training";
-  if (provider.maxBodyBytes && ctx.bodyBytes > provider.maxBodyBytes) return "max-body";
+  const deferBodyForSidecar = sidecarVisionPending(ctx.profile, ctx.headers) && !provider.supportsVision;
+  if (!deferBodyForSidecar && provider.maxBodyBytes && ctx.bodyBytes > provider.maxBodyBytes) return "max-body";
   const state = ctx.state;
   const key = quotaKey(provider);
   const bucket = quotaBucket(state, key, provider.resetUtcHour ?? 0, ctx.now);
@@ -588,32 +640,26 @@ export function iterateSse(text) {
     .map(parseSseBlock);
 }
 
+const GEMINI_SSE_CACHE_MAX = 32;
+const geminiSseConversions = new Map();
+
+function convertGeminiSseOnce(provider, sseText, model) {
+  const key = `${model}\0${sseText}`;
+  const cached = geminiSseConversions.get(key);
+  if (cached) return cached;
+  const converted = convertGeminiSseOnceNative(sseText, model, provider);
+  geminiSseConversions.set(key, converted);
+  while (geminiSseConversions.size > GEMINI_SSE_CACHE_MAX) {
+    const oldest = geminiSseConversions.keys().next().value;
+    geminiSseConversions.delete(oldest);
+  }
+  return converted;
+}
+
 function sseToOpenAIResponse(provider, sseText, model) {
   const events = iterateSse(sseText);
   if (provider.dialect === "gemini") {
-    let last = null;
-    const state = {};
-    const toolCalls = [];
-    let content = "";
-    for (const event of events) {
-      if (!event.data || event.data === "[DONE]") continue;
-      try {
-        last = JSON.parse(event.data);
-        const chunk = geminiChunkToOpenAI(last, model, state);
-        if (chunk.choices[0].delta.content) content += chunk.choices[0].delta.content;
-        if (chunk.choices[0].delta.tool_calls) toolCalls.push(...chunk.choices[0].delta.tool_calls);
-      } catch {
-        // ignore malformed keepalive
-      }
-    }
-    const openai = geminiToOpenAI(last || {}, model);
-    if (content) openai.choices[0].message.content = content;
-    if (toolCalls.length) {
-      openai.choices[0].message.tool_calls = toolCalls;
-      openai.choices[0].finish_reason = "tool_calls";
-    }
-    captureThoughtSignaturesFromResponse(openai, provider);
-    return openai;
+    return convertGeminiSseOnce(provider, sseText, model).assembled;
   }
   if (provider.dialect === "anthropic") {
     const state = { usage: { prompt_tokens: 0, completion_tokens: 0, cached: 0 } };
@@ -949,18 +995,19 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     const budgetHit = skipped.some((s) => s.reason === "budget");
     const costHit = skipped.some((s) => s.reason === "max-request-cost");
     const freeOnlyHit = freeOnly && skipped.some((s) => s.reason === "free_only" || s.reason === "paid");
+    const freeSlugHit = skipped.some((s) => s.reason === "free_slug_paid");
     const error = {
-      status: budgetHit || costHit || freeOnlyHit ? 429 : 503,
+      status: budgetHit || costHit || freeOnlyHit || freeSlugHit ? 429 : 503,
       json: {
         error: {
           message: costHit
             ? "max_request_cost_exceeded: uncached worst-case input cost exceeds maxRequestCostUsd and no cheaper provider is available."
             : budgetHit
               ? "Daily paid budget exceeded and no free provider is available."
-              : freeOnlyHit
+              : freeOnlyHit || freeSlugHit
                 ? "No free provider is available and paid providers are disabled for this request."
                 : "No eligible provider is available for this request.",
-          type: costHit ? "max_request_cost_exceeded" : budgetHit ? "budget_exceeded" : freeOnlyHit ? "free_only" : "no_provider",
+          type: costHit ? "max_request_cost_exceeded" : budgetHit ? "budget_exceeded" : freeOnlyHit || freeSlugHit ? "free_only" : "no_provider",
           skipped,
         },
       },
@@ -1211,7 +1258,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           sseText,
           upstream: replayText(sseText),
           dialect: provider.dialect,
-          convertChunk: (event, sseState) => convertStreamEvent(provider, event, provider.model, sseState),
+          convertChunk: (event, sseState) => convertStreamEvent(provider, event, provider.model, sseState, sseText),
           skipReasons: skipped,
           failovers,
           route: routePath(profile.waterfall, skipped, failovers, provider.id),
@@ -1412,7 +1459,13 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
   };
 }
 
-function convertStreamEvent(provider, event, model, sseState) {
+function convertStreamEvent(provider, event, model, sseState, sseText) {
+  if (provider.dialect === "gemini" && sseText != null) {
+    const converted = convertGeminiSseOnce(provider, sseText, model);
+    const index = sseState.geminiIndex || 0;
+    sseState.geminiIndex = index + 1;
+    return converted.chunks[index] ?? null;
+  }
   if (!event.data || event.data === "[DONE]") return event.data === "[DONE]" ? { done: true } : null;
   try {
     const parsed = JSON.parse(event.data);
