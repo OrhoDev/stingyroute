@@ -16,11 +16,11 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "https://origin.cursor.com/git/orho/stingyroute"
+    "url": "https://github.com/OrhoDev/stingyroute"
   },
-  "homepage": "https://origin.cursor.com/git/orho/stingyroute",
+  "homepage": "https://github.com/OrhoDev/stingyroute",
   "bugs": {
-    "url": "https://origin.cursor.com/git/orho/stingyroute"
+    "url": "https://github.com/OrhoDev/stingyroute/issues"
   },
   "files": [
     "bin",

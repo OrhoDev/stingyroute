@@ -175,7 +175,7 @@ function authRequired(config, pathname) {
   const key = config.runtime.proxyApiKey;
   if (!key) return false;
   if (scopedApiPath(pathname)) return true;
-  if (config.runtime.tunnel && (pathname === "/" || pathname === "/health" || pathname === "/api/balances")) return true;
+  if (config.runtime.tunnel && (pathname === "/" || pathname === "/dashboard.html" || pathname === "/health" || pathname === "/api/balances")) return true;
   if (!bindIsLoopback(config.runtime.host) && (
     pathname === "/"
     || pathname === "/dashboard.html"
