@@ -204,4 +204,26 @@ describe("working-memory sweep", () => {
     assert.match(swept.messages[4].content, /Superseded by later identical call/);
     assert.match(swept.messages[6].content, /^contents of a\.js/);
   });
+
+  it("skips blob writes during sizing and keeps image parts when replacing older output", () => {
+    const before = fs.readdirSync(blobDir);
+    const messages = [
+      { role: "user", content: "go" },
+      call("c1", "read_file", { path: "a.png" }),
+      tool("c1", [{ type: "text", text: "old image" }, { type: "image_url", image_url: { url: "data:image/png;base64,AAAA" } }]),
+      call("c2", "read_file", { path: "a.png" }),
+      tool("c2", "new image"),
+      tool("c3", "recent-a"),
+      tool("c4", "recent-b"),
+    ];
+    const sized = sweepWorkingMemory(messages, { blobDir, keepRecentToolMessages: 1, writeBlobs: false });
+    assert.deepEqual(fs.readdirSync(blobDir), before);
+    assert.match(JSON.stringify(sized.messages[2].content), /blob:sizing/);
+    const swept = sweepWorkingMemory(messages, { blobDir, keepRecentToolMessages: 1 });
+    assert.equal(Array.isArray(swept.messages[2].content), true);
+    assert.equal(swept.messages[2].content.some((part) => part.type === "image_url"), true);
+    assert.match(swept.messages[2].content[0].text, /Superseded by later identical call/);
+    const empty = sweepWorkingMemory(null, { blobDir, writeBlobs: false });
+    assert.equal(empty.messages, null);
+  });
 });

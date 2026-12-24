@@ -249,8 +249,9 @@ export async function fetchClean(url, { maxChars = 10000, config = loadMcpConfig
     }
     const raw = await readNodeBody(res, MAX_FETCH_BYTES);
     const cap = Math.min(24000, Math.max(1, Number(maxChars) || 10000));
+    const detected = detectClipKind(raw);
     const optimized = optimizeText(raw, {
-      contentKind: "dom",
+      contentKind: detected === "dom" || detected === "json" ? detected : "generic",
       compression: "aggressive",
       redact: true,
       maxChars: cap,
@@ -324,18 +325,48 @@ function reviewTarget(target, filePath) {
   throw new Error('review_local target must be "git-diff", "git-staged", or "file"');
 }
 
+// Resolve symlinks in the part of the path that exists, so a workspace reached
+// through a symlinked directory (macOS /var -> /private/var) compares equal to its real path.
+function realpathNearest(target) {
+  let current = path.resolve(target);
+  const tail = [];
+  for (;;) {
+    try {
+      return path.join(fs.realpathSync(current), ...tail);
+    } catch {
+      const parent = path.dirname(current);
+      if (parent === current) return path.resolve(target);
+      tail.unshift(path.basename(current));
+      current = parent;
+    }
+  }
+}
+
 function pathEscapesRoot(rootReal, candidate) {
   const relative = path.relative(rootReal, candidate);
   return relative === ".." || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative);
 }
 
-function looksSensitiveReviewPath(filePath) {
+function stripNtfsStreamSuffix(name) {
+  let base = String(name || "");
+  base = base.replace(/:{1,2}\$DATA$/i, "");
+  const colon = base.lastIndexOf(":");
+  if (colon >= 0) base = base.slice(0, colon);
+  return base;
+}
+
+export function looksSensitiveReviewPath(filePath) {
   const parts = String(filePath || "").split(/[\\/]+/).filter(Boolean);
   for (const part of parts) {
-    const lower = part.toLowerCase();
+    const stripped = stripNtfsStreamSuffix(part);
+    if (stripped.includes(":")) return true;
+    const lower = stripped.toLowerCase();
     if (lower === ".git" || lower === "blobs") return true;
   }
-  const base = (parts[parts.length - 1] || "").toLowerCase();
+  const rawBase = parts[parts.length - 1] || "";
+  const strippedBase = stripNtfsStreamSuffix(rawBase);
+  if (strippedBase.includes(":")) return true;
+  const base = strippedBase.toLowerCase();
   if (base === ".env" || base.startsWith(".env.")) return true;
   if (base.endsWith(".pem") || base.endsWith(".key")) return true;
   if (base === "credentials.json" || base === ".npmrc" || base === ".netrc") return true;
@@ -530,7 +561,7 @@ function loadReviewFile(filePath) {
   } catch {
     throw new Error("review_local could not resolve workspace");
   }
-  const requested = path.resolve(raw);
+  const requested = realpathNearest(raw);
   const rootResolved = path.resolve(process.cwd());
   if (pathEscapesRoot(rootResolved, requested) && pathEscapesRoot(rootReal, requested)) {
     throw new Error("review_local path escapes workspace");
@@ -712,6 +743,7 @@ export function readBlobSlice({ id, offset = 0, limit = 4000 }, config = loadMcp
   if (pathEscapesRoot(blobDirReal, fileReal)) throw new Error("read_blob path rejected");
   const realStat = fs.lstatSync(fileReal);
   if (realStat.isSymbolicLink() || !realStat.isFile()) throw new Error("read_blob path rejected");
+  if (Number(realStat.nlink) !== 1) throw new Error("read_blob path rejected");
   let text;
   try {
     text = fs.readFileSync(fileReal, "utf8");
@@ -719,6 +751,8 @@ export function readBlobSlice({ id, offset = 0, limit = 4000 }, config = loadMcp
     if (err && err.code === "ENOENT") throw new Error("blob not found");
     throw new Error("read_blob path rejected");
   }
+  const digest = sha256Hex(text).slice(0, 16);
+  if (digest !== id) throw new Error("read_blob path rejected");
   const start = Math.max(0, Number(offset) || 0);
   const size = Math.min(20000, Math.max(1, Number(limit) || 4000));
   const slice = text.slice(start, start + size);

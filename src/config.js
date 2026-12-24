@@ -77,6 +77,34 @@ export function builtInFreeProfile(auto) {
 const PASSTHROUGH_COMPRESSION = new Set(["off", "light", "aggressive"]);
 const PASSTHROUGH_OUTPUT_STYLES = new Set(["off", "terse"]);
 const UNSAFE_MAP_KEYS = new Set(["__proto__", "constructor", "prototype", "*", "*/*"]);
+const UNSAFE_OBJECT_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isUnsafeObjectKey(key) {
+  return UNSAFE_OBJECT_KEYS.has(key);
+}
+
+function rejectUnsafeKeys(value, label) {
+  if (!value || typeof value !== "object") return;
+  if (Array.isArray(value)) {
+    for (const item of value) rejectUnsafeKeys(item, label);
+    return;
+  }
+  for (const key of Object.getOwnPropertyNames(value)) {
+    if (isUnsafeObjectKey(key)) throw new Error(`${label} contains a forbidden key`);
+    rejectUnsafeKeys(value[key], label);
+  }
+}
+
+function stripUnsafeKeys(value) {
+  if (!value || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.map((item) => stripUnsafeKeys(item));
+  const out = {};
+  for (const key of Object.keys(value)) {
+    if (isUnsafeObjectKey(key)) continue;
+    out[key] = stripUnsafeKeys(value[key]);
+  }
+  return out;
+}
 
 function isOpenRouterProvider(provider) {
   return isOpenRouterUrl(provider?.baseUrl);
@@ -263,7 +291,10 @@ export function applyInitProviderSelection(example, keys = {}, { enableOllama = 
 }
 
 export function validateConfig(raw) {
-  if (!raw || typeof raw !== "object") throw new Error("providers.json must be an object");
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("providers.json must be an object");
+  if (raw.settings && typeof raw.settings === "object" && !Array.isArray(raw.settings)) {
+    raw.settings = stripUnsafeKeys(raw.settings);
+  }
   const settings = { ...DEFAULT_SETTINGS, ...(raw.settings || {}) };
   if (!["free-only", "always", "off"].includes(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');
@@ -275,6 +306,9 @@ export function validateConfig(raw) {
     if (settings[key] != null && (!Number.isFinite(Number(settings[key])) || Number(settings[key]) < 0)) {
       throw new Error(`settings.${key} must be a non-negative number`);
     }
+  }
+  if (settings.loopThreshold != null && Number(settings.loopThreshold) < 1) {
+    throw new Error("settings.loopThreshold must be at least 1");
   }
   if (settings.loopAllowlist != null && (!Array.isArray(settings.loopAllowlist) || settings.loopAllowlist.some((item) => typeof item !== "string"))) {
     throw new Error("settings.loopAllowlist must be an array of strings");
@@ -330,6 +364,12 @@ export function validateConfig(raw) {
     if (!provider?.id) throw new Error("each provider needs an id");
     if (ids.has(provider.id)) throw new Error(`duplicate provider id: ${provider.id}`);
     ids.add(provider.id);
+    if (Object.prototype.hasOwnProperty.call(provider, "enabled") && typeof provider.enabled !== "boolean") {
+      throw new Error(`provider ${provider.id} enabled must be a boolean`);
+    }
+    if (Object.prototype.hasOwnProperty.call(provider, "isFree") && typeof provider.isFree !== "boolean") {
+      throw new Error(`provider ${provider.id} isFree must be a boolean`);
+    }
     if (!["openai", "gemini", "anthropic"].includes(provider.dialect)) {
       throw new Error(`provider ${provider.id} has invalid dialect`);
     }
@@ -371,6 +411,15 @@ export function validateConfig(raw) {
     if (provider.freeSuffix != null && typeof provider.freeSuffix !== "boolean") {
       throw new Error(`provider ${provider.id} freeSuffix must be a boolean`);
     }
+    // A paid provider without prices would record $0 and never reach the daily budget.
+    if (provider.isFree !== true) {
+      for (const field of ["inputCostPer1M", "outputCostPer1M"]) {
+        const value = provider[field];
+        if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+          throw new Error(`paid provider ${provider.id} needs a non-negative ${field}`);
+        }
+      }
+    }
     validatePassthroughPrefixMap(provider);
     if (
       provider.passthroughPrefixMap == null
@@ -392,6 +441,9 @@ export function validateConfig(raw) {
   }
   if (!Object.hasOwn(raw.profiles, "free")) {
     raw.profiles.free = builtInFreeProfile(raw.profiles.auto);
+  }
+  for (const name of Object.getOwnPropertyNames(raw.profiles)) {
+    if (isUnsafeObjectKey(name)) throw new Error(`invalid profile id: ${name}`);
   }
   for (const [name, profile] of Object.entries(raw.profiles)) {
     if (!Array.isArray(profile.waterfall) || profile.waterfall.length === 0) {
@@ -416,7 +468,13 @@ export function validateConfig(raw) {
     if (!ROUTING_MODES.has(profile.routingMode)) {
       throw new Error(`profile ${name} routingMode must be "free-first", "free-only", or "paid-only"`);
     }
+    // A non-numeric budget compares as NaN and silently disables the cap.
+    if (profile.dailyBudgetUsd != null) profile.dailyBudgetUsd = nonNegative(profile.dailyBudgetUsd, `profile ${name} dailyBudgetUsd`);
+    if (profile.maxRequestCostUsd !== undefined) {
+      profile.maxRequestCostUsd = nonNegative(profile.maxRequestCostUsd, `profile ${name} maxRequestCostUsd`, { allowNull: true });
+    }
   }
+  settings.maxRequestCostUsd = nonNegative(settings.maxRequestCostUsd, "settings.maxRequestCostUsd", { allowNull: true });
   return { settings, profiles: raw.profiles, providers: raw.providers };
 }
 
@@ -468,7 +526,14 @@ export function renameWithRetry(tmp, file) {
 export function atomicWriteFile(file, contents, { mode = 0o600 } = {}) {
   // Write through a symlink so the link survives and its target receives the change.
   try {
-    if (fs.lstatSync(file).isSymbolicLink()) file = fs.realpathSync(file);
+    const stat = fs.lstatSync(file);
+    if (stat.isSymbolicLink()) file = fs.realpathSync(file);
+    else if (stat.nlink > 1) {
+      // Rename would split the hard link, so write through the existing inode.
+      fs.writeFileSync(file, contents, { encoding: "utf8", mode });
+      restrictFile(file);
+      return;
+    }
   } catch (err) {
     if (err.code !== "ENOENT") throw err;
   }
@@ -562,9 +627,15 @@ export function applyConfig(live, next) {
 }
 
 export function mergeEditableConfig(live, payload) {
-  if (!payload || typeof payload !== "object") throw new Error("config payload must be an object");
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) throw new Error("config payload must be an object");
   const secretPath = walkSecretKeys(payload);
   if (secretPath) throw new Error(`secret field is not allowed: ${secretPath}`);
+  if (payload.settings != null) {
+    if (typeof payload.settings !== "object" || Array.isArray(payload.settings)) {
+      throw new Error("settings must be an object");
+    }
+    rejectUnsafeKeys(payload.settings, "settings");
+  }
 
   const settings = { ...live.settings, ...(payload.settings || {}) };
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
@@ -594,6 +665,12 @@ export function mergeEditableConfig(live, payload) {
   settings.imageCacheMaxEntries = nonNegative(settings.imageCacheMaxEntries ?? 500, "settings.imageCacheMaxEntries");
   settings.compactAtTokens = nonNegative(settings.compactAtTokens ?? 80000, "settings.compactAtTokens");
   settings.visionSidecarProfile = String(settings.visionSidecarProfile || "cheap-vision");
+  if (payload.settings && Object.prototype.hasOwnProperty.call(payload.settings, "reconcileOpenRouterCosts")) {
+    requireBoolean(payload.settings.reconcileOpenRouterCosts, "settings.reconcileOpenRouterCosts");
+  }
+  if (settings.reconcileOpenRouterCosts != null && typeof settings.reconcileOpenRouterCosts !== "boolean") {
+    throw new Error("settings.reconcileOpenRouterCosts must be a boolean");
+  }
   settings.reconcileOpenRouterCosts = settings.reconcileOpenRouterCosts !== false;
   if (payload.settings && Object.prototype.hasOwnProperty.call(payload.settings, "globalFreeTierMode")) {
     if (payload.settings.globalFreeTierMode == null || payload.settings.globalFreeTierMode === "") {
@@ -700,8 +777,11 @@ export function mergeEditableConfig(live, payload) {
   if (!incomingProfiles.auto) throw new Error("profiles.auto is required");
   const ids = new Set(providers.map((provider) => provider.id));
   const profiles = {};
+  for (const name of Object.getOwnPropertyNames(incomingProfiles)) {
+    if (isUnsafeObjectKey(name)) throw new Error(`invalid profile id: ${name}`);
+  }
   for (const [name, profile] of Object.entries(incomingProfiles)) {
-    if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/.test(name)) throw new Error(`invalid profile id: ${name}`);
+    if (isUnsafeObjectKey(name) || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,47}$/.test(name)) throw new Error(`invalid profile id: ${name}`);
     const current = live.profiles[name] || {};
     const next = { ...current, ...profile };
     if (!COMPRESSION.has(next.compression || "off")) throw new Error(`profile ${name} has invalid compression`);

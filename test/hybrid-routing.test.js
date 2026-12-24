@@ -349,7 +349,7 @@ describe("hybrid routing", () => {
         passthroughRouting: true,
       },
       profiles: { auto: { compression: "off", outputStyle: "off", waterfall: ["paid"], dailyBudgetUsd: 1 } },
-      providers: [{ id: "paid", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", enabled: true, modelPrefixes: [] }],
+      providers: [{ id: "paid", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", enabled: true, modelPrefixes: [], inputCostPer1M: 1, outputCostPer1M: 1 }],
       runtime: { dailyBudgetDefault: 1 },
     };
     assert.throws(() => mergeEditableConfig(live, { settings: { unknownModelBehavior: "maybe" } }), /unknownModelBehavior/);
@@ -620,7 +620,7 @@ describe("hybrid routing", () => {
     const base = {
       settings: { historyTruncation: "off", passthroughCompression: "light", passthroughOutputStyle: "off" },
       profiles: { auto: { waterfall: ["paid"], outputStyle: "off" } },
-      providers: [{ id: "paid", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", enabled: true }],
+      providers: [{ id: "paid", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", enabled: true, inputCostPer1M: 1, outputCostPer1M: 1 }],
     };
     assert.throws(() => validateConfig({
       ...base,
@@ -670,8 +670,8 @@ describe("hybrid routing", () => {
       },
       providers: [
         { id: "gemini-free", dialect: "openai", baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai", model: "gemini-3.5-flash-lite", isFree: true, enabled: true },
-        { id: "openrouter-paid", dialect: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "deepseek/deepseek-v4-flash", isFree: false, enabled: true },
-        { id: "anthropic-paid", dialect: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", isFree: false, enabled: false },
+        { id: "openrouter-paid", dialect: "openai", baseUrl: "https://openrouter.ai/api/v1", model: "deepseek/deepseek-v4-flash", isFree: false, enabled: true, inputCostPer1M: 1, outputCostPer1M: 1 },
+        { id: "anthropic-paid", dialect: "anthropic", baseUrl: "https://api.anthropic.com", model: "claude-sonnet-4-5", isFree: false, enabled: false, inputCostPer1M: 1, outputCostPer1M: 1 },
       ],
     };
     const validated = validateConfig(old);

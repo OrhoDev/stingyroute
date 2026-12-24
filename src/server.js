@@ -115,7 +115,12 @@ export function parseHostHeader(hostHeader) {
     return raw.slice(1, end);
   }
   const colon = raw.lastIndexOf(":");
-  if (colon !== -1 && raw.indexOf(":") === colon) return raw.slice(0, colon);
+  if (colon !== -1 && raw.indexOf(":") === colon) {
+    const rest = raw.slice(colon);
+    if (!/^:\d+$/.test(rest)) return "";
+    return raw.slice(0, colon);
+  }
+  if (raw.includes(":") && !/^[0-9a-f:.]+$/.test(raw)) return "";
   return raw;
 }
 
@@ -175,7 +180,13 @@ function authRequired(config, pathname) {
   const key = config.runtime.proxyApiKey;
   if (!key) return false;
   if (scopedApiPath(pathname)) return true;
-  if (config.runtime.tunnel && (pathname === "/" || pathname === "/dashboard.html" || pathname === "/health" || pathname === "/api/balances")) return true;
+  if (config.runtime.tunnel && (
+    pathname === "/"
+    || pathname === "/dashboard.html"
+    || Boolean(STATIC_ASSETS[pathname])
+    || pathname === "/health"
+    || pathname === "/api/balances"
+  )) return true;
   if (!bindIsLoopback(config.runtime.host) && (
     pathname === "/"
     || pathname === "/dashboard.html"
@@ -738,6 +749,9 @@ async function handleProxyRequest(req, res, config) {
             parsed = JSON.parse(raw || "{}");
           } catch {
             return json(res, 400, { error: { message: "Malformed JSON body" } });
+          }
+          if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+            return json(res, 400, { error: { message: "Request body must be a JSON object" } });
           }
           try {
             const saved = saveLiveConfig(config, parsed);

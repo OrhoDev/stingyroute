@@ -109,6 +109,48 @@ describe("hooks", () => {
     assert.doesNotMatch(cleaned.stdout, /sk-abcdefghijklmnop/);
   });
 
+  it("redacts nested hook secrets outside the known text fields", () => {
+    const secret = "sk-abcdefghijklmnopqrstuvwxyz";
+    const claude = handleHookEvent({
+      target: "claude",
+      event: "post-tool",
+      payload: {
+        tool_name: "Bash",
+        tool_response: {
+          stdout: `token ${secret} ${"ok ".repeat(80)}`,
+          nested: { token: secret },
+          extra: [{ secret }],
+          empty: null,
+        },
+      },
+      config,
+      persistMetrics: false,
+    });
+    const cleaned = claude.stdout.hookSpecificOutput.updatedToolOutput;
+    assert.equal(JSON.stringify(cleaned).includes(secret), false);
+    assert.equal(cleaned.nested.token, "[REDACTED_SECRET]");
+    assert.equal(cleaned.extra[0].secret, "[REDACTED_SECRET]");
+    assert.equal(cleaned.empty, null);
+
+    const cursor = handleHookEvent({
+      target: "cursor",
+      event: "post-tool",
+      payload: {
+        tool_name: "mcp_lookup",
+        tool_output: {
+          content: [
+            { type: "text", text: `token ${secret} ${"ok ".repeat(80)}` },
+            { type: "json", data: { token: secret } },
+          ],
+        },
+      },
+      config,
+      persistMetrics: false,
+    });
+    assert.equal(JSON.stringify(cursor.stdout).includes(secret), false);
+    assert.equal(cursor.stdout.updated_mcp_tool_output.content[1].data.token, "[REDACTED_SECRET]");
+  });
+
   it("emits Copilot modifiedResult camelCase output", () => {
     const html = `<html><script>${"x".repeat(300)}</script><p>Hi</p></html>`;
     const result = handleHookEvent({

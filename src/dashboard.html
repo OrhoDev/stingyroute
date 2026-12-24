@@ -98,6 +98,7 @@
     .receipt dd { margin: 0; }
     .empty { padding: 10px; color: var(--text-dim); }
     #note { min-height: 1.2em; margin: 12px 0 0; color: var(--text-muted); font-size: 13px; }
+    #note.err { color: #e7b4b4; }
     a { color: var(--text); }
     #configDrawer { margin-top: 18px; }
     #configDrawer[hidden] { display: none; }
@@ -1087,13 +1088,11 @@
         loadBalances().then(() => {
           if (latest) render(latest);
         });
-        if (note.classList.contains("err")) {
-          note.textContent = "";
-          note.className = "";
-        }
+        note.textContent = "";
+        note.className = "";
       } catch (err) {
         note.textContent = err.message;
-        note.className = "";
+        note.className = "err";
       }
     }
 

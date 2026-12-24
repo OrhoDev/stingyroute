@@ -42,6 +42,12 @@ Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/insta
 
 On 23 December 2026, a paid A/B eval on `deepseek/deepseek-v4-flash` scored 6/6 with and without compression. With compression on, it was sent 46% fewer tokens and the cost was 48% lower.
 
+## Security and billing notes
+
+- Browser `Origin` values other than localhost / `127.0.0.1` / `[::1]` get HTTP 403 on all routes. In tunnel mode, a browser Origin whose host matches the configured tunnel host (`config.runtime.tunnelHost`) is also allowed.
+- An invented `:free` suffix is free only when the provider sets `allowArbitraryFreeSuffix: true`.
+- The dashboard **Saved** figure uses the Shadow Bill baseline `SHADOW_BILL_INPUT_PER_1M` / `SHADOW_BILL_OUTPUT_PER_1M` (defaults `$0.50` input and `$2.00` output per 1M tokens).
+
 ## Docs
 
 - Website: https://orhodev.github.io/stingyroute/
