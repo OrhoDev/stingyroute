@@ -422,18 +422,102 @@ function splitGitDiffHunks(text) {
   return hunks;
 }
 
-function filterSensitiveReviewDiff(text) {
+function diffBodyLines(hunk, prefixes) {
+  const lines = [];
+  let inHunk = false;
+  for (const line of String(hunk || "").split(/\r?\n/)) {
+    if (line.startsWith("@@")) {
+      inHunk = true;
+      continue;
+    }
+    if (!inHunk || !line) continue;
+    if (prefixes.includes(line[0])) lines.push(line.slice(1));
+  }
+  return lines;
+}
+
+function normalizeSecretLine(line) {
+  return String(line || "").trim();
+}
+
+function isNonTrivialLine(line) {
+  const value = normalizeSecretLine(line);
+  if (value.length < 6) return false;
+  if (/^[{}[\]();,]+$/.test(value)) return false;
+  return true;
+}
+
+function gitOutput(args) {
+  const result = spawnSync("git", args, {
+    cwd: process.cwd(),
+    shell: false,
+    encoding: "utf8",
+    maxBuffer: 5 * 1024 * 1024,
+  });
+  if (result.error || result.status !== 0) return "";
+  return String(result.stdout || "");
+}
+
+// Lines from sensitive files that git tracks, or that exist in the working tree but are
+// untracked or ignored. A copy of an unchanged .env never shows the .env path in the diff,
+// so the dropped-section check alone cannot see it.
+function collectSensitiveFileLines(into) {
+  const listed = new Set();
+  for (const args of [
+    ["ls-files", "-z"],
+    ["ls-files", "-z", "--others", "--exclude-standard"],
+    ["ls-files", "-z", "--others", "--ignored", "--exclude-standard"],
+  ]) {
+    for (const file of gitOutput(args).split("\0")) {
+      if (file) listed.add(file);
+    }
+  }
+  for (const file of listed) {
+    if (!looksSensitiveReviewPath(file)) continue;
+    let text = "";
+    try {
+      const stat = fs.lstatSync(file);
+      if (stat.isFile() && stat.size <= REVIEW_MAX_BYTES) text = fs.readFileSync(file, "utf8");
+    } catch {
+      // Deleted from the working tree; fall back to the staged copy below.
+    }
+    if (!text) text = gitOutput(["show", ":" + file]);
+    for (const line of text.split(/\r?\n/)) {
+      if (isNonTrivialLine(line)) into.add(normalizeSecretLine(line));
+    }
+  }
+}
+
+function filterSensitiveReviewDiff(text, options = {}) {
   const kept = [];
+  const droppedHunks = [];
   let dropped = 0;
   for (const hunk of splitGitDiffHunks(text)) {
     const paths = hunkReviewPaths(hunk);
     if (paths.some((filePath) => looksSensitiveReviewPath(filePath))) {
       dropped += 1;
+      droppedHunks.push(hunk);
       continue;
     }
     kept.push(hunk);
   }
-  return { text: kept.join(""), dropped };
+  const secretLines = new Set();
+  for (const hunk of droppedHunks) {
+    for (const line of diffBodyLines(hunk, ["+", "-", " "])) {
+      if (isNonTrivialLine(line)) secretLines.add(normalizeSecretLine(line));
+    }
+  }
+  if (options.includeSensitiveFiles) collectSensitiveFileLines(secretLines);
+  const safe = [];
+  for (const hunk of kept) {
+    const added = diffBodyLines(hunk, ["+"]);
+    if (secretLines.size && added.some((line) => secretLines.has(normalizeSecretLine(line)))) {
+      dropped += 1;
+      continue;
+    }
+    safe.push(hunk);
+  }
+  return { text: safe.join(""), dropped };
 }
 
 function loadReviewFile(filePath) {
@@ -470,7 +554,7 @@ function loadReviewFile(filePath) {
 }
 
 function loadReviewGit(target) {
-  const result = spawnSync("git", ["diff", ...(target === "git-staged" ? ["--cached"] : [])], {
+  const result = spawnSync("git", ["diff", "--find-renames", "--find-copies", ...(target === "git-staged" ? ["--cached"] : [])], {
     cwd: process.cwd(),
     shell: false,
     encoding: "utf8",
@@ -495,7 +579,7 @@ function loadReviewGit(target) {
       message: target === "git-staged" ? "review_local: no staged diff" : "review_local: no unstaged diff",
     };
   }
-  const filtered = filterSensitiveReviewDiff(text);
+  const filtered = filterSensitiveReviewDiff(text, { includeSensitiveFiles: true });
   if (!filtered.text.trim()) {
     return {
       empty: true,
@@ -608,7 +692,13 @@ export function readBlobSlice({ id, offset = 0, limit = 4000 }, config = loadMcp
   const file = path.resolve(blobDir, `${id}.txt`);
   const relative = path.relative(blobDir, file);
   if (relative.startsWith("..") || path.isAbsolute(relative)) throw new Error("read_blob path rejected");
-  const link = fs.lstatSync(file);
+  let link;
+  try {
+    link = fs.lstatSync(file);
+  } catch (err) {
+    if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) throw new Error("blob not found");
+    throw new Error("read_blob path rejected");
+  }
   if (link.isSymbolicLink()) throw new Error("read_blob path rejected");
   if (!link.isFile()) throw new Error("read_blob path rejected");
   let blobDirReal;
@@ -622,7 +712,13 @@ export function readBlobSlice({ id, offset = 0, limit = 4000 }, config = loadMcp
   if (pathEscapesRoot(blobDirReal, fileReal)) throw new Error("read_blob path rejected");
   const realStat = fs.lstatSync(fileReal);
   if (realStat.isSymbolicLink() || !realStat.isFile()) throw new Error("read_blob path rejected");
-  const text = fs.readFileSync(fileReal, "utf8");
+  let text;
+  try {
+    text = fs.readFileSync(fileReal, "utf8");
+  } catch (err) {
+    if (err && err.code === "ENOENT") throw new Error("blob not found");
+    throw new Error("read_blob path rejected");
+  }
   const start = Math.max(0, Number(offset) || 0);
   const size = Math.min(20000, Math.max(1, Number(limit) || 4000));
   const slice = text.slice(start, start + size);
@@ -696,8 +792,20 @@ export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
   throw new Error(`Unknown tool: ${name}`);
 }
 
+const MCP_SUPPORTED_VERSIONS = ["2026-07-28", "2025-11-25", "2025-03-26"];
+const MCP_DEFAULT_VERSION = "2025-11-25";
+
+function invalidRequest(id) {
+  const safeId = typeof id === "string" || typeof id === "number" ? id : null;
+  return { jsonrpc: "2.0", id: safeId, error: { code: -32600, message: "Invalid Request" } };
+}
+
 export async function handleMcpMessage(message, config = loadMcpConfig()) {
-  if (!message || message.jsonrpc !== "2.0") return null;
+  if (!message || typeof message !== "object" || Array.isArray(message) || message.jsonrpc !== "2.0") {
+    return invalidRequest(message && !Array.isArray(message) && typeof message === "object" ? message.id : null);
+  }
+  // Notifications and any other message without an id get no reply and must not run tools.
+  if (message.id === undefined) return null;
   if (message.method === "notifications/initialized" || message.method?.startsWith("notifications/")) return null;
   if (message.method === "server/discover") {
     return {
@@ -705,7 +813,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
       id: message.id,
       result: {
         resultType: "complete",
-        supportedVersions: ["2026-07-28", "2025-11-25", "2025-03-26"],
+        supportedVersions: [...MCP_SUPPORTED_VERSIONS],
         capabilities: { tools: {} },
         _meta: {
           "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.0.0" },
@@ -720,7 +828,9 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
       jsonrpc: "2.0",
       id: message.id,
       result: {
-        protocolVersion: message.params?.protocolVersion || "2025-03-26",
+        protocolVersion: MCP_SUPPORTED_VERSIONS.includes(message.params?.protocolVersion)
+          ? message.params.protocolVersion
+          : MCP_DEFAULT_VERSION,
         capabilities: { tools: {} },
         serverInfo: { name: "stingyroute", version: "1.0.0" },
       },

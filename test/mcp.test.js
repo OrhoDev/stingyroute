@@ -1,6 +1,7 @@
 import { describe, it, before, after } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -192,6 +193,234 @@ describe("mcp", () => {
     } finally {
       await new Promise((resolve) => server.close(resolve));
       fs.rmSync(workspace, { recursive: true, force: true });
+    }
+  });
+});
+
+function gitIn(cwd, args, extraEnv = {}) {
+  const result = spawnSync("git", args, {
+    cwd,
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      GIT_AUTHOR_NAME: "mcp-test",
+      GIT_AUTHOR_EMAIL: "mcp-test@example.test",
+      GIT_COMMITTER_NAME: "mcp-test",
+      GIT_COMMITTER_EMAIL: "mcp-test@example.test",
+      ...extraEnv,
+    },
+  });
+  if (result.status !== 0) {
+    throw new Error("git " + args.join(" ") + " failed: " + (result.stderr || result.stdout || result.error));
+  }
+  return result.stdout;
+}
+
+async function withCwd(dir, fn) {
+  const previous = process.cwd();
+  process.chdir(dir);
+  try {
+    return await fn();
+  } finally {
+    process.chdir(previous);
+  }
+}
+
+function startCaptureProxy() {
+  const seen = { bodies: [], headers: [], calls: 0 };
+  const server = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      seen.calls += 1;
+      seen.headers.push(req.headers);
+      seen.bodies.push(Buffer.concat(chunks).toString("utf8"));
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ model: "mock", choices: [{ message: { role: "assistant", content: "reviewed" } }] }));
+    });
+  });
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve({ server, seen, port: server.address().port })));
+}
+
+describe("mcp audit fixes", () => {
+  let home;
+  let config;
+
+  before(() => {
+    home = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-mcp-audit-"));
+    config = {
+      settings: { imageCacheMaxEntries: 50, requestTimeoutMs: 5000 },
+      profiles: { auto: { waterfall: ["free"], dailyBudgetUsd: 1 } },
+      runtime: { port: 8787, blobSpilloverDir: path.join(home, "blobs"), proxyApiKey: "" },
+    };
+  });
+
+  after(() => {
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  async function reviewRepo(setup, target, extraEnv = {}) {
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-mcp-review-"));
+    const proxy = await startCaptureProxy();
+    const cfg = { ...config, runtime: { ...config.runtime, port: proxy.port } };
+    const saved = {};
+    for (const [key, value] of Object.entries(extraEnv)) {
+      saved[key] = process.env[key];
+      process.env[key] = value;
+    }
+    try {
+      gitIn(repo, ["init", "-q"]);
+      gitIn(repo, ["config", "user.email", "mcp-test@example.test"]);
+      gitIn(repo, ["config", "user.name", "mcp-test"]);
+      fs.writeFileSync(path.join(repo, ".env"), "DB_HOST=db.internal.example\nPASSWORD=hunter2-plain\nSERVICE_TOKEN=zzz999secret\n");
+      fs.writeFileSync(path.join(repo, "plan.md"), "safe plan\n");
+      gitIn(repo, ["add", "-f", ".env", "plan.md"]);
+      gitIn(repo, ["commit", "-q", "-m", "seed"]);
+      setup(repo);
+      let text;
+      await withCwd(repo, async () => {
+        text = await reviewLocal({ target, allowPaid: false }, cfg);
+      });
+      return { text: String(text), uploaded: proxy.seen.bodies.join("\n"), calls: proxy.seen.calls };
+    } finally {
+      for (const [key, value] of Object.entries(saved)) {
+        if (value === undefined) delete process.env[key]; else process.env[key] = value;
+      }
+      await new Promise((resolve) => proxy.server.close(resolve));
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  }
+
+  function assertNoEnvSecrets(result) {
+    for (const secret of ["hunter2-plain", "zzz999secret", "db.internal.example"]) {
+      assert.equal(result.uploaded.includes(secret), false, "uploaded diff leaked " + secret + ": " + result.uploaded);
+    }
+  }
+
+  it("review_local git-staged does not leak .env lines after git mv .env leaked.txt plus an added line", async () => {
+    const setup = (repo) => {
+      gitIn(repo, ["mv", ".env", "leaked.txt"]);
+      fs.appendFileSync(path.join(repo, "leaked.txt"), "EXTRA=1\n");
+      gitIn(repo, ["add", "leaked.txt"]);
+    };
+    assertNoEnvSecrets(await reviewRepo(setup, "git-staged"));
+    // Same move when rename detection is turned off in the user's git config.
+    assertNoEnvSecrets(await reviewRepo(setup, "git-staged", {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "diff.renames",
+      GIT_CONFIG_VALUE_0: "false",
+    }));
+  });
+
+  it("review_local git-staged does not leak .env lines copied into a plain filename", async () => {
+    const unchanged = (repo) => {
+      fs.copyFileSync(path.join(repo, ".env"), path.join(repo, "copied.txt"));
+      fs.appendFileSync(path.join(repo, "copied.txt"), "EXTRA=1\n");
+      gitIn(repo, ["add", "copied.txt"]);
+    };
+    assertNoEnvSecrets(await reviewRepo(unchanged, "git-staged"));
+
+    const modifiedSource = (repo) => {
+      fs.copyFileSync(path.join(repo, ".env"), path.join(repo, "copied.txt"));
+      fs.appendFileSync(path.join(repo, ".env"), "NEW_VALUE=1\n");
+      gitIn(repo, ["add", "-f", ".env", "copied.txt"]);
+    };
+    assertNoEnvSecrets(await reviewRepo(modifiedSource, "git-staged"));
+  });
+
+  it("review_local still uploads ordinary staged changes next to untouched secrets", async () => {
+    const result = await reviewRepo((repo) => {
+      fs.appendFileSync(path.join(repo, "plan.md"), "add a null test\n");
+      gitIn(repo, ["add", "plan.md"]);
+    }, "git-staged");
+    assert.equal(result.calls, 1);
+    assert.match(result.uploaded, /add a null test/);
+  });
+
+  it("initialize negotiates protocolVersion against the supported list", async () => {
+    for (const version of ["2025-03-26", "2025-11-25", "2026-07-28"]) {
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: version } }, config);
+      assert.equal(res.result.protocolVersion, version);
+    }
+    for (const version of ["1999-01-01", "2024-11-05", "", 42, undefined]) {
+      const res = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "initialize", params: { protocolVersion: version } }, config);
+      assert.equal(res.result.protocolVersion, "2025-11-25", "unsupported version " + String(version));
+    }
+    const missing = await handleMcpMessage({ jsonrpc: "2.0", id: 3, method: "initialize" }, config);
+    assert.equal(missing.result.protocolVersion, "2025-11-25");
+  });
+
+  it("ignores requests without an id and does not run tools", async () => {
+    const proxy = await startCaptureProxy();
+    const cfg = { ...config, runtime: { ...config.runtime, port: proxy.port } };
+    try {
+      const note = await handleMcpMessage({ jsonrpc: "2.0", method: "notifications/initialized" }, cfg);
+      assert.equal(note, null);
+      const call = await handleMcpMessage({
+        jsonrpc: "2.0",
+        method: "tools/call",
+        params: { name: "delegate_cheap", arguments: { task: "x", input: "y" } },
+      }, cfg);
+      assert.equal(call, null);
+      const ping = await handleMcpMessage({ jsonrpc: "2.0", method: "ping" }, cfg);
+      assert.equal(ping, null);
+      assert.equal(proxy.seen.calls, 0);
+    } finally {
+      await new Promise((resolve) => proxy.server.close(resolve));
+    }
+  });
+
+  it("returns -32600 Invalid Request for wrong jsonrpc versions, batch arrays, and non-objects", async () => {
+    const wrong = await handleMcpMessage({ jsonrpc: "1.0", id: 5, method: "ping" }, config);
+    assert.deepEqual(wrong, { jsonrpc: "2.0", id: 5, error: { code: -32600, message: "Invalid Request" } });
+    const noId = await handleMcpMessage({ id: "abc", method: "ping" }, config);
+    assert.equal(noId.error.code, -32600);
+    assert.equal(noId.id, "abc");
+    const batch = await handleMcpMessage([{ jsonrpc: "2.0", id: 6, method: "ping" }], config);
+    assert.deepEqual(batch, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "Invalid Request" } });
+    for (const bad of [null, "ping", 7]) {
+      const res = await handleMcpMessage(bad, config);
+      assert.equal(res.error.code, -32600);
+      assert.equal(res.id, null);
+    }
+  });
+
+  it("read_blob reports a missing blob without leaking the local disk path", async () => {
+    const missingId = "0123456789abcdef";
+    assert.throws(() => readBlobSlice({ id: missingId }, config), (err) => {
+      assert.match(err.message, /blob not found/);
+      assert.equal(err.message.includes(home), false);
+      assert.equal(err.message.includes(missingId), false);
+      return true;
+    });
+    const res = await handleMcpMessage({
+      jsonrpc: "2.0",
+      id: 8,
+      method: "tools/call",
+      params: { name: "read_blob", arguments: { id: missingId } },
+    }, config);
+    assert.equal(res.result.isError, true);
+    assert.match(res.result.content[0].text, /blob not found/);
+    assert.equal(res.result.content[0].text.includes(home), false);
+    assert.equal(res.result.content[0].text.includes(os.tmpdir()), false);
+  });
+
+  it("forwards Authorization: Bearer <proxyApiKey> on MCP proxy calls", async () => {
+    const proxy = await startCaptureProxy();
+    const cfg = { ...config, runtime: { ...config.runtime, port: proxy.port, proxyApiKey: "sr_mcp_secret" } };
+    const file = path.join(process.cwd(), "test-mcp-audit-review.md");
+    try {
+      const { delegateCheap } = await import("../src/mcp.js");
+      await delegateCheap({ task: "summarize", input: "hello" }, cfg);
+      assert.equal(proxy.seen.calls, 1);
+      assert.equal(proxy.seen.headers[0].authorization, "Bearer sr_mcp_secret");
+      fs.writeFileSync(file, "review this\n");
+      await reviewLocal({ target: "file", path: file }, cfg);
+      assert.equal(proxy.seen.calls, 2);
+      assert.equal(proxy.seen.headers[1].authorization, "Bearer sr_mcp_secret");
+    } finally {
+      fs.rmSync(file, { force: true });
+      await new Promise((resolve) => proxy.server.close(resolve));
     }
   });
 });
