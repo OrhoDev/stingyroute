@@ -417,8 +417,9 @@ describe("production audit regressions", () => {
     const server = fs.readFileSync(path.join(ROOT, "src", "server.js"), "utf8");
     assert.match(server, /x-content-type-options/);
     assert.match(server, /cache-control": "no-store"/);
-    const readme = fs.readFileSync(path.join(ROOT, "README.md"), "utf8");
-    assert.match(readme, /SHADOW_BILL_INPUT_PER_1M/);
-    assert.match(readme, /\$0\.50/);
+    // The detailed docs live on the docs site, so the Shadow Bill wording is checked there.
+    const docs = fs.readFileSync(path.join(ROOT, "docs", "docs.html"), "utf8");
+    assert.match(docs, /SHADOW_BILL_INPUT_PER_1M/);
+    assert.match(docs, /\$0\.50/);
   });
 });

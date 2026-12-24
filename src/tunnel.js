@@ -56,7 +56,7 @@ export function stopTunnel(child) {
     // Child may already have exited.
   }
   const timer = setTimeout(() => {
-    if (!child.killed) {
+    if (child.exitCode === null && child.signalCode === null) {
       try {
         child.kill("SIGKILL");
       } catch {
