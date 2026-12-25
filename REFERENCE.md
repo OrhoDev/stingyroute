@@ -106,6 +106,13 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 - **Claude Code subscription mode:** Set ONLY `ANTHROPIC_BASE_URL`. `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` would replace the Pro/Max login.
 
+### Cache Bust X-Ray and subagent grouping (subscription passthrough)
+
+- `GET /api/stats` returns the same payload as `/health`, including `cacheBusts` and `subagents`. Both are held in memory and reset on restart.
+- A turn is a bust when it reads at least 1,024 tokens and 20% less from cache than the previous turn of that conversation read plus wrote.
+- Reasons, first match wins: `model_changed`, `tools_changed`, `system_changed`, `prefix_mutated`, `ttl_expired` (gap over 5m, or 1h when the request asks for `ttl: "1h"`; 10m for Codex), else `unknown`.
+- `subagents` groups Claude Code turns by `x-claude-code-prompt-id` and `x-claude-code-agent-type`. Routed API requests are not covered by either view.
+
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
 - Implemented in `src/passthrough-codex.js`, off by default (`settings.subscriptionPassthrough.codex`, or `stingyroute setup codex-sub`). Gateway guide: [https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)

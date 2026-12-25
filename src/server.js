@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordSubscriptionOffload, estimateInputTokens } from "./state.js";
+import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn } from "./state.js";
 import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey, readOpenRouterModelCache } from "./config.js";
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
@@ -14,7 +14,7 @@ import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, readHookState } from "./hook.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
-import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders } from "./passthrough-claude.js";
+import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
 import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
 import { redactLogText } from "./redact.js";
 
@@ -132,6 +132,7 @@ function authRequired(config, pathname) {
     || pathname === "/dashboard.html"
     || Boolean(STATIC_ASSETS[pathname])
     || pathname === "/health"
+    || pathname === "/api/stats"
     || pathname === "/api/balances"
   )) return true;
   if (!bindIsLoopback(config.runtime.host) && (
@@ -139,6 +140,7 @@ function authRequired(config, pathname) {
     || pathname === "/dashboard.html"
     || Boolean(STATIC_ASSETS[pathname])
     || pathname === "/health"
+    || pathname === "/api/stats"
     || pathname === "/api/balances"
     || pathname.startsWith("/api/")
     || pathname === "/dashboard/cooldowns/reset"
@@ -670,7 +672,11 @@ async function offloadClaudeTurn(req, res, config, parsed, target, onUnavailable
       return onUnavailable();
     },
   });
-  if (!fellBack && res.statusCode === 200) recordSubscriptionOffload(loadState(), estimateInputTokens(parsed));
+  if (!fellBack && res.statusCode === 200) {
+    const tokens = estimateInputTokens(parsed);
+    recordSubscriptionOffload(loadState(), tokens);
+    recordHintTurn(hintHeaders(req), { tokens, offloaded: true });
+  }
 }
 
 export function createProxyServer(config) {
@@ -745,7 +751,7 @@ async function handleProxyRequest(req, res, config) {
         }
       }
 
-      if (req.method === "GET" && pathname === "/health") {
+      if (req.method === "GET" && (pathname === "/health" || pathname === "/api/stats")) {
         return json(res, 200, healthPayload(config));
       }
       if (req.method === "GET" && pathname === "/api/balances") {

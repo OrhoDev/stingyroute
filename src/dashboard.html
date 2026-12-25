@@ -271,6 +271,28 @@
       </div>
     </section>
     <section>
+      <h2>Cache Bust X-Ray</h2>
+      <div class="panel scroll">
+        <table class="feed">
+          <thead>
+            <tr><th>Time</th><th>Reason</th><th>Conversation</th><th class="num">Est. wasted tokens</th></tr>
+          </thead>
+          <tbody id="cacheBusts"></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
+      <h2>Subagents</h2>
+      <div class="panel scroll">
+        <table class="feed">
+          <thead>
+            <tr><th>Type</th><th class="num">Requests</th><th class="num">Tokens</th><th class="num">Offloaded</th></tr>
+          </thead>
+          <tbody id="subagentTypes"></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
       <div class="section-head">
         <h2>Breakdown &amp; Diagnostics</h2>
         <div class="section-actions">
@@ -983,6 +1005,31 @@
         : "";
       warn.hidden = !low.length;
     }
+    function fillRows(id, rows, empty) {
+      const body = document.getElementById(id);
+      body.replaceChildren();
+      if (!rows.length) {
+        const row = document.createElement("tr");
+        row.append(el("td", { className: "empty", colspan: "4" }, empty));
+        body.append(row);
+      }
+      for (const cells of rows) {
+        const row = document.createElement("tr");
+        row.append(...cells.map(([value, title]) => td(value, "", title)));
+        body.append(row);
+      }
+    }
+    function renderDiagnostics(data) {
+      fillRows("cacheBusts", (data.cacheBusts || []).slice(0, 10).map((event) => [
+        [new Date(event.at).toLocaleTimeString()],
+        [event.reason, event.model],
+        [event.conversation],
+        [tokens(event.wastedTokens)]
+      ]), "No cache busts seen on subscription turns");
+      fillRows("subagentTypes", ((data.subagents || {}).byType || []).map((row) => [
+        [row.type], [tokens(row.requests)], [tokens(row.tokens)], [tokens(row.offloaded)]
+      ]), "No hint headers seen. Set CLAUDE_CODE_GATEWAY_HINT_HEADERS=1");
+    }
     function updateConfigButton(tunnel) {
       configBtn.disabled = Boolean(tunnel);
       configBtn.title = tunnel ? "Config editor disabled while --tunnel is active" : "";
@@ -1187,6 +1234,7 @@
       }
       clock.textContent = new Date().toLocaleTimeString();
       renderSubscription(data);
+      renderDiagnostics(data);
       updateModeSwitch(data);
       updateConfigButton(data.tunnel);
       if (configOpen) setKeyControlsLocked(Boolean(data.tunnel) || Boolean(configDraft && configDraft.tunnelActive));
