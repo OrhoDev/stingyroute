@@ -17,7 +17,9 @@ import {
   recordCompletion,
   recordFailedAttempt,
   recordBudgetCap,
+  recordCacheBooster,
 } from "./state.js";
+import { boostForProvider, conversationKey, stabilizeToolOrder, wantsAutoCache } from "./cache-boosters.js";
 import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./optimizer.js";
 import { DESCRIBE_PROMPT, rawVisionRequested } from "./image-cache.js";
 import { maybeReconcileOpenRouterCost } from "./reconcile.js";
@@ -997,7 +999,8 @@ function fleetTurn(model, usage, billed, optimized, offloaded) {
   };
 }
 
-export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "" }) {
+// `clientBody` and `inbound` describe the request as the client sent it, for the cache boosters.
+export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "" }) {
   const state = loadState();
   const sidecar = isSidecar === true;
   // The vision sidecar is an internal call, not a turn of anyone's session.
@@ -1088,6 +1091,26 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     error.profileName = profileName;
     return error;
   }
+
+  // Sidecar calls are one-shot, so there is no later turn to hit a cache.
+  const boost = sidecar ? null : { key: conversationKey(clientBody, headers), settings: config.settings };
+  const boosted = new Set();
+  if (boost) {
+    const stable = stabilizeToolOrder(body, boost.key, config.settings);
+    if (stable !== body) boosted.add("stabilizeToolOrder");
+    body = stable;
+    boost.autoCache = inbound === "anthropic" && wantsAutoCache(clientBody, headers, boost.key, config.settings, estimateInputTokens(clientBody));
+  }
+  const counted = new Set();
+  const invoke = (provider, outgoing, stream) => {
+    const extra = boost ? boostForProvider(outgoing, provider, boost) : { body: outgoing, applied: [] };
+    for (const name of [...boosted, ...extra.applied]) {
+      if (counted.has(name)) continue;
+      counted.add(name);
+      recordCacheBooster(state, name);
+    }
+    return invokeProvider(provider, extra.body, profile, config, stream, signal);
+  };
 
   const rawEstimate = estimateInputTokens(body, 1);
   let lastError = null;
@@ -1246,7 +1269,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const stream = Boolean(body.stream);
       let result;
       try {
-        result = await invokeProvider(provider, optimized.body, profile, config, stream, signal);
+        result = await invoke(provider, optimized.body, stream);
       } catch (err) {
         chargeBrokenAttempt(err);
         if (signal?.aborted || err?.code === "ABORT_ERR") {
@@ -1279,7 +1302,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
               continue;
             }
             try {
-              result = await invokeProvider(provider, optimized.body, profile, config, stream, signal);
+              result = await invoke(provider, optimized.body, stream);
               if (result.status < 200 || result.status >= 300) text = await readStream(result.stream);
             } catch (err) {
             chargeBrokenAttempt(err);
@@ -1366,7 +1389,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
             continue;
           }
           try {
-            result = await invokeProvider(provider, optimized.body, profile, config, stream, signal);
+            result = await invoke(provider, optimized.body, stream);
           } catch (err) {
             chargeBrokenAttempt(err);
             if (signal?.aborted || err?.code === "ABORT_ERR") {

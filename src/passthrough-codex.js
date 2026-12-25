@@ -5,7 +5,8 @@ import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { optimizeNativeResponsesTrailing } from "./optimizer.js";
 import { openaiBlockedJson } from "./loop-guard.js";
 import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
-import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn } from "./state.js";
+import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordCacheBooster } from "./state.js";
+import { promotePassthroughInstructions } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
@@ -239,8 +240,14 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   }
 
   const trimmed = trimBody(parsed, config);
-  const { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
-  const turn = { req, body: payload === raw ? parsed : trimmed.body, at: Date.now() };
+  let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
+  let sent = payload === raw ? parsed : trimmed.body;
+  const promoted = promotePassthroughInstructions(String(payload), sent, req.headers, config.settings);
+  if (promoted) {
+    ({ payload, body: sent } = promoted);
+    recordCacheBooster(loadState(), "promoteGpt62Instructions");
+  }
+  const turn = { req, body: sent, at: Date.now() };
   return forward(req, res, config, {
     route,
     payload,

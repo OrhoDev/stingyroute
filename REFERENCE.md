@@ -137,6 +137,20 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 - The concurrent figure multiplies that one prefix by the rows seen in the last 5 minutes. Subagents with smaller prefixes make it an overestimate.
 - Prompt sections are found by markers such as `Contents of .../CLAUDE.md` and "The following skills are available". Unmatched text is counted as base prompt or other context.
 
+### Cache boosters (`settings.cacheBoosters`, `src/cache-boosters.js`)
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `stabilizeToolOrder` | `true` | Routed requests: sorts `tools` by name. A `cache_control` marker keeps its position. |
+| `anthropicAutoCache` | `true` | API-key `/v1/messages`, not Claude Code, no `cache_control` anywhere, at least 1,024 estimated tokens: adds top-level `cache_control: {type:"ephemeral"}`. Sent to Anthropic-dialect providers and OpenRouter Claude models only. |
+| `openrouterSessionPin` | `true` | OpenRouter requests: adds `session_id` derived from the conversation. `provider.order` is never added. |
+| `promoteGpt62Instructions` | `true` | `gpt-6.2*`/`gpt-6.3*`: `instructions` goes first. Routed `/v1/responses` already sends it as the first system message. |
+| `promoteGpt62InstructionsPassthrough` | `false` | Opt-in for Codex passthrough (needs the flag above too): moves `instructions` into the first `developer` item of `input`. |
+
+- Subscription passthrough stays byte-faithful unless `promoteGpt62InstructionsPassthrough` is on. Check that the Codex backend accepts a request without `instructions` before relying on it.
+- Each choice is fixed per conversation (in memory, 1h idle), so editing settings does not rewrite a cached prefix. A restart forgets it.
+- `/api/stats` reports `cacheBoosters`: requests each booster changed.
+
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
 - Implemented in `src/passthrough-codex.js`, off by default (`settings.subscriptionPassthrough.codex`, or `stingyroute setup codex-sub`). Gateway guide: [https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)
@@ -145,7 +159,7 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 - StingyRoute NEVER reads `~/.codex/auth.json`, never stores or logs the token, and never sends `sk-` keys, provider keys, `PROXY_API_KEY`, or a JWT from another issuer to `chatgpt.com`.
 
-- The body stays in native Responses format. Only tool output text is trimmed, and every other byte is sent as received.
+- The body stays in native Responses format. Only tool output text is trimmed, and every other byte is sent as received (see the opt-in cache booster above).
 
 ### OpenAI `Sign in with ChatGPT` for StingyRoute itself (SIWC, v2.0 roadmap, not implemented)
 
