@@ -55,8 +55,22 @@
     .sub-line[hidden] { display: none; }
     #subStatus.err, #cacheWarn { color: #e7b4b4; }
     .kpis {
-      display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin: 28px 0 8px;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 20px 0 8px;
     }
+    .hero { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin: 28px 0 0; }
+    .hero .kpi { background: var(--surface); border: 1px solid var(--border); padding: 12px 14px; }
+    .hero .kpi b { font-size: 26px; }
+    .hero .kpi b i { font-style: normal; color: #8fbf8f; }
+    .pace { padding: 0 12px 12px; }
+    .pace[hidden] { display: none; }
+    .pace-row { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
+    .pace-track { position: relative; height: 8px; margin-top: 4px; background: var(--track); }
+    .pace-track > i { display: block; height: 100%; background: #8fbf8f; }
+    .pace-track > u { position: absolute; top: -2px; width: 2px; height: 12px; background: var(--text); }
+    .pace-row.hot i { background: #d9b36a; }
+    .pace-row.critical i { background: #d97a7a; }
+    .pace-row.hot b { color: #d9b36a; }
+    .pace-row.critical b { color: #e7b4b4; }
     .kpi span { display: block; color: var(--text-muted); font-size: 13px; }
     .kpi b { display: block; margin-top: 2px; font-size: 22px; font-weight: 400; }
     .kpi small { display: block; margin-top: 2px; color: var(--text-dim); font-size: 11px; }
@@ -144,7 +158,7 @@
       main { padding: 20px 14px 32px; }
       header { align-items: flex-start; }
       .kpis { grid-template-columns: repeat(2, 1fr); gap: 14px 12px; }
-      .kpis .kpi:nth-child(5) { grid-column: 1 / -1; }
+      .hero { grid-template-columns: 1fr; }
       .sub-stats { grid-template-columns: repeat(2, 1fr); }
       .cfg-grid { grid-template-columns: 1fr; }
       .feed .route { max-width: 220px; }
@@ -255,6 +269,7 @@
         </div>
       </div>
     </section>
+    <div class="hero" id="hero"></div>
     <div class="kpis" id="kpis"></div>
     <section>
       <h2>Subscription Mode</h2>
@@ -265,6 +280,7 @@
           <button type="button" id="subOffload" aria-pressed="false" data-label="Offload Explore &amp; Aux">Offload Explore &amp; Aux</button>
         </div>
         <div class="sub-stats" id="subStats"></div>
+        <div class="pace" id="paceMeter" hidden></div>
         <p class="sub-line" id="claudeLimits" hidden></p>
         <p class="sub-line" id="cacheWarn" hidden></p>
         <p class="sub-line" id="subStatus" hidden></p>
@@ -420,6 +436,69 @@
     }
     function tokens(n) {
       return Number(n || 0).toLocaleString("en-US");
+    }
+    // Dollar value per stripped token, so every saved-token figure can show money beside it.
+    function savedText(n) {
+      const net = latest && latest.savings && latest.savings.netSaved;
+      const rate = net && net.strippedTokens ? net.strippedUsd / net.strippedTokens : 0;
+      return tokens(n) + " · ≈" + money(Number(n || 0) * rate);
+    }
+    function heroCard(label, figure, note, title) {
+      const card = el("div", { className: "kpi", title });
+      const value = el("b", null, tokens(figure.tokens) + " tokens · ");
+      value.append(el("i", null, "≈" + money(figure.usd)));
+      card.append(el("span", null, label), value, el("small", null, note));
+      return card;
+    }
+    function renderHero(data) {
+      const hero = document.getElementById("hero");
+      hero.replaceChildren();
+      if (!data.savings) return;
+      const net = data.savings.netSaved;
+      const cache = data.savings.cachePreserved;
+      hero.append(
+        heroCard("Net Saved (StingyRoute)", net,
+          "Stripped " + tokens(net.strippedTokens) + " (" + money(net.strippedUsd) + ") · offloaded " + tokens(net.offloadedTokens) + " (" + money(net.offloadedUsd) + ")",
+          "Tokens StingyRoute removed, plus input tokens moved to free or cheaper tiers. Estimated at API list prices; subscription plans are not billed per token."),
+        heroCard("Cache Preserved", cache,
+          "Provider prompt-cache reads kept intact. Not StingyRoute compression.",
+          "Cache read tokens, valued against uncached input price. An estimate at API list prices.")
+      );
+    }
+    function duration(ms) {
+      const mins = Math.max(0, Math.round(ms / 60000));
+      if (mins < 60) return mins + "m";
+      if (mins < 48 * 60) return Math.floor(mins / 60) + "h " + (mins % 60) + "m";
+      return Math.round(mins / 1440) + "d";
+    }
+    function renderPace(data) {
+      const box = document.getElementById("paceMeter");
+      const pace = data.pace;
+      box.replaceChildren();
+      box.hidden = !pace;
+      if (!pace) return;
+      for (const win of pace.windows) {
+        const row = el("div", { className: "pace-row " + win.level });
+        const head = el("div", null, win.span + " pace: ");
+        head.append(el("b", null, win.level));
+        const parts = [Math.round(win.utilization * 100) + "% used"];
+        if (win.burnPerHour != null) parts.push((win.burnPerHour * 100).toFixed(1) + "%/h");
+        if (win.msToLimit != null) parts.push(win.limitBeforeReset ? "limit in " + duration(win.msToLimit) : "lasts past the reset");
+        parts.push("resets in " + duration(win.resetAt - Date.now()));
+        head.append(" · " + parts.join(" · "));
+        const track = el("div", { className: "pace-track", title: "Bar: plan used. Mark: time passed in the window." });
+        const fill = document.createElement("i");
+        fill.style.width = Math.min(100, win.utilization * 100) + "%";
+        const mark = document.createElement("u");
+        mark.style.left = Math.min(100, win.elapsedFraction * 100) + "%";
+        track.append(fill, mark);
+        row.append(head, track);
+        box.append(row);
+      }
+      const auto = data.autoOffload || {};
+      box.append(el("div", { className: "pace-row" }, auto.at == null
+        ? "Auto-offload: off"
+        : "Auto-offload at " + Math.round(auto.at * 100) + "% of the 5h window: " + (auto.active ? "active" : "waiting")));
     }
     function el(tag, attrs, text) {
       const node = document.createElement(tag);
@@ -984,13 +1063,14 @@
         ["Cache Hit Rate", prompt ? rateLabel((claude.read + codex.read) / prompt) : "n/a", "cache read / (cache read + cache write + uncached input), subscription turns"],
         ["Claude Sub turns", tokens(claude.turns), ""],
         ["Codex Sub turns", tokens(codex.turns), ""],
-        ["Offloaded turns", tokens(t.subOffloadedCount), tokens(t.subOffloadedTokens) + " estimated input tokens kept off the plan"],
-        ["Tokens trimmed", tokens(Number(t.claudeSubTokensStripped || 0) + Number(t.codexSubTokensStripped || 0)), "Removed from subscription tool output"]
+        ["Offloaded turns", tokens(t.subOffloadedCount), savedText(t.subOffloadedTokens) + " estimated input tokens kept off the plan"],
+        ["Tokens trimmed", savedText(Number(t.claudeSubTokensStripped || 0) + Number(t.codexSubTokensStripped || 0)), "Removed from subscription tool output"]
       ]) {
         const card = el("div", { className: "kpi" });
         card.append(el("span", null, label), el("b", title ? { title } : null, value));
         stats.append(card);
       }
+      renderPace(data);
       const limits = document.getElementById("claudeLimits");
       limits.textContent = limitsText(data.claudeRateLimit);
       limits.hidden = !limits.textContent;
@@ -1062,7 +1142,6 @@
       latest = data;
       const t = data.totals || {};
       const today = data.today || {};
-      const saved = (t.shadowBillUsd || 0) - (t.paidSpendUsd || 0);
       const paid = Number(today.paidSpendUsd || 0);
       const cacheTitle = [
         "Paid cached " + tokens(t.totalPaidCachedTokens) + "/" + tokens(t.totalPaidPromptTokens),
@@ -1074,8 +1153,8 @@
       diagToggle.textContent = diagOpen ? "Hide" : "Show";
       diagBody.hidden = !diagOpen;
       const diagRows = [
-        ["Log noise stripped", tokens(t.logNoiseStrippedTokens)],
-        ["Tail text dedup", tokens(t.tailDedupTextTokens)],
+        ["Log noise stripped", savedText(t.logNoiseStrippedTokens)],
+        ["Tail text dedup", savedText(t.tailDedupTextTokens)],
         ["Tail image dedup", String(t.tailDedupImagesCount || 0)],
         ["Cache read savings", money(t.cacheReadSavingsUsd)],
         ["Cache write premium", money(t.cacheWritePremiumUsd)],
@@ -1085,18 +1164,18 @@
         ["Image cache hits", String(t.imageCacheHits || 0)],
         ["Image cache misses", String(t.imageCacheMisses || 0)],
         ["Image cache size", String(data.imageCacheSize || t.imageCacheSize || 0)],
-        ["Image tokens saved", tokens(t.imageTokensSavedEst)],
+        ["Image tokens saved", savedText(t.imageTokensSavedEst)],
         ["Memory superseded", String(t.memorySupersededCount || 0)],
         ["Memory errors collapsed", String(t.memoryErrorsCollapsedCount || 0)],
-        ["Memory sweep tokens", tokens(t.memorySweepTokensSaved)],
-        ["Schema tokens saved", tokens(t.schemaTokensSaved)],
+        ["Memory sweep tokens", savedText(t.memorySweepTokensSaved)],
+        ["Schema tokens saved", savedText(t.schemaTokensSaved)],
         ["Tools pruned", String(t.toolsPrunedCount || 0)],
-        ["Tool prune tokens", tokens(t.toolsPrunedTokens)],
-        ["DOM deep clean", tokens(t.domDeepCleanedTokens)],
+        ["Tool prune tokens", savedText(t.toolsPrunedTokens)],
+        ["DOM deep clean", savedText(t.domDeepCleanedTokens)],
         ["Bot challenges collapsed", String(t.botChallengesCollapsed || 0)],
-        ["JSON table packed", tokens(t.jsonTablePackedTokens)],
-        ["System dedup", tokens(t.systemDedupTokens)],
-        ["Narration trimmed", tokens(t.narrationTrimmedTokens)]
+        ["JSON table packed", savedText(t.jsonTablePackedTokens)],
+        ["System dedup", savedText(t.systemDedupTokens)],
+        ["Narration trimmed", savedText(t.narrationTrimmedTokens)]
       ];
       diag.replaceChildren();
       for (const [label, value] of diagRows) {
@@ -1125,8 +1204,8 @@
         }
       }
       kpis.replaceChildren();
+      renderHero(data);
       for (const [label, value, tone, sub, title] of [
-        ["Saved", money(saved), "", shadowBaseline(data), shadowBaseline(data)],
         ["Paid", money(paid), paid ? "" : "paid-zero", paidSubline(data), moneyTitle(paid)],
         ["Tokens", tokens(t.forwardedTokens), "", "", ""],
         ["Free", pct(t.freeHits, t.requests) + "%", "", "", ""],
@@ -1206,12 +1285,12 @@
           addReceipt(dl, "Cached", tokens(row.cached));
           addReceipt(dl, "Raw", tokens(row.rawTokens));
           addReceipt(dl, "Sent", tokens(row.forwardedTokens));
-          addReceipt(dl, "Stripped", tokens(stripped));
-          addReceipt(dl, "Log noise", tokens(row.logNoiseStrippedTokens));
-          addReceipt(dl, "Dedup text", tokens(row.tailDedupTextTokens));
+          addReceipt(dl, "Stripped", savedText(stripped));
+          addReceipt(dl, "Log noise", savedText(row.logNoiseStrippedTokens));
+          addReceipt(dl, "Dedup text", savedText(row.tailDedupTextTokens));
           addReceipt(dl, "Dedup images", tokens(row.tailDedupImagesCount));
           addReceipt(dl, "Image cache", tokens(row.imageCacheHits) + " hit / " + tokens(row.imageCacheMisses) + " miss");
-          addReceipt(dl, "Memory sweep", tokens(row.memorySweepTokensSaved));
+          addReceipt(dl, "Memory sweep", savedText(row.memorySweepTokensSaved));
           addReceipt(dl, "Cache ROI", money(row.netCacheRoiUsd), moneyTitle(row.netCacheRoiUsd));
           if (row.cacheSkipReason) addReceipt(dl, "Cache skip", row.cacheSkipReason);
           if (row.nearCliff) addReceipt(dl, "Cliff", "LONG-CTX CLIFF");
@@ -1287,7 +1366,8 @@
       if (!latest) return;
       const t = latest.totals || {};
       await navigator.clipboard.writeText([
-        `Saved ${money((t.shadowBillUsd || 0) - (t.paidSpendUsd || 0))}`,
+        `Net saved ${tokens(latest.savings.netSaved.tokens)} tokens, ≈${money(latest.savings.netSaved.usd)}`,
+        `Cache preserved ${tokens(latest.savings.cachePreserved.tokens)} tokens, ≈${money(latest.savings.cachePreserved.usd)}`,
         `Paid ${money((latest.today || {}).paidSpendUsd)}`,
         `Tokens ${t.forwardedTokens || 0}`,
         `Free ${pct(t.freeHits, t.requests)}%`,

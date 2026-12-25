@@ -17,6 +17,8 @@ import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, ke
 import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
 import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
 import { redactLogText } from "./redact.js";
+import { savingsSummary } from "./pricing.js";
+import { autoOffloadActive, computePace } from "./pace.js";
 
 export { parseHostHeader, hostIsLocal } from "./net-guard.js";
 
@@ -271,6 +273,9 @@ function healthPayload(config) {
     codex: sub?.codex === true,
     offload: sub?.offloadHints?.enabled === true,
   };
+  snap.autoOffload = { at: sub?.autoOffloadAtUtilization ?? null, active: autoOffloadActive(config) };
+  snap.pace = computePace(config.runtime.claudeRateLimit);
+  snap.savings = savingsSummary(snap.totals, config.runtime);
   snap.claudeRateLimit = config.runtime.claudeRateLimit || null;
   snap.imageCacheSize = imageCacheSize();
   snap.totals.imageCacheSize = snap.imageCacheSize;
@@ -658,6 +663,7 @@ async function handleResponses(req, res, config) {
 // Runs one Claude Code side request on StingyRoute's own providers instead of the subscription.
 async function offloadClaudeTurn(req, res, config, parsed, target, onUnavailable) {
   const headers = offloadHeaders(req.headers);
+  headers["x-stingy-baseline-model"] = String(parsed.model || "unknown");
   if (Object.hasOwn(config.profiles || {}, target)) headers["x-stingy-profile"] = target;
   else delete headers["x-stingy-profile"];
   let fellBack = false;
@@ -712,6 +718,7 @@ async function handleProxyRequest(req, res, config) {
       const pathname = scoped.pathname;
       if (scoped.profile) req.headers["x-stingy-profile"] = scoped.profile;
       delete req.headers["x-stingy-sidecar"];
+      delete req.headers["x-stingy-baseline-model"];
 
       if (!config.runtime.tunnel && bindIsLoopback(config.runtime.host) && !hostIsLocal(req.headers.host)) {
         return json(res, 403, { error: { message: "Forbidden host" } });
