@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
 
@@ -824,6 +825,182 @@ export function recordBudgetCap(state, entry, now = new Date()) {
   scheduleSave();
 }
 
+// Cache Bust X-Ray and subagent grouping. Both are diagnostics held in memory only, so state.json does not grow.
+const BUST_EVENT_MAX = 50;
+const THREAD_MAX = 200;
+// Below this a shortfall is noise: providers cache in blocks, and tiny prefixes are not cached at all.
+const BUST_MIN_LOST_TOKENS = 1024;
+const BUST_MIN_LOST_SHARE = 0.2;
+const TTL_5M_MS = 5 * 60 * 1000;
+const TTL_1H_MS = 60 * 60 * 1000;
+// Codex sets no TTL. OpenAI says an idle prefix usually lasts 5 to 10 minutes, so only a longer gap counts.
+const CODEX_TTL_MS = 10 * 60 * 1000;
+const cacheThreads = new Map();
+let cacheBusts = [];
+
+const PROMPT_GROUP_MAX = 50;
+const AGENT_TYPE_MAX = 20;
+const promptGroups = new Map();
+const agentTypes = new Map();
+
+function shortHash(value) {
+  return crypto.createHash("sha256").update(JSON.stringify(value) ?? "").digest("hex").slice(0, 16);
+}
+
+// Clients move cache_control markers from turn to turn without changing what is cached.
+function unmarked(block) {
+  if (!block || typeof block !== "object" || Array.isArray(block)) return block;
+  const { cache_control: _marker, ...rest } = block;
+  if (Array.isArray(rest.content)) rest.content = rest.content.map(unmarked);
+  return rest;
+}
+
+function asBlocks(content) {
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  return Array.isArray(content) ? content.map(unmarked) : content;
+}
+
+// Claude Code puts a billing line in the system prompt that differs per request and is not part of the cache key.
+function systemBlocks(system) {
+  const blocks = asBlocks(system);
+  if (!Array.isArray(blocks)) return blocks ?? null;
+  return blocks.filter((block) => !String(block?.text || "").startsWith("x-anthropic-billing-header:"));
+}
+
+function hasHourTtl(value) {
+  if (Array.isArray(value)) return value.some(hasHourTtl);
+  if (!value || typeof value !== "object") return false;
+  return value.cache_control?.ttl === "1h" || hasHourTtl(value.content);
+}
+
+// Hashes of the three parts of a request that make up its cached prefix.
+export function prefixFingerprint(mode, body) {
+  const codex = mode === "codex-sub";
+  const history = codex ? body.input : body.messages;
+  const messages = (Array.isArray(history) ? history : []).map((item) => shortHash(
+    item && typeof item === "object" && item.content !== undefined ? { ...item, content: asBlocks(item.content) } : item,
+  ));
+  const hour = !codex && (body.cache_control?.ttl === "1h" || [body.tools, body.system, history].some(hasHourTtl));
+  return {
+    model: String(body.model || "").slice(0, 200),
+    system: shortHash(codex ? body.instructions ?? null : systemBlocks(body.system)),
+    tools: shortHash(Array.isArray(body.tools) ? body.tools.map(unmarked) : null),
+    messages,
+    ttlMs: codex ? CODEX_TTL_MS : hour ? TTL_1H_MS : TTL_5M_MS,
+  };
+}
+
+// A thread is known by its first message. When that message itself was rewritten, the later ones still identify it.
+function findThread(scope, messages) {
+  const exact = `${scope}|${messages[0]}`;
+  if (cacheThreads.has(exact)) return [exact, cacheThreads.get(exact)];
+  for (const [key, thread] of cacheThreads) {
+    if (thread.scope !== scope) continue;
+    const overlap = Math.min(messages.length, thread.messages.length);
+    let same = 0;
+    for (let i = 1; i < overlap; i += 1) if (messages[i] === thread.messages[i]) same += 1;
+    if (same >= 2 && same * 2 >= overlap - 1) return [key, thread];
+  }
+  return [exact, null];
+}
+
+// Ordered by what would break the cache first: the model, then the prefix front to back, then time.
+function bustReason(before, after, gapMs) {
+  if (before.model !== after.model) return "model_changed";
+  if (before.tools !== after.tools) return "tools_changed";
+  if (before.system !== after.system) return "system_changed";
+  if (before.messages.some((hash, i) => i < after.messages.length && after.messages[i] !== hash)) return "prefix_mutated";
+  if (gapMs > before.ttlMs) return "ttl_expired";
+  return "unknown";
+}
+
+// Compares one answered turn with the previous turn of the same conversation. `now` is when the request arrived.
+// Returns the bust event, or null when the cache held or there is nothing to compare with.
+export function recordCacheTurn({ session = "", lane = "main", fingerprint, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 }, now = Date.now()) {
+  if (!fingerprint?.messages.length) return null;
+  // A response without usage says nothing about the cache.
+  if (!(inputTokens || cacheReadTokens || cacheWriteTokens)) return null;
+  const scope = `${session}|${lane}`;
+  const [oldKey, before] = findThread(scope, fingerprint.messages);
+  const conversation = before?.conversation
+    || [session.slice(0, 8), lane.slice(0, 24), fingerprint.messages[0].slice(0, 8)].filter(Boolean).join("/");
+  cacheThreads.delete(oldKey);
+  cacheThreads.set(`${scope}|${fingerprint.messages[0]}`, { ...fingerprint, scope, conversation, at: now, cached: cacheReadTokens + cacheWriteTokens });
+  while (cacheThreads.size > THREAD_MAX) cacheThreads.delete(cacheThreads.keys().next().value);
+  if (!before) return null;
+
+  // Everything the last turn read or wrote should be read this time. A write spike that matters shows up here too,
+  // because rewriting cached content means it was not read; writing only new content is normal growth.
+  const lost = before.cached - cacheReadTokens;
+  if (lost < BUST_MIN_LOST_TOKENS || lost < before.cached * BUST_MIN_LOST_SHARE) return null;
+  // A shorter prompt cannot waste more than it had to process again.
+  const wastedTokens = Math.min(lost, inputTokens + cacheWriteTokens);
+  if (wastedTokens < BUST_MIN_LOST_TOKENS) return null;
+  const event = {
+    at: new Date(now).toISOString(),
+    reason: bustReason(before, fingerprint, now - before.at),
+    wastedTokens,
+    conversation,
+    model: fingerprint.model,
+  };
+  cacheBusts.unshift(event);
+  cacheBusts.length = Math.min(cacheBusts.length, BUST_EVENT_MAX);
+  return event;
+}
+
+function emptyCounts() {
+  return { requests: 0, tokens: 0, offloaded: 0 };
+}
+
+function addCounts(target, tokens, offloaded) {
+  target.requests += 1;
+  target.tokens += tokens || 0;
+  if (offloaded) target.offloaded += 1;
+}
+
+function agentLabel(agentType, requestClass) {
+  if (agentType) return agentType.slice(0, 40);
+  if (requestClass === "auxiliary" || requestClass === "compaction") return "auxiliary";
+  return requestClass === "subagent" ? "subagent" : "main";
+}
+
+// Counts one turn by its Claude Code gateway hint headers. Without any of them there is nothing to group by.
+export function recordHintTurn({ promptId = "", agentType = "", requestClass = "" }, { tokens = 0, offloaded = false } = {}, now = Date.now()) {
+  if (!promptId && !agentType && !requestClass) return;
+  let type = agentLabel(agentType, requestClass);
+  // Agent types are user-defined names, so their number is capped.
+  if (!agentTypes.has(type) && agentTypes.size >= AGENT_TYPE_MAX) type = "other";
+  if (!agentTypes.has(type)) agentTypes.set(type, emptyCounts());
+  addCounts(agentTypes.get(type), tokens, offloaded);
+  if (!promptId) return;
+  const id = promptId.slice(0, 80);
+  const group = promptGroups.get(id) || { ...emptyCounts(), types: new Map() };
+  promptGroups.delete(id);
+  promptGroups.set(id, group);
+  while (promptGroups.size > PROMPT_GROUP_MAX) promptGroups.delete(promptGroups.keys().next().value);
+  group.at = new Date(now).toISOString();
+  addCounts(group, tokens, offloaded);
+  if (!group.types.has(type)) group.types.set(type, emptyCounts());
+  addCounts(group.types.get(type), tokens, offloaded);
+}
+
+const typeRows = (types) => [...types].map(([type, counts]) => ({ type, ...counts }));
+
+export function subagentStats() {
+  return {
+    byType: typeRows(agentTypes),
+    // Newest first.
+    prompts: [...promptGroups].reverse().map(([promptId, { types, ...group }]) => ({ promptId, ...group, byType: typeRows(types) })),
+  };
+}
+
+function resetDiagnostics() {
+  cacheThreads.clear();
+  cacheBusts = [];
+  promptGroups.clear();
+  agentTypes.clear();
+}
+
 export function snapshotHealth(state, config, now = Date.now()) {
   const quotas = {};
   for (const provider of config.providers) {
@@ -852,6 +1029,8 @@ export function snapshotHealth(state, config, now = Date.now()) {
     calibration: state.calibration,
     recent: Array.isArray(state.recent) ? state.recent : [],
     prefixAnatomy: state.prefixAnatomy || null,
+    cacheBusts: [...cacheBusts],
+    subagents: subagentStats(),
   };
 }
 
@@ -862,6 +1041,7 @@ export function resetMemoryForTests() {
   reservations.byAgent.clear();
   reservations.byProfile.clear();
   resetPrefixCache();
+  resetDiagnostics();
   if (timer) {
     clearTimeout(timer);
     timer = null;
