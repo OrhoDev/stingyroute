@@ -4,6 +4,7 @@ import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadConfig, stingyHome, ensureHome } from "./config.js";
+import { claudeSubEnabled } from "./passthrough-claude.js";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "stingyroute.js");
 const TOOLS = new Set(["claude", "codex"]);
@@ -120,7 +121,7 @@ export function buildSpawn(file, args, env = process.env, platform = process.pla
 }
 
 // Returns the child-only environment and the arguments for the tool.
-export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, platform = process.platform }) {
+export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSub = false, platform = process.platform }) {
   const env = { ...baseEnv };
   const origin = `http://127.0.0.1:${port}`;
   // The proxy ignores the token when no key is set, but both CLIs need one to
@@ -128,7 +129,9 @@ export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, platform
   const token = proxyApiKey || "stingyroute";
   if (tool === "claude") {
     setEnv(env, "ANTHROPIC_BASE_URL", origin, platform);
-    setEnv(env, "ANTHROPIC_AUTH_TOKEN", token, platform);
+    // With subscription passthrough, any token here would replace Claude Code's own OAuth login.
+    if (claudeSub) deleteEnv(env, "ANTHROPIC_AUTH_TOKEN", platform);
+    else setEnv(env, "ANTHROPIC_AUTH_TOKEN", token, platform);
     setEnv(env, "CLAUDE_CODE_GATEWAY_HINT_HEADERS", "1", platform);
     deleteEnv(env, "ANTHROPIC_API_KEY", platform);
     return { env, args };
@@ -259,15 +262,12 @@ export async function runWrapper({ tool, args, local, port }) {
   }
   const config = loadConfig({ port, local });
   const { proxyApiKey } = config.runtime;
-  const launch = gatewayLaunch(tool, { baseEnv, args, port: config.runtime.port, proxyApiKey });
+  const launch = gatewayLaunch(tool, { baseEnv, args, port: config.runtime.port, proxyApiKey, claudeSub: claudeSubEnabled(config) });
   const target = buildSpawn(binary, launch.args, launch.env);
 
   const proxy = await ensureProxy({ port: config.runtime.port, proxyApiKey, local, env: baseEnv });
   if (proxy.started) {
     console.error(`StingyRoute started in the background on port ${config.runtime.port} (pid ${proxy.pid}, log ${proxy.logFile}).`);
-  }
-  if (tool === "codex") {
-    console.error("Warning: Codex needs POST /v1/responses, which StingyRoute does not serve yet. Model requests will fail.");
   }
   return runChild(target.command, target.args, { ...target.options, env: launch.env });
 }

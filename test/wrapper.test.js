@@ -84,6 +84,12 @@ describe("wrapper helpers", () => {
     assert.equal(win.env.Anthropic_Api_Key, undefined);
   });
 
+  it("leaves Claude Code's own login in place with subscription passthrough", () => {
+    const baseEnv = { Anthropic_Auth_Token: "stale", ANTHROPIC_API_KEY: "real" };
+    const { env } = gatewayLaunch("claude", { baseEnv, args: [], port: 9000, proxyApiKey: "sr_test", claudeSub: true, platform: "win32" });
+    assert.deepEqual(env, { ANTHROPIC_BASE_URL: "http://127.0.0.1:9000", CLAUDE_CODE_GATEWAY_HINT_HEADERS: "1" });
+  });
+
   it("finds nothing on an empty PATH", () => {
     assert.equal(findBinary("claude", { PATH: "" }), null);
   });
@@ -163,12 +169,25 @@ describe("wrapper commands", () => {
     const result = await runCli(["--port", String(port), "codex", "exec", "hi"], env(), root);
     assert.equal(result.code, 0, result.stderr);
     assert.doesNotMatch(result.stderr, /started in the background/);
-    assert.match(result.stderr, /v1\/responses/);
+    assert.doesNotMatch(result.stderr, /v1\/responses/);
     const seen = received();
     assert.ok(seen.args.includes(`model_providers.stingyroute.base_url=http://127.0.0.1:${port}/v1`));
     assert.deepEqual(seen.args.slice(-2), ["exec", "hi"]);
     assert.equal(seen.env.OPENAI_BASE_URL, `http://127.0.0.1:${port}/v1`);
     assert.equal(seen.env.STINGYROUTE_API_KEY, "sr_test");
+  });
+
+  it("does not give Claude Code a token when the config enables subscription passthrough", async () => {
+    const subHome = path.join(root, "sub");
+    fs.mkdirSync(subHome);
+    const example = JSON.parse(fs.readFileSync(path.join(ROOT, "providers.json.example"), "utf8"));
+    fs.writeFileSync(path.join(subHome, ".env"), "PROXY_API_KEY=sr_test\n");
+    fs.writeFileSync(path.join(subHome, "providers.json"), JSON.stringify({ ...example, settings: { ...example.settings, subscriptionPassthrough: { claude: true } } }));
+    // The proxy from the first test is still up, so only the child env depends on this config.
+    const result = await runCli(["--port", String(port), "claude"], env({ STINGYROUTE_HOME: subHome }), root);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(received().env.ANTHROPIC_AUTH_TOKEN, null);
+    assert.equal(received().env.ANTHROPIC_BASE_URL, `http://127.0.0.1:${port}`);
   });
 
   it("fails clearly when the CLI is missing", async () => {
