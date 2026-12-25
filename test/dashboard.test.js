@@ -1,0 +1,165 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+const html = fs.readFileSync(new URL("../src/dashboard.html", import.meta.url), "utf8").replace(/\r\n/g, "\n");
+const script = /<script>([\s\S]*)<\/script>/.exec(html)[1];
+
+// Just enough DOM to run the dashboard script. There is no HTML parser, so text can only ever stay text.
+class Node {
+  constructor(tag) {
+    this.tag = tag;
+    this.children = [];
+    this.attributes = {};
+    this.dataset = {};
+    this.style = {};
+    this.classList = { toggle() {} };
+    this.className = "";
+    this.hidden = false;
+    this.open = false;
+    this.own = "";
+  }
+  set textContent(value) { this.own = String(value); this.children = []; }
+  get textContent() { return this.own + this.children.map((child) => (typeof child === "string" ? child : child.textContent)).join(""); }
+  set innerHTML(value) { throw new Error("innerHTML is not allowed: " + value); }
+  append(...nodes) { this.children.push(...nodes); }
+  appendChild(node) { this.children.push(node); return node; }
+  replaceChildren(...nodes) { this.own = ""; this.children = nodes; }
+  setAttribute(name, value) { this.attributes[name] = String(value); }
+  addEventListener() {}
+}
+
+function boot() {
+  const byId = new Map();
+  for (const [, tag, attrs, id] of html.matchAll(/<([a-z0-9]+)\b([^<>]*?)\sid="([^"]+)"/g)) {
+    const node = new Node(tag);
+    node.hidden = /\shidden\b/.test(attrs);
+    byId.set(id, node);
+  }
+  const document = {
+    getElementById: (id) => byId.get(id) || null,
+    createElement: (tag) => new Node(tag),
+    createTextNode: (text) => { const node = new Node("#text"); node.textContent = text; return node; },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+  };
+  const pending = () => new Promise(() => {});
+  const render = new Function("document", "fetch", "setInterval", "localStorage", "prompt", "navigator", script + "\nreturn render;")(
+    document, pending, () => 0, { getItem: () => null }, () => null, {},
+  );
+  const $ = (id) => {
+    assert.ok(byId.has(id), "missing #" + id);
+    return byId.get(id);
+  };
+  return { render, $ };
+}
+
+const find = (node, tag) => [node, ...node.children.flatMap((child) => find(child, tag))].filter((item) => item.tag === tag);
+const bust = (at = 1) => ({ at, reason: "tools_changed", model: "m", conversation: "c", wastedTokens: 2048 });
+const tax = {
+  tokens: 40000, cachedUsdPer100Turns: 0.4, activeAgents: 3, concurrentTokens: 120000, concurrentUsdPer100Turns: 1.2,
+  cliffs: [
+    { id: "claude", label: "Claude compaction zone", tokens: 200000, headroom: 160000 },
+    { id: "gpt", label: "GPT-6.2 long-context price", tokens: 272000, headroom: 232000 },
+  ],
+  top: [{ label: "mcp__github", count: 40, tokens: 12000 }],
+};
+
+describe("dashboard rendering", () => {
+  it("renders an empty payload with every fold closed", () => {
+    const { render, $ } = boot();
+    render({});
+    assert.equal($("bustPill").textContent, "0 cache busts");
+    assert.equal($("bustPill").className, "chip ok");
+    for (const id of ["bustFold", "agentFold", "taxFold"]) assert.equal($(id).open, false, id);
+    assert.equal($("taxLine").textContent, "No request with tools seen yet");
+    assert.equal($("agentLine").textContent, "No hint headers seen");
+    assert.equal($("diagBody").hidden, true);
+  });
+
+  it("opens the bust table when busts appear and respects a manual close", () => {
+    const { render, $ } = boot();
+    render({ cacheBusts: [bust()] });
+    assert.equal($("bustFold").open, true);
+    assert.equal($("bustPill").textContent, "1 cache bust");
+    assert.equal($("bustPill").className, "chip bad");
+    $("bustFold").open = false;
+    render({ cacheBusts: [bust()] });
+    assert.equal($("bustFold").open, false);
+    render({ cacheBusts: [bust(2), bust()] });
+    assert.equal($("bustFold").open, true);
+    render({ cacheBusts: [] });
+    assert.equal($("bustFold").open, false);
+  });
+
+  it("summarizes the prefix tax and counts sessions, not agent rows", () => {
+    const { render, $ } = boot();
+    const row = (session, active) => ({ session, active, client: "claude", lastSeen: 0 });
+    render({ prefixTax: tax, fleet: [row("a", true), row("a", true), row("b", true), row("c", false)] });
+    assert.equal($("taxLine").textContent, "40,000 prefix tokens/turn · 2 active sessions · heaviest: mcp__github (12,000)");
+  });
+
+  it("shows GPT headroom only with Codex Sub on", () => {
+    const { render, $ } = boot();
+    render({ prefixTax: tax, subscription: { codex: false } });
+    assert.match($("prefixTax").textContent, /Claude compaction zone/);
+    assert.doesNotMatch($("prefixTax").textContent, /GPT/);
+    render({ prefixTax: tax, subscription: { codex: true } });
+    assert.match($("prefixTax").textContent, /GPT-6\.2 long-context price/);
+  });
+
+  it("summarizes subagents by main, aux and other agent requests", () => {
+    const { render, $ } = boot();
+    const row = (type, requests, offloaded) => ({ type, requests, offloaded, tokens: 10 });
+    render({ subagents: { byType: [row("main", 12, 0), row("auxiliary", 5, 3), row("Explore", 1, 1)] } });
+    assert.equal($("agentLine").textContent, "12 main requests · 3 of 5 aux requests offloaded · 1 of 1 subagent request offloaded");
+  });
+
+  it("expands and collapses every section, keeping busts open", () => {
+    const { render, $ } = boot();
+    render({ cacheBusts: [bust()] });
+    $("expandAll").onclick();
+    for (const id of ["bustFold", "agentFold", "taxFold"]) assert.equal($(id).open, true, id);
+    assert.equal($("diagBody").hidden, false);
+    $("collapseAll").onclick();
+    assert.equal($("bustFold").open, true);
+    assert.equal($("agentFold").open, false);
+    assert.equal($("taxFold").open, false);
+    assert.equal($("diagBody").hidden, true);
+    assert.equal($("requestsBody").hidden, false);
+  });
+
+  it("labels the two cache hit rates differently", () => {
+    const { render, $ } = boot();
+    render({});
+    assert.match($("kpis").textContent, /Paid Spend/);
+    assert.match($("kpis").textContent, /Paid API Cache Hit %/);
+    assert.match($("subStats").textContent, /Sub Cache Hit %/);
+  });
+});
+
+describe("dashboard safety and copy", () => {
+  it("keeps untrusted values as text", () => {
+    const { render, $ } = boot();
+    const evil = '<img src=x onerror="alert(1)">';
+    render({
+      cacheBusts: [{ ...bust(), reason: evil, conversation: evil }],
+      subagents: { byType: [{ type: evil, requests: 1, tokens: 1, offloaded: 0 }] },
+      prefixTax: { ...tax, top: [{ label: evil, count: 1, tokens: 1 }] },
+      fleet: [{ session: evil, agentType: evil, active: true, client: "claude", lastSeen: 0 }],
+    });
+    for (const id of ["cacheBusts", "subagentTypes", "prefixTop", "taxLine", "fleetRows"]) {
+      assert.ok($(id).textContent.includes("<img"), id);
+      assert.equal(find($(id), "img").length, 0, id);
+    }
+  });
+
+  it("uses no HTML string sinks", () => {
+    assert.doesNotMatch(html, /innerHTML|outerHTML|insertAdjacentHTML|document\.write|\beval\(/);
+  });
+
+  it("has no em dashes and no external scripts or styles", () => {
+    assert.equal(html.includes("\u2014"), false);
+    assert.doesNotMatch(html, /<script[^>]+src=|<link[^>]+rel="stylesheet"|@import/);
+  });
+});

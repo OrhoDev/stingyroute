@@ -25,7 +25,7 @@
     * { box-sizing: border-box; }
     html, body { margin: 0; background: var(--bg); color: var(--text); }
     body { font: 15px/1.45 system-ui, sans-serif; }
-    main { max-width: 920px; margin: 0 auto; padding: 28px 20px 40px; }
+    main { max-width: 920px; margin: 0 auto; padding: 18px 20px 40px; }
     header {
       display: flex; justify-content: space-between; align-items: center; gap: 12px;
     }
@@ -48,21 +48,25 @@
     button:hover { background: var(--surface-hover); }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button:disabled:hover { background: var(--surface); }
-    .sub-toggles { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px; }
+    .sub-toggles { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 12px; }
+    .sub-toggles button { padding: 4px 9px; }
     .sub-toggles button[aria-pressed="true"] { border-color: #8fbf8f; color: #8fbf8f; }
-    .sub-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; padding: 0 12px 12px; }
+    .sub-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; padding: 0 12px 10px; }
+    .sub-stats .kpi b { font-size: 16px; }
     .output-stats { grid-template-columns: repeat(4, 1fr); padding-top: 12px; }
     .sub-line { margin: 0; padding: 0 12px 12px; color: var(--text-muted); font-size: 12px; }
     .sub-line[hidden] { display: none; }
     #subStatus.err, #cacheWarn { color: #e7b4b4; }
     .kpis {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 20px 0 8px;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 12px 0 0;
     }
-    .hero { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin: 28px 0 0; }
-    .hero .kpi { background: var(--surface); border: 1px solid var(--border); padding: 12px 14px; }
+    .hero { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin: 14px 0 0; }
+    .hero .kpi, .kpis .kpi { background: var(--surface); border: 1px solid var(--border); padding: 10px 14px; }
     .hero .kpi b { font-size: 26px; }
+    .kpis .kpi b { font-size: 20px; }
     .hero .kpi b i { font-style: normal; color: #8fbf8f; }
-    .pace { padding: 0 12px 12px; }
+    .pace { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); column-gap: 20px; padding: 0 12px 10px; }
+    .pace > .pace-row:last-child { grid-column: 1 / -1; }
     .pace[hidden] { display: none; }
     .pace-row { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
     .pace-track { position: relative; height: 8px; margin-top: 4px; background: var(--track); }
@@ -82,7 +86,25 @@
       border: 1px solid #8a4b4b; color: #e7b4b4; font-size: 12px; letter-spacing: 0.04em;
     }
     .pill[hidden] { display: none; }
-    section { margin-top: 28px; }
+    section { margin-top: 18px; }
+    section.folded { margin-top: 8px; }
+    .fold > summary {
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px;
+      background: var(--surface); border: 1px solid var(--border); cursor: pointer; list-style: none;
+    }
+    .fold > summary::-webkit-details-marker { display: none; }
+    .fold > summary::before { content: "▸"; color: var(--text-dim); width: 10px; }
+    .fold[open] > summary::before { content: "▾"; }
+    .fold > summary:hover { background: var(--surface-hover); }
+    .fold > summary h2 { margin: 0; }
+    .fold > .panel { border-top: 0; }
+    .fold-line { color: var(--text-dim); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
+    .chip { padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 10px; font-size: 12px; }
+    .chip.ok { border-color: #4f7a4f; color: #8fbf8f; }
+    .chip.bad { border-color: #8a4b4b; color: #e7b4b4; }
+    .view-bar { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+    .view-bar button { padding: 4px 8px; font-size: 12px; }
+    .view-bar + section { margin-top: 8px; }
     h2 { margin: 0 0 8px; font-size: 15px; font-weight: 400; color: var(--text-muted); }
     .section-head {
       display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 0 0 8px;
@@ -173,7 +195,7 @@
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="20" height="20" fill="none" aria-hidden="true"><circle cx="16" cy="16" r="12.5" fill="#111419" stroke="#8b949e" stroke-width="1.3"/><path d="M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6" stroke="#8b949e" stroke-width="1.3" stroke-linecap="round" stroke-linejoin="round"/></svg>
         <div>
           <h1>StingyRoute</h1>
-          <div class="meta" id="clock">—</div>
+          <div class="meta" id="clock">Loading</div>
         </div>
       </div>
       <div class="actions">
@@ -272,8 +294,9 @@
     </section>
     <div class="hero" id="hero"></div>
     <div class="kpis" id="kpis"></div>
-    <section>
-      <h2>Output Tokens</h2>
+    <section class="folded">
+      <details class="fold" id="outputFold">
+      <summary><h2>Output Tokens</h2><span class="fold-line" id="outputLine">No replies seen yet</span></summary>
       <div class="panel">
         <div class="sub-stats output-stats" id="outputStats"></div>
         <div class="scroll">
@@ -285,6 +308,7 @@
           </table>
         </div>
       </div>
+      </details>
     </section>
     <section>
       <h2>Subscription Mode</h2>
@@ -301,8 +325,13 @@
         <p class="sub-line" id="subStatus" hidden></p>
       </div>
     </section>
+    <div class="view-bar" role="group" aria-label="Diagnostics view">
+      <button id="expandAll" type="button">Expand all</button>
+      <button id="collapseAll" type="button">Collapse all</button>
+    </div>
     <section>
-      <h2>Cache Bust X-Ray</h2>
+      <details class="fold" id="bustFold">
+      <summary><h2>Cache Bust X-Ray</h2><span class="chip ok" id="bustPill">0 cache busts</span></summary>
       <div class="panel scroll">
         <table class="feed">
           <thead>
@@ -311,9 +340,11 @@
           <tbody id="cacheBusts"></tbody>
         </table>
       </div>
+      </details>
     </section>
-    <section>
-      <h2>Subagents</h2>
+    <section class="folded">
+      <details class="fold" id="agentFold">
+      <summary><h2>Subagents</h2><span class="fold-line" id="agentLine">No hint headers seen</span></summary>
       <div class="panel scroll">
         <table class="feed">
           <thead>
@@ -322,10 +353,11 @@
           <tbody id="subagentTypes"></tbody>
         </table>
       </div>
+      </details>
     </section>
-    <section>
-      <h2>Turn-0 Prefix Tax</h2>
-      <p id="ttlTip" hidden></p>
+    <section class="folded">
+      <details class="fold" id="taxFold">
+      <summary><h2>Turn-0 Prefix Tax</h2><span class="fold-line" id="taxLine">No request with tools seen yet</span></summary>
       <div class="panel scroll">
         <dl class="diag" id="prefixTax"></dl>
         <table class="feed">
@@ -335,6 +367,8 @@
           <tbody id="prefixTop"></tbody>
         </table>
       </div>
+      </details>
+      <p class="cfg-hint" id="ttlTip" hidden></p>
     </section>
     <section>
       <h2>Active Sessions &amp; Agents</h2>
@@ -406,6 +440,12 @@
     const diagBody = document.getElementById("diagBody");
     const diag = document.getElementById("diag");
     let diagOpen = false;
+    const bustFold = document.getElementById("bustFold");
+    const agentFold = document.getElementById("agentFold");
+    const taxFold = document.getElementById("taxFold");
+    const outputFold = document.getElementById("outputFold");
+    // Count and newest time of the busts already shown. The table reopens only when this changes.
+    let bustSeen = "";
     const configBtn = document.getElementById("configBtn");
     const configDrawer = document.getElementById("configDrawer");
     const configStatus = document.getElementById("configStatus");
@@ -424,7 +464,7 @@
 
     function pct(n, d) { return d ? Math.round((n / d) * 100) : 0; }
     function rateLabel(rate) {
-      if (rate == null || !Number.isFinite(Number(rate))) return "—";
+      if (rate == null || !Number.isFinite(Number(rate))) return "n/a";
       return Math.round(Number(rate) * 100) + "%";
     }
     function compactCount(n) {
@@ -470,7 +510,7 @@
       return `${row.agent}/${row.profile} · ${path.join(" ↪ ")}${failed}`;
     }
     function reasonText(items) {
-      if (!Array.isArray(items) || !items.length) return "—";
+      if (!Array.isArray(items) || !items.length) return "n/a";
       return items.map((item) => `${item.id}: ${item.reason}`).join(", ");
     }
     function tokens(n) {
@@ -600,7 +640,7 @@
       if (q.rpmLimit) return (q.rpm || 0) + "/" + q.rpmLimit;
       if (q.rpdLimit) return (q.rpd || 0) + "/" + q.rpdLimit;
       if (q.tpdLimit) return tokens(q.tpd) + "/" + tokens(q.tpdLimit);
-      return "—";
+      return "n/a";
     }
     function pressureBar(q) {
       const daily = dailyCap(q);
@@ -613,7 +653,7 @@
         return bar;
       }
       const used = pressure(q);
-      if (used == null) return document.createTextNode("—");
+      if (used == null) return document.createTextNode("n/a");
       const bar = el("div", { className: "bar" });
       const fill = document.createElement("i");
       fill.style.width = Math.round(used * 100) + "%";
@@ -761,7 +801,7 @@
       document.getElementById("profileDelete").disabled = selectedProfile === "auto";
       renderWaterfallEditor();
     }
-    const KEY_TUNNEL_TIP = "Local only — use stingyroute init/add while --tunnel is active";
+    const KEY_TUNNEL_TIP = "Local only. Use stingyroute init/add while --tunnel is active";
     let openKeyEditor = null;
     function keysLocked() {
       return Boolean((configDraft && configDraft.tunnelActive) || (latest && latest.tunnel));
@@ -1099,7 +1139,7 @@
       const stats = document.getElementById("subStats");
       stats.replaceChildren();
       for (const [label, value, title] of [
-        ["Cache Hit Rate", prompt ? rateLabel((claude.read + codex.read) / prompt) : "n/a", "cache read / (cache read + cache write + uncached input), subscription turns"],
+        ["Sub Cache Hit %", prompt ? rateLabel((claude.read + codex.read) / prompt) : "n/a", "cache read / (cache read + cache write + uncached input), subscription turns"],
         ["Claude Sub turns", tokens(claude.turns), ""],
         ["Codex Sub turns", tokens(codex.turns), ""],
         ["Offloaded turns", tokens(t.subOffloadedCount), savedText(t.subOffloadedTokens) + " estimated input tokens kept off the plan"],
@@ -1138,19 +1178,51 @@
         body.append(row);
       }
     }
+    function plural(n, word) {
+      return tokens(n) + " " + word + (Number(n) === 1 ? "" : "s");
+    }
+    function taxSummary(data) {
+      const tax = data.prefixTax;
+      if (!tax) return "No request with tools seen yet";
+      const sessions = new Set((data.fleet || []).filter((row) => row.active).map((row) => row.session)).size;
+      const heaviest = (tax.top || [])[0];
+      return [
+        tokens(tax.tokens) + " prefix tokens/turn",
+        plural(sessions, "active session"),
+        heaviest ? "heaviest: " + heaviest.label + " (" + tokens(heaviest.tokens) + ")" : ""
+      ].filter(Boolean).join(" · ");
+    }
+    function agentSummary(rows) {
+      if (!rows.length) return "No hint headers seen";
+      const main = { requests: 0, offloaded: 0 };
+      const aux = { requests: 0, offloaded: 0 };
+      const sub = { requests: 0, offloaded: 0 };
+      for (const row of rows) {
+        const group = row.type === "main" ? main : row.type === "auxiliary" ? aux : sub;
+        group.requests += Number(row.requests || 0);
+        group.offloaded += Number(row.offloaded || 0);
+      }
+      return [
+        plural(main.requests, "main request"),
+        tokens(aux.offloaded) + " of " + plural(aux.requests, "aux request") + " offloaded",
+        sub.requests ? tokens(sub.offloaded) + " of " + plural(sub.requests, "subagent request") + " offloaded" : ""
+      ].filter(Boolean).join(" · ");
+    }
     function renderFleet(data) {
       const tax = data.prefixTax;
+      const codexOn = Boolean((data.subscription || {}).codex);
+      document.getElementById("taxLine").textContent = taxSummary(data);
       const summary = document.getElementById("prefixTax");
       summary.replaceChildren();
       const lines = !tax ? [] : [
         ["Prefix on every turn", tokens(tax.tokens) + " tokens"],
         ["Cached cost per 100 turns", "≈" + money(tax.cachedUsdPer100Turns) + " at list price"],
         ["Active in last 5 min", tax.activeAgents + " × " + tokens(tax.tokens) + " = " + tokens(tax.concurrentTokens) + " tokens · ≈" + money(tax.concurrentUsdPer100Turns) + " per 100 turns each"],
-        ...tax.cliffs.map((cliff) => [cliff.label + " (" + tokens(cliff.tokens) + ")", cliff.headroom >= 0 ? tokens(cliff.headroom) + " headroom" : tokens(-cliff.headroom) + " over"])
+        ...tax.cliffs.filter((cliff) => codexOn || cliff.id !== "gpt").map((cliff) => [cliff.label + " (" + tokens(cliff.tokens) + ")", cliff.headroom >= 0 ? tokens(cliff.headroom) + " headroom" : tokens(-cliff.headroom) + " over"])
       ];
       for (const [label, value] of lines) summary.append(el("dt", null, label), el("dd", null, value));
       fillRows("prefixTop", ((tax || {}).top || []).map((row) => [
-        [row.label], [row.count == null ? "—" : tokens(row.count)], [tokens(row.tokens)]
+        [row.label], [row.count == null ? "n/a" : tokens(row.count)], [tokens(row.tokens)]
       ]), "No request with tools seen yet", 3);
       fillRows("fleetRows", (data.fleet || []).map((row) => [
         [(row.client === "claude" ? "Session " : "Conversation ") + row.session.slice(0, 8), (row.active ? "active" : "idle") + " · last seen " + new Date(row.lastSeen).toLocaleTimeString()],
@@ -1169,6 +1241,9 @@
       const share = (value) => value == null ? "n/a" : (value * 100).toFixed(value < 0.1 ? 1 : 0) + "%";
       const stats = document.getElementById("outputStats");
       stats.replaceChildren();
+      document.getElementById("outputLine").textContent = total.turns
+        ? tokens(total.outputTokens) + " output tokens \u00b7 " + share(total.outputPerInput) + " of input \u00b7 \u2248" + money(total.outputUsd) + " est. output cost \u00b7 " + tokens(total.spikes) + " verbosity spikes"
+        : "No replies seen yet";
       for (const [label, value, sub, title] of [
         ["Output tokens", tokens(total.outputTokens), tokens(total.turns) + " replies", "Tokens the models wrote back, including reasoning when the provider counts it."],
         ["Output / input", share(total.outputPerInput), "of all input, cached or not", "Output tokens divided by all input tokens."],
@@ -1187,13 +1262,24 @@
       ]), "No replies seen since the proxy started", 9);
     }
     function renderDiagnostics(data) {
-      fillRows("cacheBusts", (data.cacheBusts || []).slice(0, 10).map((event) => [
+      const busts = data.cacheBusts || [];
+      const pill = document.getElementById("bustPill");
+      pill.textContent = plural(busts.length, "cache bust");
+      pill.className = busts.length ? "chip bad" : "chip ok";
+      const seen = busts.length ? busts.length + " " + busts[0].at : "";
+      if (seen !== bustSeen) {
+        bustSeen = seen;
+        bustFold.open = Boolean(seen);
+      }
+      const types = (data.subagents || {}).byType || [];
+      document.getElementById("agentLine").textContent = agentSummary(types);
+      fillRows("cacheBusts", busts.slice(0, 10).map((event) => [
         [new Date(event.at).toLocaleTimeString()],
         [event.reason, event.model],
         [event.conversation],
         [tokens(event.wastedTokens)]
       ]), "No cache busts seen on subscription turns");
-      fillRows("subagentTypes", ((data.subagents || {}).byType || []).map((row) => [
+      fillRows("subagentTypes", types.map((row) => [
         [row.type], [tokens(row.requests)], [tokens(row.tokens)], [tokens(row.offloaded)]
       ]), "No hint headers seen. Set CLAUDE_CODE_GATEWAY_HINT_HEADERS=1");
     }
@@ -1293,10 +1379,10 @@
       kpis.replaceChildren();
       renderHero(data);
       for (const [label, value, tone, sub, title] of [
-        ["Paid", money(paid), paid ? "" : "paid-zero", paidSubline(data), moneyTitle(paid)],
-        ["Tokens", tokens(t.forwardedTokens), "", "", ""],
-        ["Free", pct(t.freeHits, t.requests) + "%", "", "", ""],
-        ["Cache", rateLabel(t.cacheHitRate), "", "paid tokens", cacheTitle]
+        ["Paid Spend", money(paid), paid ? "" : "paid-zero", paidSubline(data), moneyTitle(paid)],
+        ["Tokens Sent", tokens(t.forwardedTokens), "", "", ""],
+        ["Free Requests", pct(t.freeHits, t.requests) + "%", "", "", ""],
+        ["Paid API Cache Hit %", rateLabel(t.cacheHitRate), "", "paid tokens", cacheTitle]
       ]) {
         const card = el("div", { className: ("kpi " + tone).trim() });
         card.append(el("span", null, label), el("b", title ? { title } : null, value));
@@ -1323,7 +1409,7 @@
           tr.append(
             td(id),
             td(statusOf(q)),
-            td(q.model || "—"),
+            td(q.model || "n/a"),
             td(caps, "tag"),
             barCell,
             td(limitLabel(q))
@@ -1355,7 +1441,7 @@
           tr.append(
             td(time),
             td(route, "route", route),
-            td(tokens(row.prompt) + (row.cached ? " · " + tokens(row.cached) : "")),
+            td(tokens(row.prompt) + (row.cached ? " · " + tokens(row.cached) + " cached" : "")),
             td(tokens(row.completion)),
             td(money(row.costUsd), costClass(row.costUsd), moneyTitle(row.costUsd))
           );
@@ -1367,7 +1453,7 @@
           const cell = el("td", { colspan: "5" });
           const dl = document.createElement("dl");
           addReceipt(dl, "Status", row.status || "ok");
-          addReceipt(dl, "Model", row.model || "—");
+          addReceipt(dl, "Model", row.model || "n/a");
           if (row.routeType) addReceipt(dl, "Route type", row.routeType);
           addReceipt(dl, "Cached", tokens(row.cached));
           addReceipt(dl, "Raw", tokens(row.rawTokens));
@@ -1440,6 +1526,19 @@
       diagOpen = !diagOpen;
       if (latest) render(latest);
     };
+    function setAllOpen(open) {
+      agentFold.open = open;
+      taxFold.open = open;
+      outputFold.open = open;
+      bustFold.open = open || Boolean(bustSeen);
+      diagOpen = open;
+      feedExpanded = open;
+      feedCollapsed = false;
+      if (!open) openId = null;
+      if (latest) render(latest);
+    }
+    document.getElementById("expandAll").onclick = () => setAllOpen(true);
+    document.getElementById("collapseAll").onclick = () => setAllOpen(false);
     feedMore.onclick = () => {
       feedExpanded = !feedExpanded;
       if (!feedExpanded) openId = null;
