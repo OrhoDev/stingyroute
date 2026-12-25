@@ -3,11 +3,11 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock } from "./state.js";
+import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordCompactionGuard } from "./state.js";
 import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey } from "./config.js";
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
-import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
+import { checkCompactionLivelock, checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
@@ -248,6 +248,21 @@ function modelsPayload(config) {
   return { object: "list", data };
 }
 
+function sessionIdOf(headers, body) {
+  const id = headers["x-stingyroute-session"] || headers["x-claude-code-session-id"] || headers["x-session-id"] || headers.session_id
+    || body.metadata?.user_id || body.prompt_cache_key;
+  return typeof id === "string" ? id : "";
+}
+
+function sendBlocked(res, model, message, { anthropic, stream }) {
+  if (stream) {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    res.end(anthropic ? anthropicBlockedSse(model, message) : openaiBlockedSse(model, message));
+    return;
+  }
+  return json(res, 200, anthropic ? anthropicBlockedJson(model, message) : openaiBlockedJson(model, message));
+}
+
 async function handleChat(req, res, config, { anthropic }) {
   const abort = new AbortController();
   const onClose = () => {
@@ -278,21 +293,19 @@ async function handleChat(req, res, config, { anthropic }) {
 
   const openaiBody = anthropic ? anthropicRequestToOpenAI(parsed) : parsed;
   const stream = Boolean(parsed.stream);
+  const livelock = checkCompactionLivelock(openaiBody.messages, config.settings, {
+    sessionId: sessionIdOf(req.headers, parsed),
+    client: req.headers["user-agent"],
+  });
+  recordCompactionGuard(loadState(), livelock);
+  if (livelock.detected) {
+    console.log(`[compaction-guard] repeated re-read after compaction (${livelock.count}x)${livelock.blocked ? " | short-circuited" : ""}`);
+  }
+  if (livelock.blocked) return sendBlocked(res, openaiBody.model, livelock.message, { anthropic, stream });
   const history = checkHistoryLoop(openaiBody.messages, config.settings);
   if (history.blocked) {
     recordLoopBlock(loadState());
-    if (anthropic && stream) {
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-      res.end(anthropicBlockedSse(openaiBody.model, history.message));
-      return;
-    }
-    if (anthropic) return json(res, 200, anthropicBlockedJson(openaiBody.model, history.message));
-    if (stream) {
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-      res.end(openaiBlockedSse(openaiBody.model, history.message));
-      return;
-    }
-    return json(res, 200, openaiBlockedJson(openaiBody.model, history.message));
+    return sendBlocked(res, openaiBody.model, history.message, { anthropic, stream });
   }
 
   const result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
