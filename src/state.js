@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
+import { resetFleet } from "./fleet.js";
 
 const EMPTY = () => ({
   version: 1,
@@ -1001,7 +1002,7 @@ function bustReason(before, after, gapMs) {
 
 // Compares one answered turn with the previous turn of the same conversation. `now` is when the request arrived.
 // Returns the bust event, or null when the cache held or there is nothing to compare with.
-export function recordCacheTurn({ session = "", lane = "main", fingerprint, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 }, now = Date.now()) {
+export function recordCacheTurn({ session = "", lane = "main", subagent = false, fingerprint, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 }, now = Date.now()) {
   if (!fingerprint?.messages.length) return null;
   // A response without usage says nothing about the cache.
   if (!(inputTokens || cacheReadTokens || cacheWriteTokens)) return null;
@@ -1027,6 +1028,7 @@ export function recordCacheTurn({ session = "", lane = "main", fingerprint, inpu
     wastedTokens,
     conversation,
     model: fingerprint.model,
+    subagent,
   };
   cacheBusts.unshift(event);
   cacheBusts.length = Math.min(cacheBusts.length, BUST_EVENT_MAX);
@@ -1084,6 +1086,7 @@ function resetDiagnostics() {
   cacheBusts = [];
   promptGroups.clear();
   agentTypes.clear();
+  resetFleet();
 }
 
 export function snapshotHealth(state, config, now = Date.now()) {

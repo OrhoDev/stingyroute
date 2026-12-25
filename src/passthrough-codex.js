@@ -7,6 +7,7 @@ import { openaiBlockedJson } from "./loop-guard.js";
 import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
+import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, trimmedPayload } from "./passthrough-common.js";
 
@@ -166,6 +167,7 @@ function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
   const uncached = Math.max(0, total - cacheRead - cacheWrite);
   recordSubscriptionTurn(loadState(), { mode: "codex-sub", model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
   if (body) {
+    recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
     const session = String(body.prompt_cache_key || req.headers.session_id || req.headers["session-id"] || "");
     recordCacheTurn({ session, fingerprint: prefixFingerprint("codex-sub", body), inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
   }

@@ -1,3 +1,4 @@
+import { fleetIdentity, recordFleetTurn } from "./fleet.js";
 import { fallbackPrice, normalizeModel, priceFor, routedSavings } from "./pricing.js";
 import { resolveApiKey, apiKeyFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
 import { redactLogText } from "./redact.js";
@@ -982,9 +983,25 @@ export function streamFailureReason(provider, sseText) {
   return null;
 }
 
+function fleetTurn(model, usage, billed, optimized, offloaded) {
+  const cacheReadTokens = usage.cached || 0;
+  const cacheWriteTokens = usage.cacheWrite || 0;
+  return {
+    model,
+    inputTokens: Math.max(0, (billed.promptTokens || 0) - cacheReadTokens - cacheWriteTokens),
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens: usage.completion || 0,
+    anatomy: optimized.prefixAnatomy,
+    offloaded,
+  };
+}
+
 export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "" }) {
   const state = loadState();
   const sidecar = isSidecar === true;
+  // The vision sidecar is an internal call, not a turn of anyone's session.
+  const fleet = sidecar ? null : fleetIdentity(headers, body);
   const headerFreeOnly = headerHasFlag(headers, "x-stingy-free-only");
   const anthropicError = String(headers?.["x-stingy-anthropic-error"] || "") === "1";
   const routeOptions = { isSidecar: sidecar, parentRoutingMode };
@@ -1323,6 +1340,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         rawEstimate,
         requestedModel,
         offloaded,
+        fleet,
         estimated,
         contentType: "text/event-stream",
           sseText,
@@ -1431,6 +1449,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const shadowUsd = computeShadow(config.runtime, rawEstimate, usage.completion);
       const roi = cacheRoi(provider, usage);
       const cliff = cliffMultipliers(provider, optimized.forwardedTokens);
+      recordFleetTurn(fleet, fleetTurn(provider.model, usage, billed, optimized, offloaded));
       recordCompletion(state, {
         isFree: requestUsesFreeModel(provider, config),
         cachedTokens: usage.cached,
@@ -1619,6 +1638,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   const shadowUsd = computeShadow(config.runtime, result.rawEstimate, parsed.completion);
   const roi = cacheRoi(result.provider, parsed);
   const cliff = cliffMultipliers(result.provider, result.optimized.forwardedTokens);
+  recordFleetTurn(result.fleet, fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded));
   recordCompletion(state, {
     isFree: requestUsesFreeModel(result.provider, config),
     cachedTokens: parsed.cached,

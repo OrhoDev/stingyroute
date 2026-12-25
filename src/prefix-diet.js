@@ -396,6 +396,58 @@ function toolPrefix(name) {
   return `${name || "tool"}*`;
 }
 
+// "mcp__github__create_issue" belongs to the "mcp__github" server.
+export function toolServer(name) {
+  const mcp = /^mcp__(.+?)__/.exec(String(name || ""));
+  return mcp ? `mcp__${mcp[1]}` : "builtin";
+}
+
+const SECTION_LABELS = { memory: "CLAUDE.md / AGENTS.md", catalog: "skills / plugins / agents catalog", base: "base system prompt", context: "other injected context" };
+const SECTION_MARKERS = [
+  ["memory", /^(#+ *claudeMd\b|Contents of .*(CLAUDE|AGENTS)(\.local)?\.md|# *AGENTS\.md instructions)/i],
+  ["catalog", /^(#+ *(available )?(skills|plugins|agents)\b|The following (skills|plugins|agent types|deferred tools)\b|Available (skills|agent types)\b|<skills_instructions>|<plugins_instructions>)/i],
+];
+
+function partsText(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((part) => (typeof part === "string" ? part : part?.text || "")).join("\n");
+}
+
+// Splits one block of text at the marker lines. A new top-level heading ends a catalog.
+function addSections(totals, text, fallback) {
+  let kind = fallback;
+  let lines = [];
+  const flush = () => {
+    const chunk = lines.join("\n").trim();
+    if (chunk) totals[kind] = (totals[kind] || 0) + estimateTokensFromText(chunk);
+    lines = [];
+  };
+  for (const line of text.split("\n")) {
+    let next = SECTION_MARKERS.find(([, marker]) => marker.test(line))?.[0];
+    if (!next && kind === "catalog" && /^# /.test(line)) next = fallback;
+    if (next && next !== kind) {
+      flush();
+      kind = next;
+    }
+    lines.push(line);
+  }
+  flush();
+}
+
+// Text the client injects into the opening user turns, such as CLAUDE.md and the skills list.
+function injectedContext(messages) {
+  const blocks = [];
+  for (const msg of messages) {
+    if (msg?.role === "assistant") break;
+    if (msg?.role !== "user") continue;
+    const text = partsText(msg.content);
+    for (const match of text.matchAll(/<system-reminder>([\s\S]*?)<\/system-reminder>/g)) blocks.push(match[1]);
+    if (/^\s*# *AGENTS\.md instructions/i.test(text)) blocks.push(text);
+  }
+  return blocks;
+}
+
 export function buildPrefixAnatomy(body) {
   const messages = Array.isArray(body?.messages) ? body.messages : [];
   const tools = Array.isArray(body?.tools) ? body.tools : [];
@@ -405,6 +457,7 @@ export function buildPrefixAnatomy(body) {
   const toolsTokens = estimateTokensFromText(JSON.stringify(tools));
   const messagesTokens = estimateTokensFromText(JSON.stringify(other));
   const groups = new Map();
+  const servers = new Map();
   const toolRows = tools.map((tool) => {
     const name = toolNameOf(tool);
     const tokens = estimateTokensFromText(JSON.stringify(tool));
@@ -413,6 +466,10 @@ export function buildPrefixAnatomy(body) {
     group.count += 1;
     group.tokens += tokens;
     groups.set(prefix, group);
+    const server = servers.get(toolServer(name)) || { server: toolServer(name), count: 0, tokens: 0 };
+    server.count += 1;
+    server.tokens += tokens;
+    servers.set(server.server, server);
     return { name, tokens };
   });
   const sections = [];
@@ -431,7 +488,20 @@ export function buildPrefixAnatomy(body) {
     } else current.buf.push(line);
   }
   flush();
+  const sectionTotals = {};
+  for (const msg of messages) {
+    if (msg?.role === "system" || msg?.role === "developer") addSections(sectionTotals, partsText(msg.content), "base");
+  }
+  let contextTokens = 0;
+  for (const block of injectedContext(messages)) {
+    contextTokens += estimateTokensFromText(block);
+    addSections(sectionTotals, block, "context");
+  }
   return {
+    contextTokens,
+    turn0Tokens: systemTokens + toolsTokens + contextTokens,
+    servers: [...servers.values()].sort((a, b) => b.tokens - a.tokens),
+    sectionGroups: Object.entries(sectionTotals).map(([kind, tokens]) => ({ kind, label: SECTION_LABELS[kind], tokens })).sort((a, b) => b.tokens - a.tokens),
     systemTokens,
     toolsTokens,
     messagesTokens,

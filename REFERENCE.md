@@ -129,6 +129,14 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 - `settings.compactionGuard`: `observe` (default) only counts, `hint` also answers the turn locally without calling upstream, `off` disables. Counters are `compaction*` in `/health` totals. History is held in memory and resets on restart.
 - Shell reads it recognizes: `cat`, `type`, `Get-Content`, `head`, `tail` and `sed -n` on one file, optionally after `cd`.
 
+### Turn-0 prefix tax and session leaderboard
+
+- `GET /api/stats` adds `fleet`, `prefixTax` and `ttlIdleBusts`. Read-only, in memory, last 50 session/agent rows, reset on restart. Requests are never changed by it.
+- Rows are keyed by `x-claude-code-session-id` and `x-claude-code-agent-id`; other clients by `prompt_cache_key`, else a hash of the first user message.
+- `prefixTax` comes from the newest main agent that sent tools. Token counts are estimates. Costs are cache reads at API list price, not subscription charges.
+- The concurrent figure multiplies that one prefix by the rows seen in the last 5 minutes. Subagents with smaller prefixes make it an overestimate.
+- Prompt sections are found by markers such as `Contents of .../CLAUDE.md` and "The following skills are available". Unmatched text is counted as base prompt or other context.
+
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
 - Implemented in `src/passthrough-codex.js`, off by default (`settings.subscriptionPassthrough.codex`, or `stingyroute setup codex-sub`). Gateway guide: [https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)

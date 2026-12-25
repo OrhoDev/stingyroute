@@ -309,6 +309,30 @@
       </div>
     </section>
     <section>
+      <h2>Turn-0 Prefix Tax</h2>
+      <p id="ttlTip" hidden></p>
+      <div class="panel scroll">
+        <dl class="diag" id="prefixTax"></dl>
+        <table class="feed">
+          <thead>
+            <tr><th>Heaviest MCP server or prompt section</th><th class="num">Tools</th><th class="num">Est. tokens</th></tr>
+          </thead>
+          <tbody id="prefixTop"></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
+      <h2>Active Sessions &amp; Agents</h2>
+      <div class="panel scroll">
+        <table class="feed">
+          <thead>
+            <tr><th>Session</th><th>Agent</th><th class="num">Requests</th><th class="num">Input</th><th class="num">Cache read</th><th class="num">Cache write</th><th class="num">Output</th><th class="num">Offloaded</th></tr>
+          </thead>
+          <tbody id="fleetRows"></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
       <div class="section-head">
         <h2>Breakdown &amp; Diagnostics</h2>
         <div class="section-actions">
@@ -1085,12 +1109,12 @@
         : "";
       warn.hidden = !low.length;
     }
-    function fillRows(id, rows, empty) {
+    function fillRows(id, rows, empty, columns = 4) {
       const body = document.getElementById(id);
       body.replaceChildren();
       if (!rows.length) {
         const row = document.createElement("tr");
-        row.append(el("td", { className: "empty", colspan: "4" }, empty));
+        row.append(el("td", { className: "empty", colspan: String(columns) }, empty));
         body.append(row);
       }
       for (const cells of rows) {
@@ -1098,6 +1122,31 @@
         row.append(...cells.map(([value, title]) => td(value, "", title)));
         body.append(row);
       }
+    }
+    function renderFleet(data) {
+      const tax = data.prefixTax;
+      const summary = document.getElementById("prefixTax");
+      summary.replaceChildren();
+      const lines = !tax ? [] : [
+        ["Prefix on every turn", tokens(tax.tokens) + " tokens"],
+        ["Cached cost per 100 turns", "≈" + money(tax.cachedUsdPer100Turns) + " at list price"],
+        ["Active in last 5 min", tax.activeAgents + " × " + tokens(tax.tokens) + " = " + tokens(tax.concurrentTokens) + " tokens · ≈" + money(tax.concurrentUsdPer100Turns) + " per 100 turns each"],
+        ...tax.cliffs.map((cliff) => [cliff.label + " (" + tokens(cliff.tokens) + ")", cliff.headroom >= 0 ? tokens(cliff.headroom) + " headroom" : tokens(-cliff.headroom) + " over"])
+      ];
+      for (const [label, value] of lines) summary.append(el("dt", null, label), el("dd", null, value));
+      fillRows("prefixTop", ((tax || {}).top || []).map((row) => [
+        [row.label], [row.count == null ? "—" : tokens(row.count)], [tokens(row.tokens)]
+      ]), "No request with tools seen yet", 3);
+      fillRows("fleetRows", (data.fleet || []).map((row) => [
+        [(row.client === "claude" ? "Session " : "Conversation ") + row.session.slice(0, 8), (row.active ? "active" : "idle") + " · last seen " + new Date(row.lastSeen).toLocaleTimeString()],
+        [(row.agentType || row.requestClass || "main") + (row.agentId ? " " + row.agentId.slice(0, 12) : ""), [row.model, row.parentAgentId && "parent " + row.parentAgentId].filter(Boolean).join(" · ")],
+        [tokens(row.requests)], [tokens(row.inputTokens)], [tokens(row.cacheReadTokens)], [tokens(row.cacheWriteTokens)], [tokens(row.outputTokens)], [tokens(row.offloaded)]
+      ]), "No sessions seen since the proxy started", 8);
+      const tip = document.getElementById("ttlTip");
+      tip.hidden = !data.ttlIdleBusts;
+      tip.textContent = data.ttlIdleBusts
+        ? "Tip: " + data.ttlIdleBusts + " recent subagent cache bust(s) after more than 5 idle minutes. Consider subagentPromptCacheTtl: \"1h\" in Claude Code settings for new sessions (1h cache writes cost more)."
+        : "";
     }
     function renderDiagnostics(data) {
       fillRows("cacheBusts", (data.cacheBusts || []).slice(0, 10).map((event) => [
@@ -1314,6 +1363,7 @@
       clock.textContent = new Date().toLocaleTimeString();
       renderSubscription(data);
       renderDiagnostics(data);
+      renderFleet(data);
       updateModeSwitch(data);
       updateConfigButton(data.tunnel);
       if (configOpen) setKeyControlsLocked(Boolean(data.tunnel) || Boolean(configDraft && configDraft.tunnelActive));
