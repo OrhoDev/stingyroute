@@ -207,14 +207,28 @@ describe("wrapper commands", () => {
 
   after(async () => {
     const pidLine = fs.existsSync(path.join(root, "pid")) ? fs.readFileSync(path.join(root, "pid"), "utf8") : "";
-    if (pidLine) {
+    const pid = Number(pidLine);
+    if (pid) {
       try {
-        process.kill(Number(pidLine));
+        process.kill(pid);
       } catch {
         // Already gone.
       }
+      const deadline = Date.now() + 2000;
+      while (Date.now() < deadline) {
+        try {
+          process.kill(pid, 0);
+        } catch {
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
     }
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    try {
+      fs.rmSync(root, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+    } catch {
+      // Best-effort temp dir cleanup on slow OS shutdown.
+    }
   });
 
   const env = (extra = {}) => cleanEnv({ PATH: binDir, STINGYROUTE_HOME: home, FAKE_OUT: out, ...extra });
