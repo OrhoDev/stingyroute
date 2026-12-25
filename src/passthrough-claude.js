@@ -86,6 +86,16 @@ function responseHeaders(headers) {
   return out;
 }
 
+// The latest plan limits Anthropic reported, for the dashboard. Held in memory, so a restart never shows old numbers.
+function noteRateLimit(config, headers) {
+  const unified = Object.entries(headers).filter(([name]) => name.startsWith("anthropic-ratelimit-unified-"));
+  if (!unified.length || !config.runtime) return;
+  config.runtime.claudeRateLimit = {
+    at: Date.now(),
+    headers: Object.fromEntries(unified.map(([name, value]) => [name.slice("anthropic-ratelimit-unified-".length), String(value).slice(0, 200)])),
+  };
+}
+
 function blockText(content) {
   if (typeof content === "string") return content;
   return JSON.stringify(content ?? "");
@@ -162,7 +172,10 @@ function forward(req, res, config, { route, payload, stream, onDone }) {
     headers: upstreamHeaders(req, stream),
     payload,
     stream,
-    responseHeaders,
+    responseHeaders: (headers) => {
+      noteRateLimit(config, headers);
+      return responseHeaders(headers);
+    },
     pickUsage: (event) => [event.message?.usage, event.usage],
     onDone,
     onUnreachable: (err) => sendError(res, 502, "api_error", `Could not reach Anthropic: ${redactLogText(err.code || err.message)}`),

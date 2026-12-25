@@ -502,7 +502,8 @@ describe("Claude Code subscription passthrough", () => {
       assert.equal(sub.claude, true);
       assert.equal(sub.codex, false);
       assert.equal(sub.cacheSafeOnly, true);
-      assert.deepEqual(sub.offloadHints.classes, ["auxiliary", "compaction"]);
+      assert.deepEqual(sub.offloadHints.classes, ["auxiliary"]);
+      assert.deepEqual(sub.offloadHints.agentTypes, ["Explore"]);
     });
 
     it("rejects wrong types and offloading main turns", () => {
