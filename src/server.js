@@ -71,14 +71,26 @@ function json(res, status, body, onDone) {
 }
 
 function finishTooLarge(req, res) {
-  // Keep reading and discarding the rest of the body so the client receives the
-  // 413 instead of a connection reset; give up only if the client keeps sending.
+  // Send the 413 at once, but end the response only after the rest of the body has been read.
+  // Ending it earlier closes the socket with unread data, and the client gets a reset instead.
+  const payload = JSON.stringify({ error: { message: "payload too large" } });
+  res.writeHead(413, securityHeaders({
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+    "cache-control": "no-store",
+  }));
+  res.write(payload);
+  // Give up only if the client keeps sending.
   const timer = setTimeout(() => req.destroy(), 5000);
   if (typeof timer.unref === "function") timer.unref();
-  req.on("end", () => clearTimeout(timer));
-  req.on("error", () => clearTimeout(timer));
-  req.resume();
-  json(res, 413, { error: { message: "payload too large" } });
+  const finish = () => {
+    clearTimeout(timer);
+    res.end();
+  };
+  req.on("end", finish);
+  req.on("error", finish);
+  if (req.readableEnded) finish();
+  else req.resume();
 }
 
 function anthropicErrorType(status) {

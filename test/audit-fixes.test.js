@@ -332,7 +332,8 @@ describe("audit fixes", () => {
     });
     const port = await listen(proxy);
     try {
-      const body = JSON.stringify({ model: "auto", messages: [{ role: "user", content: "x".repeat(200000) }] });
+      const body = JSON.stringify({ model: "auto", messages: [{ role: "user", content: "x".repeat(5_000_000) }] });
+      // Far larger than the socket buffers, so the client is still sending when the 413 goes out.
       for (const pathName of ["/v1/chat/completions", "/v1/messages", "/v1/responses", "/p/auto/v1/chat/completions"]) {
         const results = await Promise.all(Array.from({ length: 8 }, () => rawPost(port, pathName, body)));
         for (const result of results) {
