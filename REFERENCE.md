@@ -106,6 +106,14 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 - **Claude Code subscription mode:** Set ONLY `ANTHROPIC_BASE_URL`. `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` would replace the Pro/Max login.
 
+### Savings figures and the pace meter
+
+- `GET /api/stats` returns the `/health` payload, including `savings` and `pace`.
+- `savings.netSaved` is tokens StingyRoute stripped plus input tokens it moved to a free or cheaper tier. `savings.cachePreserved` is provider cache reads, which are not StingyRoute compression.
+- Dollar values are estimates at API list price (`src/pricing.js`, or prices in `providers.json`). Unknown models use `shadowBillInputPer1M` / `shadowBillOutputPer1M`. Offload savings are counted only from this version on.
+- `pace` covers the Claude 5h and 7d windows from the last `anthropic-ratelimit-unified-*` headers. It is empty after a restart until Claude answers a turn.
+- `settings.subscriptionPassthrough.autoOffloadAtUtilization` (above 0, at most 1; default `null`, off) offloads the turns named by `offloadHints.classes` and `agentTypes` once 5h utilization reaches it, even with `offloadHints.enabled` false. It needs `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`. The offload target may be a paid provider if your waterfall has one.
+
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
 - Implemented in `src/passthrough-codex.js`, off by default (`settings.subscriptionPassthrough.codex`, or `stingyroute setup codex-sub`). Gateway guide: [https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)

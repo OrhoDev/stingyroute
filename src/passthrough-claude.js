@@ -6,6 +6,8 @@ import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
+import { fallbackPrice, subscriptionSavings } from "./pricing.js";
+import { autoOffloadActive } from "./pace.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
@@ -46,9 +48,10 @@ export function isClaudeSubRequest(req, pathname, config) {
 }
 
 // The offload model for this request, or "" when it must stay on the subscription.
-export function offloadTarget(req, config) {
+export function offloadTarget(req, config, now = Date.now()) {
   const hints = config.settings?.subscriptionPassthrough?.offloadHints;
-  if (hints?.enabled !== true) return "";
+  // Past the utilization threshold the same turns are offloaded even with offloadHints switched off.
+  if (!hints || (hints.enabled !== true && !autoOffloadActive(config, now))) return "";
   const requestClass = String(req.headers["x-claude-code-request-class"] || "").trim();
   if (!requestClass || requestClass === "main") return "";
   const listed = (hints.classes || []).includes(requestClass);
@@ -161,13 +164,13 @@ function trimBody(body, config) {
   }
 }
 
-function record(model, usage, tokensStripped) {
+function record(config, model, usage, tokensStripped) {
   const input = usage.input_tokens || 0;
   const cacheRead = usage.cache_read_input_tokens || 0;
   const cacheWrite = usage.cache_creation_input_tokens || 0;
   const output = usage.output_tokens || 0;
   const name = redactLogText(model || "").slice(0, 200);
-  recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped });
+  recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
   console.log(`[claude-sub] ${name} | in:${input + cacheRead + cacheWrite}(cached:${cacheRead}) out:${output} | trimmed:${tokensStripped} | $0.00`);
 }
 
@@ -220,7 +223,7 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
   }
   // A compressed or unreadable body goes through untouched.
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || route !== "messages") {
-    const onDone = route === "messages" ? (usage) => record("", usage, 0) : undefined;
+    const onDone = route === "messages" ? (usage) => record(config, "", usage, 0) : undefined;
     return forward(req, res, config, { route, payload: raw, stream: false, onDone });
   }
 
@@ -243,7 +246,7 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       route,
       payload,
       stream: Boolean(parsed.stream),
-      onDone: (usage) => record(parsed.model, usage, tokensStripped),
+      onDone: (usage) => record(config, parsed.model, usage, tokensStripped),
     });
   };
 

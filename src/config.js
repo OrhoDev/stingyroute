@@ -40,6 +40,8 @@ export const DEFAULT_SETTINGS = {
     cacheSafeOnly: true,
     // Compaction carries the whole conversation, so it stays on the subscription unless listed by hand.
     offloadHints: { enabled: false, classes: ["auxiliary"], agentTypes: ["Explore"], targetModel: "auto" },
+    // Share of the Claude 5h window (such as 0.8) past which the turns above are offloaded. null is off.
+    autoOffloadAtUtilization: null,
   },
 };
 
@@ -69,7 +71,12 @@ export function normalizeSubscriptionPassthrough(value) {
   if (typeof hints.targetModel !== "string" || !hints.targetModel.trim()) {
     throw new Error(`${label}.offloadHints.targetModel must be a non-empty string`);
   }
+  const threshold = raw.autoOffloadAtUtilization ?? null;
+  if (threshold !== null && !(typeof threshold === "number" && threshold > 0 && threshold <= 1)) {
+    throw new Error(`${label}.autoOffloadAtUtilization must be a number above 0 and at most 1, or null`);
+  }
   return {
+    autoOffloadAtUtilization: threshold,
     claude: raw.claude === true,
     codex: raw.codex === true,
     cacheSafeOnly: true,
