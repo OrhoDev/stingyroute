@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { checkCompactionLivelock, resetCompactionGuard } from "../src/loop-guard.js";
 import { createProxyServer } from "../src/server.js";
+import { validateConfig } from "../src/config.js";
 import { setStatePath, loadState, resetMemoryForTests } from "../src/state.js";
 
 const SUMMARY = "This session is being continued from a previous conversation that ran out of context.";
@@ -158,6 +159,28 @@ describe("compaction livelock guard: no false positives", () => {
       resetCompactionGuard();
       assert.equal(run(cycles(3, shell(command))).at(-1).blocked, true, command);
     }
+  });
+
+  const exec = (command) => () => call("exec_command", { cmd: command });
+
+  it("recognizes common single-file shell reads", () => {
+    for (const command of ["head -n 50 a.js", "tail -20 a.js", "Get-Content -Path a.js", "Get-Content a.js -TotalCount 40", "cd src && cat a.js", 'type "my file.js"']) {
+      resetCompactionGuard();
+      assert.equal(run(cycles(3, exec(command))).at(-1).detected, true, command);
+    }
+  });
+
+  it("leaves pipes, several files and searches alone", () => {
+    for (const command of ["cat a.js | grep x", "cat a.js b.js", "cat *.js", "cd src && cat a.js && npm test", "rg -n foo a.js", "tail -f app.log"]) {
+      resetCompactionGuard();
+      quiet(cycles(3, exec(command)));
+    }
+  });
+
+  it("rejects a mistyped guard setting", () => {
+    const raw = (settings) => ({ ...JSON.parse(fs.readFileSync(new URL("../providers.json.example", import.meta.url), "utf8")), settings });
+    assert.throws(() => validateConfig(raw({ historyTruncation: "off", compactionGuard: "hints" })), /compactionGuard/);
+    assert.throws(() => validateConfig(raw({ historyTruncation: "off", compactionRereadThreshold: -1 })), /compactionRereadThreshold/);
   });
 
   it("ignores failed reads", () => {

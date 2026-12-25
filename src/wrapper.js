@@ -133,6 +133,10 @@ export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSu
     // With subscription passthrough, any token here would replace Claude Code's own OAuth login.
     if (claudeSub) deleteEnv(env, "ANTHROPIC_AUTH_TOKEN", platform);
     else setEnv(env, "ANTHROPIC_AUTH_TOKEN", token, platform);
+    // "auto" is a StingyRoute model name left over from API mode. Anthropic does not serve it.
+    if (claudeSub && String(getEnv(env, "ANTHROPIC_MODEL", platform)).trim().toLowerCase() === "auto") {
+      deleteEnv(env, "ANTHROPIC_MODEL", platform);
+    }
     setEnv(env, "CLAUDE_CODE_GATEWAY_HINT_HEADERS", "1", platform);
     deleteEnv(env, "ANTHROPIC_API_KEY", platform);
     return { env, args };

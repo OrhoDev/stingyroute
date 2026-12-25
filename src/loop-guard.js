@@ -273,6 +273,50 @@ function stableOutput(text) {
   return text.replace(/^(?:(?:Chunk ID|Wall time|Exit code|Process exited|Original token count|Total output lines)\b[^\n]*\n)+(?:Output:\n)?/, "");
 }
 
+// Recognizes a command that only prints one file, optionally after a cd. Anything with pipes,
+// redirects, globs or several files is left alone. Returns { path, range } or null.
+function shellRead(command) {
+  const words = command.trim().match(/"[^"]*"|'[^']*'|&&|;|[^\s"';&]+|[&"']/g) || [];
+  const unquote = (word) => word.replace(/^(["'])(.*)\1$/, "$2");
+  let dir = "";
+  if (/^(cd|Set-Location)$/i.test(words[0] || "") && /^(&&|;)$/.test(words[2] || "")) {
+    dir = normalizePath(unquote(words[1])).replace(/\/+$/, "");
+    words.splice(0, 3);
+  }
+  const [tool = "", ...rest] = words;
+  const name = tool.toLowerCase();
+  if (rest.some((word) => !/^["']/.test(word) && /[|;&<>*?]/.test(word))) return null;
+  const files = [];
+  const range = [];
+  for (let i = 0; i < rest.length; i += 1) {
+    const word = rest[i];
+    if ((name === "get-content" || name === "gc") && word.startsWith("-")) {
+      const flag = word.toLowerCase();
+      if (flag === "-raw") continue;
+      if (flag === "-path" || flag === "-literalpath") continue;
+      if (flag === "-encoding") i += 1;
+      else if (/^-(totalcount|head|first|tail|last)$/.test(flag)) range.push(flag, rest[++i]);
+      else return null;
+    } else if ((name === "head" || name === "tail") && word.startsWith("-")) {
+      if (/^-n?\d+$/.test(word)) range.push(name, word.replace(/\D/g, ""));
+      else if (word === "-n" && /^\+?\d+$/.test(rest[i + 1] || "")) range.push(name, rest[++i]);
+      else return null;
+    } else if (name === "sed" && word === "-n" && /^(["']?)\d+(,\d+)?p\1$/.test(rest[i + 1] || "")) {
+      range.push(unquote(rest[++i]));
+    } else if (word.startsWith("-")) {
+      return null;
+    } else {
+      files.push(unquote(word));
+    }
+  }
+  if (!["cat", "type", "get-content", "gc", "head", "tail", "sed"].includes(name) || files.length !== 1) return null;
+  if (name === "sed" && !range.length) return null;
+  if ((name === "head" || name === "tail") && !range.length) range.push(name, "10");
+  let path = normalizePath(files[0]);
+  if (dir && !/^(\/|[a-z]:)/i.test(path)) path = `${dir}/${path}`;
+  return { path, range: range.join(" ") };
+}
+
 // Returns { reads: [{ path, key }], writes: [path], writesAll } for one tool call.
 function classifyCall(call) {
   const full = String(call?.function?.name || call?.name || "");
@@ -286,16 +330,8 @@ function classifyCall(call) {
       out.writesAll = true;
       return out;
     }
-    const cat = command.trim().match(/^(?:cat|type|Get-Content)\s+("[^"]+"|'[^']+'|[^\s|;&<>*-][^\s|;&<>*]*)$/i);
-    if (cat) {
-      const path = normalizePath(cat[1].replace(/^["']|["']$/g, ""));
-      out.reads.push({ path, key: path });
-    }
-    const sed = command.trim().match(/^sed\s+-n\s+(["']?)(\d+(?:,\d+)?p)\1\s+("[^"]+"|'[^']+'|[^\s|;&<>*-][^\s|;&<>*]*)$/);
-    if (sed) {
-      const path = normalizePath(sed[3].replace(/^["']|["']$/g, ""));
-      out.reads.push({ path, key: `${path}?${sed[2]}` });
-    }
+    const read = shellRead(command);
+    if (read) out.reads.push({ path: read.path, key: read.range ? `${read.path}?${read.range}` : read.path });
     return out;
   }
 

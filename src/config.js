@@ -14,6 +14,10 @@ export const DEFAULT_SETTINGS = {
   olderToolMaxChars: 600,
   singleToolMaxChars: 12000,
   loopThreshold: 3,
+  // Re-reading one file after compaction: "observe" only records it, "hint" also answers, "off" disables.
+  compactionGuard: "observe",
+  compactionRereadThreshold: 3,
+  compactionRereadWindow: 40,
   loopAllowlist: ["wait", "sleep", "scroll", "scroll_down", "scroll_up", "next_page", "poll", "check_status"],
   defaultCooldownSeconds: 60,
   dailyQuotaCooldownSeconds: 3600,
@@ -369,6 +373,18 @@ export function applyInitProviderSelection(example, keys = {}, { enableOllama = 
   return example;
 }
 
+function checkCompactionSettings(settings) {
+  if (settings.compactionGuard == null || settings.compactionGuard === "") settings.compactionGuard = "observe";
+  if (!["observe", "hint", "off"].includes(settings.compactionGuard)) {
+    throw new Error('settings.compactionGuard must be "observe", "hint", or "off"');
+  }
+  for (const key of ["compactionRereadThreshold", "compactionRereadWindow"]) {
+    if (settings[key] != null && (!Number.isInteger(Number(settings[key])) || Number(settings[key]) < 0)) {
+      throw new Error(`settings.${key} must be a non-negative whole number`);
+    }
+  }
+}
+
 export function validateConfig(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("providers.json must be an object");
   if (raw.settings && typeof raw.settings === "object" && !Array.isArray(raw.settings)) {
@@ -437,6 +453,7 @@ export function validateConfig(raw) {
     throw new Error('settings.cacheSafeMode must be "auto", "always", or "off"');
   }
   settings.subscriptionPassthrough = normalizeSubscriptionPassthrough(settings.subscriptionPassthrough);
+  checkCompactionSettings(settings);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -729,6 +746,7 @@ export function mergeEditableConfig(live, payload) {
     ...nextSub,
     offloadHints: { ...liveSub.offloadHints, ...plainObject(nextSub.offloadHints, "settings.subscriptionPassthrough.offloadHints") },
   });
+  checkCompactionSettings(settings);
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');
   }

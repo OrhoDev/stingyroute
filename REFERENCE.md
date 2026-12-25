@@ -121,6 +121,14 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 - `pace` covers the Claude 5h and 7d windows from the last `anthropic-ratelimit-unified-*` headers. It is empty after a restart until Claude answers a turn.
 - `settings.subscriptionPassthrough.autoOffloadAtUtilization` (above 0, at most 1; default `null`, off) offloads the turns named by `offloadHints.classes` and `agentTypes` once 5h utilization reaches it, even with `offloadHints.enabled` false. It needs `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`. The offload target may be a paid provider if your waterfall has one.
 
+### Wrapper commands and the compaction guard
+
+- `stingyroute claude` sets `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_GATEWAY_HINT_HEADERS` for the child. With `claude-sub` on it removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_MODEL=auto`; otherwise it sets the auth token to `PROXY_API_KEY`.
+- `stingyroute codex` selects a `stingyroute` provider with `-c` overrides. With `codex-sub` on it uses `requires_openai_auth`; otherwise `env_key=STINGYROUTE_API_KEY`. An `env_key` or `model = "auto"` left in `~/.codex/config.toml` still applies, so remove them for subscription use.
+- The compaction guard fires when the same file read returns the same content `settings.compactionRereadThreshold` times (default 3, 0 disables) within the last `compactionRereadWindow` reads (default 40) after a compaction.
+- `settings.compactionGuard`: `observe` (default) only counts, `hint` also answers the turn locally without calling upstream, `off` disables. Counters are `compaction*` in `/health` totals. History is held in memory and resets on restart.
+- Shell reads it recognizes: `cat`, `type`, `Get-Content`, `head`, `tail` and `sed -n` on one file, optionally after `cd`.
+
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
 - Implemented in `src/passthrough-codex.js`, off by default (`settings.subscriptionPassthrough.codex`, or `stingyroute setup codex-sub`). Gateway guide: [https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)
