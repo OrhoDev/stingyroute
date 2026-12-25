@@ -2,7 +2,8 @@
 import http from "node:http";
 import https from "node:https";
 import { StringDecoder } from "node:string_decoder";
-import { checkHistoryLoop } from "./loop-guard.js";
+import { checkCompactionLivelock, checkHistoryLoop } from "./loop-guard.js";
+import { loadState, recordCompactionGuard } from "./state.js";
 import { apiKeyFor } from "./config.js";
 import { keysMatch } from "./net-guard.js";
 
@@ -271,4 +272,14 @@ export function confirmedViewLoop(view, settings) {
   const results = view.filter((msg) => msg.role === "tool").slice(-history.count);
   const same = results.length === history.count && results.every((msg) => msg.content === results[0].content);
   return same ? history : { blocked: false, count: history.count };
+}
+
+// Runs the compaction livelock guard on one request and records what it saw.
+export function observeCompaction(view, config, meta) {
+  const verdict = checkCompactionLivelock(view, config.settings, meta);
+  recordCompactionGuard(loadState(), verdict);
+  if (verdict.detected) {
+    console.log(`[compaction-guard] repeated re-read after compaction (${verdict.count}x)${verdict.blocked ? " | short-circuited" : ""}`);
+  }
+  return verdict;
 }

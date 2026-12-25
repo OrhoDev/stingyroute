@@ -8,7 +8,7 @@ import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/re
 import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
-import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, trimmedPayload } from "./passthrough-common.js";
 
 const CHATGPT_ORIGIN = "https://chatgpt.com";
 const CODEX_BASE_PATH = "/backend-api/codex";
@@ -110,6 +110,29 @@ export function confirmedCodexLoop(input, settings) {
   return confirmedViewLoop(loopView(input), settings);
 }
 
+// The compaction guard needs message text and unquoted outputs, which the loop view above leaves out.
+function compactionView(body) {
+  const view = body.instructions ? [{ role: "system", content: String(body.instructions) }] : [];
+  let turn = null;
+  for (const item of Array.isArray(body.input) ? body.input : []) {
+    if (item?.type === "function_call" || item?.type === "custom_tool_call") {
+      // Parallel calls belong to one assistant turn.
+      if (!turn) view.push(turn = { role: "assistant", tool_calls: [] });
+      turn.tool_calls.push({ id: item.call_id, name: item.name, arguments: item.arguments ?? item.input });
+    } else if (item?.type === "function_call_output" || item?.type === "custom_tool_call_output") {
+      view.push({ role: "tool", tool_call_id: item.call_id, content: item.output ?? "" });
+    } else if (item?.type === "compaction" || item?.type === "compaction_summary") {
+      // The summary is encrypted, so stand in a marker that changes with it.
+      turn = null;
+      view.push({ role: "user", content: `The conversation was compacted. ${item.encrypted_content || ""}` });
+    } else if (item?.role) {
+      turn = null;
+      view.push({ role: item.role, content: item.content });
+    }
+  }
+  return view;
+}
+
 // MCP tools may be listed flat or grouped in a namespace.
 function hasReadBlob(tools) {
   return Array.isArray(tools) && tools.some((tool) => /(^|__|\.)read_blob$/.test(String(tool?.name || "")) || hasReadBlob(tool?.tools));
@@ -195,9 +218,13 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
     return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage) => record(config, "", usage, 0) });
   }
 
-  const loop = confirmedCodexLoop(parsed.input, config.settings);
+  const livelock = observeCompaction(compactionView(parsed), config, {
+    sessionId: String(parsed.prompt_cache_key || req.headers.session_id || req.headers["session-id"] || ""),
+    client: req.headers["user-agent"],
+  });
+  const loop = livelock.blocked ? livelock : confirmedCodexLoop(parsed.input, config.settings);
   if (loop.blocked) {
-    recordLoopBlock(loadState());
+    if (!livelock.blocked) recordLoopBlock(loadState());
     const blocked = openaiBlockedJson(parsed.model, loop.message);
     if (parsed.stream) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });

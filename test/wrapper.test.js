@@ -90,6 +90,17 @@ describe("wrapper helpers", () => {
     assert.deepEqual(env, { ANTHROPIC_BASE_URL: "http://127.0.0.1:9000", CLAUDE_CODE_GATEWAY_HINT_HEADERS: "1" });
   });
 
+  it("lets codex keep its ChatGPT login with subscription passthrough", () => {
+    const run = (codexSub) => gatewayLaunch("codex", { baseEnv: { STINGYROUTE_API_KEY: "stale" }, args: ["exec"], port: 9000, proxyApiKey: "sr_test", codexSub, platform: "linux" });
+    const sub = run(true);
+    assert.equal(sub.env.STINGYROUTE_API_KEY, undefined);
+    assert.ok(sub.args.includes("model_providers.stingyroute.requires_openai_auth=true"));
+    assert.equal(sub.args.some((arg) => arg.includes("env_key")), false);
+    const routed = run(false);
+    assert.equal(routed.env.STINGYROUTE_API_KEY, "sr_test");
+    assert.equal(routed.args.some((arg) => arg.includes("requires_openai_auth")), false);
+  });
+
   it("finds nothing on an empty PATH", () => {
     assert.equal(findBinary("claude", { PATH: "" }), null);
   });

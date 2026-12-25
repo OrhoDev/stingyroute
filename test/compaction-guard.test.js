@@ -152,6 +152,14 @@ describe("compaction livelock guard: no false positives", () => {
     quiet(cycles(5, (i) => call("Read", { file_path: "big.js", offset: i * 100, limit: 100 })));
   });
 
+  it("recognizes Codex shell reads despite changing timings", () => {
+    const shell = (command) => (i) => call("shell", { command: ["bash", "-lc", command] }, `Wall time: 0.${i} seconds\nOutput:\nconst a = 1;`);
+    for (const command of ["cat src/a.js", "sed -n '1,80p' src/a.js"]) {
+      resetCompactionGuard();
+      assert.equal(run(cycles(3, shell(command))).at(-1).blocked, true, command);
+    }
+  });
+
   it("ignores failed reads", () => {
     quiet(cycles(5, () => read("missing.js", "ENOENT", { is_error: true })));
   });
@@ -253,6 +261,24 @@ describe("compaction livelock guard: proxy", () => {
     assert.equal(totals.compactionShortCircuits - (before.compactionShortCircuits || 0), 1);
     const health = await (await fetch(`${base}/health`)).json();
     assert.equal(health.totals.compactionLivelocks, totals.compactionLivelocks);
+  });
+
+  // The same histories as cycles(), written as Responses input.
+  const responses = (messages) => ({
+    model: "auto",
+    instructions: system.content,
+    input: messages.slice(1).flatMap((m) => {
+      if (m.role === "tool") return [{ type: "function_call_output", call_id: m.tool_call_id, output: m.content }];
+      if (!m.tool_calls) return [{ type: "message", role: m.role, content: [{ type: "input_text", text: m.content }] }];
+      return m.tool_calls.map((c) => ({ type: "function_call", call_id: c.id, name: c.function.name, arguments: c.function.arguments }));
+    }),
+  });
+
+  it("short-circuits routed Responses requests", async () => {
+    let text = "";
+    for (const messages of cycles(3)) text = await (await post("/v1/responses", responses(messages))).text();
+    assert.match(text, /Compaction loop detected/);
+    assert.equal(hits, 5);
   });
 
   for (const stream of [false, true]) {

@@ -5,6 +5,7 @@ import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { loadConfig, stingyHome, ensureHome } from "./config.js";
 import { claudeSubEnabled } from "./passthrough-claude.js";
+import { codexSubEnabled } from "./passthrough-codex.js";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "stingyroute.js");
 const TOOLS = new Set(["claude", "codex"]);
@@ -121,7 +122,7 @@ export function buildSpawn(file, args, env = process.env, platform = process.pla
 }
 
 // Returns the child-only environment and the arguments for the tool.
-export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSub = false, platform = process.platform }) {
+export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSub = false, codexSub = false, platform = process.platform }) {
   const env = { ...baseEnv };
   const origin = `http://127.0.0.1:${port}`;
   // The proxy ignores the token when no key is set, but both CLIs need one to
@@ -137,13 +138,19 @@ export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSu
     return { env, args };
   }
   setEnv(env, "OPENAI_BASE_URL", `${origin}/v1`, platform);
-  setEnv(env, "STINGYROUTE_API_KEY", token, platform);
+  // With subscription passthrough, Codex must send its own ChatGPT login. A provider key would
+  // send every turn to the routed providers, which may be paid ones.
+  if (codexSub) deleteEnv(env, "STINGYROUTE_API_KEY", platform);
+  else setEnv(env, "STINGYROUTE_API_KEY", token, platform);
+  const auth = codexSub
+    ? ["model_providers.stingyroute.requires_openai_auth=true", "model_providers.stingyroute.supports_websockets=false"]
+    : ["model_providers.stingyroute.env_key=STINGYROUTE_API_KEY"];
   // Current Codex ignores OPENAI_BASE_URL, so select a provider for this run only.
   const overrides = [
     "model_provider=stingyroute",
     "model_providers.stingyroute.name=StingyRoute",
     `model_providers.stingyroute.base_url=${origin}/v1`,
-    "model_providers.stingyroute.env_key=STINGYROUTE_API_KEY",
+    ...auth,
     "model_providers.stingyroute.wire_api=responses",
   ];
   return { env, args: [...overrides.flatMap((value) => ["-c", value]), ...args] };
@@ -262,7 +269,7 @@ export async function runWrapper({ tool, args, local, port }) {
   }
   const config = loadConfig({ port, local });
   const { proxyApiKey } = config.runtime;
-  const launch = gatewayLaunch(tool, { baseEnv, args, port: config.runtime.port, proxyApiKey, claudeSub: claudeSubEnabled(config) });
+  const launch = gatewayLaunch(tool, { baseEnv, args, port: config.runtime.port, proxyApiKey, claudeSub: claudeSubEnabled(config), codexSub: codexSubEnabled(config) });
   const target = buildSpawn(binary, launch.args, launch.env);
 
   const proxy = await ensureProxy({ port: config.runtime.port, proxyApiKey, local, env: baseEnv });
