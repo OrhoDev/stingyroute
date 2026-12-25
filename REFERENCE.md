@@ -104,11 +104,23 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 - **Claude Code API mode:** Requires BOTH `ANTHROPIC_BASE_URL` (no `/v1` suffix) AND `ANTHROPIC_AUTH_TOKEN`.
 
-### OpenAI `Sign in with ChatGPT` (SIWC — v2.0 Roadmap Only)
+- **Claude Code subscription mode:** Set ONLY `ANTHROPIC_BASE_URL`. `ANTHROPIC_AUTH_TOKEN` or `ANTHROPIC_API_KEY` would replace the Pro/Max login.
 
-- Official single-user OAuth route uses **public** `https://api.openai.com/v1/responses` (dynamic client registration + PKCE loopback) — NEVER `chatgpt.com/backend-api/codex` and NEVER `~/.codex/auth.json`.
+### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
-- Requires `store: false`, `stream: true`, `developer` role (no `system` role), strips `temperature`, `max_output_tokens`, `max_tool_calls`, `metadata`, `user`, `background`, `conversation`, `moderation`, `multi_agent`, `prompt`, `prompt_cache_retention`, `safety_identifier`. (WebSocket `wss://api.openai.com/v1/responses` gives strongest cache hits.)
+- Implemented in `src/passthrough-codex.js`, off by default (`settings.subscriptionPassthrough.codex`, or `stingyroute setup codex-sub`). Gateway guide: [https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)
+
+- An unmodified Codex CLI signs in by itself (`requires_openai_auth = true`) and sends its own token. StingyRoute forwards that one request to `https://chatgpt.com/backend-api/codex` (`/responses`, `/models`) and to no other host. Direct loopback clients only.
+
+- StingyRoute NEVER reads `~/.codex/auth.json`, never stores or logs the token, and never sends `sk-` keys, provider keys, `PROXY_API_KEY`, or a JWT from another issuer to `chatgpt.com`.
+
+- The body stays in native Responses format. Only tool output text is trimmed, and every other byte is sent as received.
+
+### OpenAI `Sign in with ChatGPT` for StingyRoute itself (SIWC, v2.0 roadmap, not implemented)
+
+- This is a different flow: StingyRoute would be the OAuth client and hold its own token. It would use the **public** `https://api.openai.com/v1/responses` (dynamic client registration + PKCE loopback), not `chatgpt.com/backend-api/codex`, which is only for the Codex CLI passthrough above.
+
+- Requires `store: false`, `stream: true`, `developer` role (no `system` role), strips `temperature`, `max_output_tokens`, `max_tool_calls`, `metadata`, `user`, `background`, `conversation`, `moderation`, `multi_agent`, `prompt`, `prompt_cache_retention`, `safety_identifier`. (WebSocket `wss://api.openai.com/v1/responses` gives strongest cache hits.) These limits do not apply to the passthrough.
 
 ---
 

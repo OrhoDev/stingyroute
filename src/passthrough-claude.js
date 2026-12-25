@@ -6,7 +6,7 @@ import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
-import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, loopbackOrigin, relay } from "./passthrough-common.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
 const ROUTES = {
@@ -16,7 +16,7 @@ const ROUTES = {
   "GET /v1/models": "models",
 };
 
-const RESPONSE_HEADERS = new Set(["content-type", "content-encoding", "content-length", "retry-after", "x-should-retry", "request-id"]);
+const RESPONSE_HEADERS = new Set(["content-type", "content-encoding", "content-length", "retry-after", "retry-after-ms", "x-should-retry", "request-id"]);
 
 export function claudeSubEnabled(config) {
   return config.settings?.subscriptionPassthrough?.claude === true;
@@ -34,7 +34,7 @@ export function claudeSubRoute(req, pathname, config) {
   if (!route) return "";
   const token = bearerToken(req);
   const proxyKey = config.runtime?.proxyApiKey;
-  if (!token || keysMatch(token, proxyKey) || keysMatch(String(req.headers["x-api-key"] || "").trim(), proxyKey)) return "";
+  if (!token || /\s/.test(token) || isOtherKey(token, config) || keysMatch(String(req.headers["x-api-key"] || "").trim(), proxyKey)) return "";
   const beta = req.headers["anthropic-beta"];
   if (route === "messages") return beta ? route : "";
   // Codex also asks for /v1/models, so require an Anthropic header to tell the two apart.
@@ -54,6 +54,21 @@ export function offloadTarget(req, config) {
   const listed = (hints.classes || []).includes(requestClass);
   const agent = requestClass === "subagent" && (hints.agentTypes || []).includes(String(req.headers["x-claude-code-agent-type"] || "").trim());
   return listed || agent ? hints.targetModel || "auto" : "";
+}
+
+const TRANSLATABLE_BLOCKS = new Set(["text", "image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking"]);
+
+function translatableContent(content) {
+  return !Array.isArray(content) || content.every((block) => typeof block === "string"
+    || (TRANSLATABLE_BLOCKS.has(block?.type) && (block.type !== "tool_result" || translatableContent(block.content))));
+}
+
+// Server tools, structured output and similar features only work on Anthropic. The routed pipeline would drop them
+// without an error, so those turns stay on the subscription.
+export function canOffload(body) {
+  if (!Array.isArray(body.messages) || !body.messages.every((msg) => msg && typeof msg === "object" && !Array.isArray(msg) && translatableContent(msg.content))) return false;
+  if (Array.isArray(body.tools) && body.tools.some((tool) => tool?.type && tool.type !== "custom")) return false;
+  return !(body.output_config?.format || body.output_format || body.container || body.mcp_servers?.length);
 }
 
 // Nothing that identifies the subscription may travel to another provider.
@@ -184,24 +199,29 @@ function forward(req, res, config, { route, payload, stream, onDone }) {
 
 // `offload(parsed, target, onUnavailable)` runs the routed pipeline and calls onUnavailable
 // instead of writing a failure, so the turn can still go to the subscription.
-export async function handleClaudeSub(req, res, config, route, { readBody, finishTooLarge, offload }) {
+export async function handleClaudeSub(req, res, config, route, { readBodyBytes, finishTooLarge, offload }) {
   if (route === "models") return forward(req, res, config, { route });
 
   let raw;
   try {
-    raw = await readBody(req, Math.max(config.runtime?.maxBodyBytes || 0, MIN_BODY_BYTES));
+    raw = await readBodyBytes(req, Math.max(config.runtime?.maxBodyBytes || 0, MIN_BODY_BYTES));
   } catch (err) {
     if (err.status === 413) return finishTooLarge(req, res);
     return sendError(res, err.status || 400, "invalid_request_error", "Could not read the request body");
   }
   let parsed = null;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    // Forwarded as received so the client sees Anthropic's own error.
+  const encoding = req.headers["content-encoding"];
+  if (!encoding || encoding === "identity") {
+    try {
+      parsed = JSON.parse(raw.toString("utf8"));
+    } catch {
+      // Forwarded as received so the client sees Anthropic's own error.
+    }
   }
+  // A compressed or unreadable body goes through untouched.
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || route !== "messages") {
-    return forward(req, res, config, { route, payload: raw, stream: false });
+    const onDone = route === "messages" ? (usage) => record("", usage, 0) : undefined;
+    return forward(req, res, config, { route, payload: raw, stream: false, onDone });
   }
 
   const native = () => {
@@ -218,18 +238,17 @@ export async function handleClaudeSub(req, res, config, route, { readBody, finis
       res.end(payload);
       return;
     }
-    const trimmed = trimBody(parsed, config);
+    const { payload, tokensStripped } = trimmedPayload(raw, parsed, trimBody(parsed, config));
     return forward(req, res, config, {
       route,
-      // An untrimmed request goes out exactly as it arrived.
-      payload: trimmed.body === parsed ? raw : JSON.stringify(trimmed.body),
+      payload,
       stream: Boolean(parsed.stream),
-      onDone: (usage) => record(parsed.model, usage, trimmed.tokensStripped),
+      onDone: (usage) => record(parsed.model, usage, tokensStripped),
     });
   };
 
   const target = offloadTarget(req, config);
-  if (target && Array.isArray(parsed.messages) && parsed.messages.every((msg) => msg && typeof msg === "object")) {
+  if (target && canOffload(parsed)) {
     return offload(parsed, target, native);
   }
   return native();

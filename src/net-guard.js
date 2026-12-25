@@ -33,19 +33,10 @@ export function remoteIsLoopback(req) {
   return addr === "127.0.0.1" || addr === "::1" || addr === "localhost";
 }
 
-const FORWARDING_HEADERS = [
-  "forwarded",
-  "x-forwarded-for",
-  "x-forwarded-host",
-  "x-forwarded-proto",
-  "x-forwarded-port",
-  "x-real-ip",
-  "cf-connecting-ip",
-];
+const FORWARDING_HEADERS = ["forwarded", "via", "x-real-ip", "x-client-ip", "true-client-ip", "cf-connecting-ip", "cf-ray"];
 
 export function hasForwardingHeaders(req) {
-  const headers = req.headers || {};
-  return FORWARDING_HEADERS.some((name) => Object.prototype.hasOwnProperty.call(headers, name));
+  return Object.keys(req.headers || {}).some((name) => name.startsWith("x-forwarded") || FORWARDING_HEADERS.includes(name));
 }
 
 export function bindIsLoopback(host) {

@@ -10,7 +10,8 @@ import { setStatePath, loadState, flushStateSync, resetMemoryForTests } from "..
 import { DEFAULT_SETTINGS } from "../src/config.js";
 import { codexSubRoute, isCodexSubRequest, codexUpstreamBase, confirmedCodexLoop } from "../src/passthrough-codex.js";
 
-const TOKEN = "eyJhbGciOiJSUzI1NiJ9.CHATGPT-SECRET-PAYLOAD.signature-abc123";
+const jwt = (payload, signature = "sig") => `eyJhbGciOiJSUzI1NiJ9.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.${signature}`;
+const TOKEN = jwt({ iss: "https://auth.openai.com" }, "CHATGPT-SECRET-SIGNATURE");
 
 let dir;
 let upstream;
