@@ -182,10 +182,17 @@ function processStartToken(pid) {
   }
 }
 
+// Null when there is no file.
 function readLock(file) {
-  const text = fs.readFileSync(file, "utf8").trim();
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8").trim();
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
   const [pidLine, tokenLine] = text.split(/\r?\n/);
-  return { pid: Number(pidLine), token: tokenLine || "" };
+  return { pid: Number(pidLine) || 0, token: tokenLine || "" };
 }
 
 function lockPayload() {
@@ -193,38 +200,90 @@ function lockPayload() {
   return token ? `${process.pid}\n${token}` : String(process.pid);
 }
 
+// How long an unreadable lock may still be in the middle of being written, and how long to wait out a rival.
+const LOCK_WRITE_GRACE_MS = 2000;
+const LOCK_WAIT_MS = 15000;
+
+function pause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function lockHolderRunning(held) {
+  if (!lockHolderAlive(held.pid)) return false;
+  const liveToken = held.token ? processStartToken(held.pid) : "";
+  // A live PID with a different start token is a reused PID, not the original writer.
+  return !held.token || !liveToken || liveToken === held.token;
+}
+
+// Creates the file with its contents in one step, so a rival never reads a half-written lock.
+// Returns false if the file already exists.
+function createLockFile(file, payload) {
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, payload);
+  try {
+    fs.linkSync(temp, file);
+    return true;
+  } catch (err) {
+    if (err.code === "EEXIST") return false;
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+  // Some filesystems have no hard links. The grace period covers the moment the file is still empty.
+  try {
+    fs.writeFileSync(file, payload, { flag: "wx" });
+    return true;
+  } catch (err) {
+    if (err.code === "EEXIST") return false;
+    throw err;
+  }
+}
+
+// Removing a stale lock takes a guard, or a slow rival could remove the fresh lock that replaced it.
+// A guard left by a crash is not removed to get past it (that has the same race); the next number is used.
+function replaceStaleLock(file, payload) {
+  const guards = [];
+  for (let n = 0; ; n += 1) {
+    const guard = `${file}.takeover${n}`;
+    guards.push(guard);
+    if (createLockFile(guard, payload)) break;
+    const owner = readLock(guard);
+    // A rival is replacing the lock, or just did. The caller looks again.
+    if (!owner || !owner.pid || lockHolderRunning(owner)) return false;
+  }
+  try {
+    const held = readLock(file);
+    if (held && lockHolderRunning(held)) return false;
+    fs.rmSync(file, { force: true });
+    return createLockFile(file, payload);
+  } finally {
+    // Once a live lock is in place, ours or a rival's, leftover guards are safe to clear.
+    const current = readLock(file);
+    const settled = current && lockHolderRunning(current);
+    for (const guard of settled ? guards : guards.slice(-1)) fs.rmSync(guard, { force: true });
+  }
+}
+
 // Only one process may write a home folder's state.json. The lock names its holder,
 // so a lock left behind by a crashed process can be replaced.
 export function acquireStateLock() {
   const file = stateLockPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  // Reading the start time can take a second, and a rival would take an empty lock file for a stale one.
   const payload = lockPayload();
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const fd = fs.openSync(file, "wx");
-      fs.writeSync(fd, payload);
-      fs.closeSync(fd);
-      return;
-    } catch (err) {
-      if (err.code !== "EEXIST") throw err;
-    }
+  // The monotonic clock: a wall clock that jumps forward would cut the grace period short.
+  const started = performance.now();
+  while (performance.now() - started < LOCK_WAIT_MS) {
+    if (createLockFile(file, payload)) return;
     const held = readLock(file);
+    if (!held) continue;
     if (held.pid === process.pid) return;
-    if (lockHolderAlive(held.pid)) {
-      const liveToken = held.token ? processStartToken(held.pid) : "";
-      // A live PID with a different start token is a reused PID, not the original writer.
-      if (!held.token || !liveToken || liveToken === held.token) {
-        throw new Error(`Another StingyRoute process (pid ${held.pid}) is already writing ${stateFilePath()}. Stop it first.`);
-      }
+    if (lockHolderRunning(held)) {
+      throw new Error(`Another StingyRoute process (pid ${held.pid}) is already writing ${stateFilePath()}. Stop it first.`);
     }
-    try {
-      fs.unlinkSync(file);
-    } catch {
-      // Another process replaced the stale lock first; the retry decides.
-    }
+    const beingWritten = !held.pid && performance.now() - started < LOCK_WRITE_GRACE_MS;
+    if (!beingWritten && replaceStaleLock(file, payload)) return;
+    pause(20);
   }
-  throw new Error(`Could not take the state lock at ${file}.`);
+  throw new Error(`Could not take the state lock at ${file}. If no StingyRoute process is running, delete ${file}* and retry.`);
 }
 
 export function releaseStateLock() {
