@@ -28,6 +28,9 @@ const EMPTY = () => ({
     base64Cuts: 0,
     secretsRedacted: 0,
     loopsBlocked: 0,
+    compactionEvents: 0,
+    compactionLivelocks: 0,
+    compactionShortCircuits: 0,
     logNoiseStrippedTokens: 0,
     tailDedupTextTokens: 0,
     tailDedupImagesCount: 0,
@@ -870,6 +873,15 @@ export function recordSubscriptionOffload(state, tokens) {
 
 export function recordLoopBlock(state) {
   state.totals.loopsBlocked = (state.totals.loopsBlocked || 0) + 1;
+  scheduleSave();
+}
+
+export function recordCompactionGuard(state, { compacted, detected, blocked }) {
+  if (!compacted && !detected) return;
+  const totals = state.totals;
+  if (compacted) totals.compactionEvents = (totals.compactionEvents || 0) + 1;
+  if (detected) totals.compactionLivelocks = (totals.compactionLivelocks || 0) + 1;
+  if (blocked) totals.compactionShortCircuits = (totals.compactionShortCircuits || 0) + 1;
   scheduleSave();
 }
 
