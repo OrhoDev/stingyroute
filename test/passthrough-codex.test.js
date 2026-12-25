@@ -1,0 +1,404 @@
+import { describe, it, before, after, beforeEach, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import http from "node:http";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import zlib from "node:zlib";
+import { createProxyServer } from "../src/server.js";
+import { setStatePath, loadState, flushStateSync, resetMemoryForTests } from "../src/state.js";
+import { DEFAULT_SETTINGS } from "../src/config.js";
+import { codexSubRoute, isCodexSubRequest, codexUpstreamBase, confirmedCodexLoop } from "../src/passthrough-codex.js";
+
+const TOKEN = "eyJhbGciOiJSUzI1NiJ9.CHATGPT-SECRET-PAYLOAD.signature-abc123";
+
+let dir;
+let upstream;
+let provider;
+let proxy;
+let port;
+let logs;
+let reply;
+const originalLog = console.log;
+const seen = [];
+const routed = [];
+
+function listen(server) {
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
+}
+
+function close(server) {
+  server.closeAllConnections?.();
+  return new Promise((resolve) => server.close(resolve));
+}
+
+function mock(store, respond) {
+  return http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => {
+      const bytes = Buffer.concat(chunks);
+      store.push({ method: req.method, url: req.url, headers: req.headers, bytes, body: bytes.toString("utf8") });
+      respond(req, res);
+    });
+  });
+}
+
+function send(res, status, body, headers = {}) {
+  res.writeHead(status, { "content-type": "application/json", ...headers });
+  res.end(typeof body === "string" ? body : JSON.stringify(body));
+}
+
+function completed(usage) {
+  return `event: response.completed\ndata: ${JSON.stringify({ type: "response.completed", response: { id: "resp_1", usage } })}\n\n`;
+}
+
+function request({ method = "POST", url = "/v1/responses", headers = {}, body } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = http.request({ hostname: "127.0.0.1", port, method, path: url, headers, agent: false }, (res) => {
+      const chunks = [];
+      res.on("data", (chunk) => chunks.push(chunk));
+      res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
+      res.on("error", reject);
+    });
+    req.on("error", reject);
+    req.end(body);
+  });
+}
+
+function codexHeaders(extra = {}) {
+  return {
+    authorization: `Bearer ${TOKEN}`,
+    "chatgpt-account-id": "acct_1",
+    "openai-beta": "responses=experimental",
+    "content-type": "application/json",
+    accept: "text/event-stream",
+    ...extra,
+  };
+}
+
+// Deliberately odd spacing: an untrimmed request must arrive byte for byte.
+const RAW_BODY = `{ "model": "gpt-6.3-astra",  "stream": true, "store": false, "instructions": "You are Codex.",
+  "previous_response_id": "resp_0", "prompt_cache_key": "s1", "prompt_cache_options": {"mode":"explicit","ttl":"30m"},
+  "input": [{"type":"item_reference","id":"msg_0"},{"role":"user","content":"hello"}] }`;
+
+function makeConfig({ sub = {}, runtime = {} } = {}) {
+  return {
+    settings: {
+      ...DEFAULT_SETTINGS,
+      loopThreshold: 3,
+      requestTimeoutMs: 5000,
+      subscriptionPassthrough: { ...DEFAULT_SETTINGS.subscriptionPassthrough, codex: true, ...sub },
+    },
+    profiles: { auto: { compression: "off", outputStyle: "off", dailyBudgetUsd: 1, waterfall: ["cheap"] } },
+    providers: [{
+      id: "cheap",
+      dialect: "openai",
+      baseUrl: `http://127.0.0.1:${provider.port}/v1`,
+      apiKeyEnv: "CODEX_MOCK_KEY",
+      model: "mock-cheap",
+      isFree: true,
+      supportsTools: true,
+      supportsSystemRole: true,
+      enabled: true,
+      inputCostPer1M: 0,
+      outputCostPer1M: 0,
+      resetUtcHour: 0,
+    }],
+    runtime: {
+      host: "127.0.0.1",
+      port: 0,
+      proxyApiKey: "",
+      tunnel: false,
+      maxBodyBytes: 1e6,
+      blobSpilloverDir: path.join(dir, "blobs"),
+      dailyBudgetDefault: 1,
+      codexPassthroughUrl: `http://127.0.0.1:${upstream.port}`,
+      ...runtime,
+    },
+  };
+}
+
+async function start(options) {
+  proxy = createProxyServer(makeConfig(options));
+  port = await listen(proxy);
+}
+
+describe("Codex CLI subscription passthrough", () => {
+  before(async () => {
+    process.env.CODEX_MOCK_KEY = "provider-own-key";
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-codex-"));
+    setStatePath(path.join(dir, "state.json"));
+    const a = mock(seen, (req, res) => reply(req, res));
+    const b = mock(routed, (req, res) => send(res, 200, {
+      id: "chatcmpl-1",
+      object: "chat.completion",
+      model: "mock-cheap",
+      choices: [{ index: 0, message: { role: "assistant", content: "routed reply" }, finish_reason: "stop" }],
+      usage: { prompt_tokens: 5, completion_tokens: 2, total_tokens: 7 },
+    }));
+    upstream = { server: a, port: await listen(a) };
+    provider = { server: b, port: await listen(b) };
+  });
+
+  after(async () => {
+    delete process.env.CODEX_MOCK_KEY;
+    await close(upstream.server);
+    await close(provider.server);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  beforeEach(() => {
+    resetMemoryForTests();
+    fs.rmSync(path.join(dir, "state.json"), { force: true });
+    seen.length = 0;
+    routed.length = 0;
+    logs = [];
+    console.log = (...args) => logs.push(args.join(" "));
+    reply = (req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(completed({ input_tokens: 100, input_tokens_details: { cached_tokens: 90 }, output_tokens: 4 }));
+    };
+  });
+
+  afterEach(async () => {
+    console.log = originalLog;
+    if (proxy) await close(proxy);
+    proxy = null;
+  });
+
+  it("forwards to /backend-api/codex with the token, client headers and an untouched body", async () => {
+    await start();
+    const res = await request({ url: "/v1/responses?x=1", headers: codexHeaders({ originator: "codex_cli_rs", "x-stingy-agent": "me", cookie: "a=b" }), body: RAW_BODY });
+    assert.equal(res.status, 200);
+    const [call] = seen;
+    assert.equal(call.url, "/backend-api/codex/responses?x=1");
+    assert.equal(call.body, RAW_BODY);
+    assert.equal(call.headers.authorization, `Bearer ${TOKEN}`);
+    assert.equal(call.headers["chatgpt-account-id"], "acct_1");
+    assert.equal(call.headers["openai-beta"], "responses=experimental");
+    assert.equal(call.headers.originator, "codex_cli_rs");
+    assert.equal(call.headers["x-stingy-agent"], undefined);
+    assert.equal(call.headers.cookie, undefined);
+    assert.equal(routed.length, 0);
+  });
+
+  it("forwards model discovery", async () => {
+    await start();
+    reply = (req, res) => send(res, 200, { models: [] }, { etag: "v1" });
+    const res = await request({ method: "GET", url: "/v1/models?client_version=1.0", headers: { authorization: `Bearer ${TOKEN}` } });
+    assert.equal(res.text, '{"models":[]}');
+    assert.equal(res.headers.etag, "v1");
+    assert.equal(seen[0].url, "/backend-api/codex/models?client_version=1.0");
+
+    // Claude Code asks for the same path; Codex passthrough must not take it.
+    const local = await request({ method: "GET", url: "/v1/models", headers: { authorization: `Bearer ${TOKEN}`, "anthropic-version": "2023-06-01" } });
+    assert.match(local.text, /mock-cheap/);
+    assert.equal(seen.length, 1);
+  });
+
+  it("uses X-Inference-Authorization in dual-header mode and never sends the gateway key", async () => {
+    await start({ runtime: { proxyApiKey: "local-proxy-key" } });
+    const res = await request({ headers: codexHeaders({ authorization: "Bearer local-proxy-key", "x-inference-authorization": `Bearer ${TOKEN}` }), body: RAW_BODY });
+    assert.equal(res.status, 200);
+    assert.equal(seen[0].headers.authorization, `Bearer ${TOKEN}`);
+    assert.equal(seen[0].headers["x-inference-authorization"], undefined);
+    assert.doesNotMatch(JSON.stringify(seen[0].headers), /local-proxy-key/);
+  });
+
+  it("keeps sk- API keys and the proxy key on the routed API path", async () => {
+    await start();
+    const body = JSON.stringify({ model: "auto", input: "hi" });
+    for (const key of ["sk-proj-abcdefghij", "sk-abcdefghij"]) {
+      const res = await request({ headers: codexHeaders({ authorization: `Bearer ${key}` }), body });
+      assert.match(res.text, /routed reply/);
+    }
+    assert.equal(seen.length, 0);
+    assert.equal(routed.length, 2);
+    await close(proxy);
+    await start({ runtime: { proxyApiKey: "local-proxy-key" } });
+    assert.match((await request({ headers: codexHeaders({ authorization: "Bearer local-proxy-key" }), body })).text, /routed reply/);
+    assert.equal(seen.length, 0);
+  });
+
+  it("is off by default", async () => {
+    await start({ sub: { codex: false } });
+    const res = await request({ headers: codexHeaders(), body: JSON.stringify({ model: "auto", input: "hi" }) });
+    assert.match(res.text, /routed reply/);
+    assert.equal(seen.length, 0);
+    assert.equal(DEFAULT_SETTINGS.subscriptionPassthrough.codex, false);
+  });
+
+  it("skips PROXY_API_KEY only for subscription endpoints", async () => {
+    await start({ runtime: { proxyApiKey: "local-proxy-key" } });
+    assert.equal((await request({ headers: codexHeaders(), body: RAW_BODY })).status, 200);
+    for (const [method, url] of [["POST", "/v1/chat/completions"], ["POST", "/v1/messages"], ["GET", "/api/config"], ["POST", "/p/auto/v1/responses"]]) {
+      const res = await request({ method, url, headers: codexHeaders(), body: method === "POST" ? RAW_BODY : undefined });
+      assert.equal(res.status, 401, `${method} ${url}`);
+    }
+    assert.equal(seen.length, 1);
+  });
+
+  it("answers 403 to forwarded, tunneled and non-loopback requests", async () => {
+    await start();
+    for (const header of ["x-forwarded-for", "forwarded", "cf-connecting-ip"]) {
+      assert.equal((await request({ headers: codexHeaders({ [header]: "1.2.3.4" }), body: RAW_BODY })).status, 403, header);
+    }
+    assert.equal((await request({ headers: codexHeaders({ host: "evil.example" }), body: RAW_BODY })).status, 403);
+    await close(proxy);
+    await start({ runtime: { tunnel: true, proxyApiKey: "k" } });
+    assert.equal((await request({ headers: codexHeaders(), body: RAW_BODY })).status, 403);
+    await close(proxy);
+    await start({ runtime: { host: "0.0.0.0", proxyApiKey: "k" } });
+    assert.equal((await request({ headers: codexHeaders(), body: RAW_BODY })).status, 403);
+    assert.equal(seen.length, 0);
+
+    const remote = { method: "POST", headers: { ...codexHeaders(), host: "127.0.0.1" }, socket: { remoteAddress: "192.168.1.20" } };
+    assert.equal(codexSubRoute(remote, "/v1/responses", makeConfig()), "responses");
+    assert.equal(isCodexSubRequest(remote, "/v1/responses", makeConfig()), false);
+  });
+
+  it("streams SSE as it arrives, keeps error events and records cached tokens", async () => {
+    let finish;
+    const gate = new Promise((resolve) => { finish = resolve; });
+    reply = async (req, res) => {
+      res.writeHead(200, { "content-type": "text/event-stream", "x-codex-primary-used-percent": "12", "set-cookie": "no=1" });
+      res.write('event: response.created\ndata: {"type":"response.created","response":{"usage":null}}\n\n');
+      await gate;
+      res.write('event: error\ndata: {"type":"error","message":"soft"}\n\n');
+      res.end(completed({ input_tokens: 1000, input_tokens_details: { cached_tokens: 900, cache_write_tokens: 40 }, output_tokens: 25 }));
+    };
+    await start();
+    const response = await fetch(`http://127.0.0.1:${port}/v1/responses`, { method: "POST", headers: codexHeaders(), body: RAW_BODY });
+    const reader = response.body.getReader();
+    const first = Buffer.from((await reader.read()).value).toString("utf8");
+    assert.match(first, /response\.created/);
+    assert.doesNotMatch(first, /response\.completed/);
+    finish();
+    let rest = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      rest += Buffer.from(value).toString("utf8");
+    }
+    assert.match(rest, /event: error/);
+    assert.match(rest, /response\.completed/);
+    assert.equal(response.headers.get("x-codex-primary-used-percent"), "12");
+    assert.equal(response.headers.get("set-cookie"), null);
+
+    const state = loadState();
+    assert.equal(state.totals.codexSubRequests, 1);
+    assert.equal(state.totals.codexSubInputTokens, 60);
+    assert.equal(state.totals.codexSubCacheReadTokens, 900);
+    assert.equal(state.totals.codexSubCacheWriteTokens, 40);
+    assert.equal(state.totals.codexSubOutputTokens, 25);
+    assert.equal(state.totals.claudeSubRequests, 0);
+    assert.equal(state.totals.requests, 0);
+    assert.equal(state.totals.paidSpendUsd, 0);
+    assert.equal(state.recent[0].mode, "codex-sub");
+    assert.equal(state.recent[0].prompt, 1000);
+    assert.equal(state.recent[0].cacheHitRate, 0.9);
+  });
+
+  it("trims only tool output, identically on every turn", async () => {
+    await start();
+    const noisy = `\u001b[31m${"2026-12-25T10:00:00Z INFO same line\n".repeat(50)}\u001b[0m`;
+    const body = {
+      model: "gpt-6.3-astra",
+      instructions: "be brief",
+      tools: [{ type: "function", name: "shell" }],
+      reasoning: { effort: "high" },
+      input: [
+        { role: "user", content: "go", prompt_cache_breakpoint: { mode: "explicit" } },
+        { type: "reasoning", encrypted_content: "opaque" },
+        { type: "function_call", call_id: "call_1", name: "shell", arguments: "{}" },
+        { type: "function_call_output", call_id: "call_1", output: noisy },
+      ],
+    };
+    await request({ headers: codexHeaders(), body: JSON.stringify(body) });
+    await request({ headers: codexHeaders(), body: JSON.stringify({ ...body, input: [...body.input, { role: "user", content: "next" }] }) });
+    const [one, two] = seen.map((call) => JSON.parse(call.body));
+    assert.deepEqual(two.input.slice(0, 4), one.input);
+    assert.deepEqual(one.input.slice(0, 3), body.input.slice(0, 3));
+    assert.deepEqual(one.tools, body.tools);
+    assert.equal(one.instructions, "be brief");
+    assert.equal(one.input[3].call_id, "call_1");
+    assert.ok(one.input[3].output.length < noisy.length / 5);
+    assert.ok(loadState().totals.codexSubTokensStripped > 0);
+  });
+
+  it("keeps a 40k file read whole when the client has no read_blob tool", async () => {
+    await start();
+    const body = {
+      model: "gpt-6.3-astra",
+      tools: [{ type: "function", name: "read_file" }],
+      input: [
+        { type: "function_call", call_id: "c1", name: "read_file", arguments: "{}" },
+        { type: "function_call_output", call_id: "c1", output: "const x = 1;\n".repeat(3200) },
+      ],
+    };
+    const raw = JSON.stringify(body);
+    await request({ headers: codexHeaders(), body: raw });
+    assert.equal(seen[0].body, raw);
+    const tools = [...body.tools, { type: "namespace", name: "mcp__stingyroute", tools: [{ type: "function", name: "read_blob" }] }];
+    await request({ headers: codexHeaders(), body: JSON.stringify({ ...body, tools }) });
+    assert.match(seen[1].body, /full raw output saved: blob:/);
+  });
+
+  it("forwards a compressed body as raw bytes", async () => {
+    await start();
+    const packed = zlib.gzipSync(RAW_BODY);
+    await request({ headers: codexHeaders({ "content-encoding": "gzip" }), body: packed });
+    assert.equal(seen[0].headers["content-encoding"], "gzip");
+    assert.deepEqual(seen[0].bytes, packed);
+  });
+
+  it("returns upstream errors unmodified", async () => {
+    await start();
+    for (const status of [400, 401, 429, 500]) {
+      const errorBody = `{"error":{"type":"usage_limit_reached","message":"limit ${status}"}}`;
+      reply = (req, res) => send(res, status, errorBody, { "retry-after": "17" });
+      const res = await request({ headers: codexHeaders(), body: RAW_BODY });
+      assert.equal(res.status, status);
+      assert.equal(res.text, errorBody);
+      assert.equal(res.headers["retry-after"], "17");
+    }
+    assert.equal(loadState().totals.codexSubRequests || 0, 0);
+  });
+
+  it("never writes the token to logs, state or error responses", async () => {
+    await start();
+    await request({ headers: codexHeaders(), body: JSON.stringify({ model: `gpt Bearer ${TOKEN}`, stream: true, input: [] }) });
+    await close(proxy);
+    await start({ runtime: { codexPassthroughUrl: "http://127.0.0.1:1" } });
+    const res = await request({ headers: codexHeaders(), body: RAW_BODY });
+    assert.equal(res.status, 502);
+    flushStateSync();
+    const everything = [res.text, ...logs, fs.readFileSync(path.join(dir, "state.json"), "utf8")].join("\n");
+    assert.doesNotMatch(everything, /CHATGPT-SECRET/);
+  });
+
+  it("never sends the token anywhere but ChatGPT or this machine", () => {
+    const base = (url) => codexUpstreamBase({ runtime: { codexPassthroughUrl: url } });
+    assert.equal(codexUpstreamBase({ runtime: {} }), "https://chatgpt.com/backend-api/codex");
+    assert.equal(base("https://evil.example"), "https://chatgpt.com/backend-api/codex");
+    assert.equal(base("http://127.0.0.1.evil.example"), "https://chatgpt.com/backend-api/codex");
+    assert.equal(base("http://127.0.0.1:9"), "http://127.0.0.1:9/backend-api/codex");
+  });
+
+  it("blocks identical calls with identical results, but not changing output", async () => {
+    const history = (outputs) => [
+      { role: "user", content: "go" },
+      ...outputs.flatMap((output, i) => [
+        { type: "function_call", call_id: `c${i}`, name: "shell", arguments: '{"command":"make"}' },
+        { type: "function_call_output", call_id: `c${i}`, output },
+      ]),
+    ];
+    assert.equal(confirmedCodexLoop(history(["1/3", "2/3", "3/3"]), { loopThreshold: 3 }).blocked, false);
+    await start();
+    const res = await request({ headers: codexHeaders(), body: JSON.stringify({ model: "gpt-6.3-astra", stream: true, input: history(["err", "err", "err"]) }) });
+    assert.match(res.text, /Loop detected/);
+    assert.match(res.text, /response\.completed/);
+    assert.equal(seen.length, 0);
+  });
+});

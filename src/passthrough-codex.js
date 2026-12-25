@@ -1,0 +1,192 @@
+// Codex CLI subscription passthrough: the native Responses protocol, straight to the ChatGPT Codex backend.
+// The caller's ChatGPT token is used for the one upstream request and is never stored or logged.
+import path from "node:path";
+import { isDirectLoopback, keysMatch } from "./net-guard.js";
+import { optimizeNativeResponsesTrailing } from "./optimizer.js";
+import { openaiBlockedJson } from "./loop-guard.js";
+import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
+import { loadState, recordLoopBlock, recordSubscriptionTurn } from "./state.js";
+import { redactLogText } from "./redact.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, loopbackOrigin, relay } from "./passthrough-common.js";
+
+const CHATGPT_ORIGIN = "https://chatgpt.com";
+const CODEX_BASE_PATH = "/backend-api/codex";
+
+const ROUTES = {
+  "POST /v1/responses": "responses",
+  "GET /v1/models": "models",
+};
+
+// Rate-limit, model and routing headers all matter to Codex, so only hop-by-hop and cookies are dropped.
+const DROPPED_RESPONSE_HEADERS = new Set(["connection", "keep-alive", "transfer-encoding", "trailer", "upgrade", "te", "proxy-authenticate", "set-cookie"]);
+
+export function codexSubEnabled(config) {
+  return config.settings?.subscriptionPassthrough?.codex === true;
+}
+
+// Codex CLI 0.178.0+ can send the gateway key in Authorization and the ChatGPT token here.
+function chatgptToken(req) {
+  const inference = String(req.headers["x-inference-authorization"] || "").trim();
+  if (inference) return inference.replace(/^bearer\s+/i, "");
+  const auth = String(req.headers.authorization || "");
+  return auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+}
+
+// "" means this is not subscription traffic. Loopback is checked separately, so the server can answer 403.
+export function codexSubRoute(req, pathname, config) {
+  if (!codexSubEnabled(config)) return "";
+  const route = ROUTES[`${req.method} ${pathname}`];
+  if (!route) return "";
+  // Claude Code also asks for /v1/models.
+  if (route === "models" && (req.headers["anthropic-version"] || req.headers["anthropic-beta"])) return "";
+  const token = chatgptToken(req);
+  const proxyKey = config.runtime?.proxyApiKey;
+  // An sk- key is an API key, which belongs on the routed API path.
+  if (!token || token.startsWith("sk-")) return "";
+  if (keysMatch(token, proxyKey) || keysMatch(String(req.headers["x-api-key"] || "").trim(), proxyKey)) return "";
+  return route;
+}
+
+export function isCodexSubRequest(req, pathname, config) {
+  return Boolean(codexSubRoute(req, pathname, config)) && isDirectLoopback(req, config);
+}
+
+export function codexUpstreamBase(config) {
+  return `${loopbackOrigin(config.runtime?.codexPassthroughUrl) || CHATGPT_ORIGIN}${CODEX_BASE_PATH}`;
+}
+
+function upstreamHeaders(req, stream) {
+  const headers = clientHeaders(req);
+  headers.authorization = `Bearer ${chatgptToken(req)}`;
+  headers.accept ||= stream ? "text/event-stream" : "application/json";
+  return headers;
+}
+
+function responseHeaders(headers) {
+  return Object.fromEntries(Object.entries(headers).filter(([name]) => !DROPPED_RESPONSE_HEADERS.has(name)));
+}
+
+// The loop guard reads OpenAI-shaped history. This view is for inspection only and is never sent.
+function loopView(input) {
+  const view = [];
+  for (const item of input) {
+    if (item?.type === "function_call" || item?.type === "custom_tool_call") {
+      view.push({ role: "assistant", tool_calls: [{ id: item.call_id, name: item.name, arguments: item.arguments ?? item.input }] });
+    } else if (item?.type === "function_call_output" || item?.type === "custom_tool_call_output") {
+      view.push({ role: "tool", tool_call_id: item.call_id, content: JSON.stringify(item.output ?? "") });
+    } else if (item?.role) {
+      view.push({ role: item.role, content: "" });
+    }
+  }
+  return view;
+}
+
+export function confirmedCodexLoop(input, settings) {
+  if (!Array.isArray(input)) return { blocked: false };
+  return confirmedViewLoop(loopView(input), settings);
+}
+
+// MCP tools may be listed flat or grouped in a namespace.
+function hasReadBlob(tools) {
+  return Array.isArray(tools) && tools.some((tool) => /(^|__|\.)read_blob$/.test(String(tool?.name || "")) || hasReadBlob(tool?.tools));
+}
+
+function trimBody(body, config) {
+  const settings = config.settings || {};
+  const compression = settings.passthroughCompression || "light";
+  if (compression === "off") return { body, tokensStripped: 0 };
+  const max = settings.singleToolMaxChars ?? 12000;
+  const trimSettings = !hasReadBlob(body.tools) && max > 0 ? { ...settings, singleToolMaxChars: Math.max(max, NO_READ_BLOB_MAX_CHARS) } : settings;
+  try {
+    return optimizeNativeResponsesTrailing(body, trimSettings, {
+      compression,
+      blobSpilloverDir: config.runtime?.blobSpilloverDir || path.join(process.cwd(), "blobs"),
+    });
+  } catch (err) {
+    // Trimming is optional. A full disk must not fail the turn.
+    console.log(`[codex-sub] trim skipped: ${redactLogText(err.message)}`);
+    return { body, tokensStripped: 0 };
+  }
+}
+
+function record(model, usage, tokensStripped) {
+  const total = usage.input_tokens || 0;
+  const cacheRead = usage.input_tokens_details?.cached_tokens || 0;
+  const cacheWrite = usage.input_tokens_details?.cache_write_tokens || 0;
+  const output = usage.output_tokens || 0;
+  const name = redactLogText(model || "").slice(0, 200);
+  // OpenAI's input_tokens includes the cached and written tokens. State keeps the three apart.
+  const uncached = Math.max(0, total - cacheRead - cacheWrite);
+  recordSubscriptionTurn(loadState(), { mode: "codex-sub", model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped });
+  console.log(`[codex-sub] ${name} | in:${total}(cached:${cacheRead}) out:${output} | trimmed:${tokensStripped} | $0.00`);
+}
+
+function sendError(res, status, type, message) {
+  if (res.destroyed) return;
+  if (res.headersSent) return res.destroy();
+  const payload = JSON.stringify({ error: { type, message } });
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "content-length": Buffer.byteLength(payload) });
+  res.end(payload);
+}
+
+function forward(req, res, config, { route, payload, stream, onDone }) {
+  const search = new URL(req.url || "/", "http://127.0.0.1").search;
+  return relay(req, res, config, {
+    url: new URL(`${codexUpstreamBase(config)}/${route}${search}`),
+    headers: upstreamHeaders(req, stream),
+    payload,
+    stream,
+    responseHeaders,
+    pickUsage: (event) => [event.response?.usage, event.usage],
+    onDone,
+    onUnreachable: (err) => sendError(res, 502, "upstream_error", `Could not reach ChatGPT: ${redactLogText(err.code || err.message)}`),
+  });
+}
+
+export async function handleCodexSub(req, res, config, route, { readBodyBytes, finishTooLarge }) {
+  if (route === "models") return forward(req, res, config, { route });
+
+  let raw;
+  try {
+    raw = await readBodyBytes(req, Math.max(config.runtime?.maxBodyBytes || 0, MIN_BODY_BYTES));
+  } catch (err) {
+    if (err.status === 413) return finishTooLarge(req, res);
+    return sendError(res, err.status || 400, "invalid_request_error", "Could not read the request body");
+  }
+  let parsed = null;
+  const encoding = req.headers["content-encoding"];
+  if (!encoding || encoding === "identity") {
+    try {
+      parsed = JSON.parse(raw.toString("utf8"));
+    } catch {
+      // Forwarded as received so the client sees the upstream's own error.
+    }
+  }
+  // A compressed or unreadable body goes through untouched.
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage) => record("", usage, 0) });
+  }
+
+  const loop = confirmedCodexLoop(parsed.input, config.settings);
+  if (loop.blocked) {
+    recordLoopBlock(loadState());
+    const blocked = openaiBlockedJson(parsed.model, loop.message);
+    if (parsed.stream) {
+      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+      res.end(streamChatToResponsesSse(blocked, parsed.model));
+      return;
+    }
+    res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify(chatResponseToResponses(blocked, parsed.model)));
+    return;
+  }
+
+  const trimmed = trimBody(parsed, config);
+  return forward(req, res, config, {
+    route,
+    // An untrimmed request goes out exactly as it arrived.
+    payload: trimmed.body === parsed ? raw : JSON.stringify(trimmed.body),
+    stream: Boolean(parsed.stream),
+    onDone: (usage) => record(parsed.model, usage, trimmed.tokensStripped),
+  });
+}
