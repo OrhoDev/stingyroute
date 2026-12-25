@@ -87,7 +87,7 @@ Usage:
   stingyroute add
   stingyroute models <providerId-or-baseUrl> [--search <term>] [--dialect openai|gemini|anthropic]
   stingyroute clean-memory <file> [--dry-run] [--apply] [--merge] [--allow-paid] [--stale-days 30] [--profile auto] [--yes]
-  stingyroute hook --target <claude|copilot|cursor|codex|antigravity|gemini-cli> [pre-tool|post-tool] [--print-config]
+  stingyroute hook --target <claude|copilot|cursor|codex|antigravity|gemini-cli> [pre-tool|post-tool|pre-compact] [--print-config]
   stingyroute mcp [--print-config]
   stingyroute clip [--mode aggressive|light] [--kind auto|dom|log|file|json] [--no-redact] [--dry-run] [--stdin] [--stdout] [--max-chars N]
 `);

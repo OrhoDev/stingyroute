@@ -5,6 +5,9 @@ import { stdin } from "node:process";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_SETTINGS, atomicWriteJson, ensureHome, loadConfig, stingyHome } from "./config.js";
 import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText, redactSecrets } from "./optimizer.js";
+import { writeBlob } from "./blobs.js";
+import { filterCliOutput } from "./cli-filters.js";
+import { forgetSession, observeRead, readTarget } from "./reread.js";
 
 const TARGETS = new Set(["claude", "copilot", "cursor", "codex", "antigravity", "gemini-cli"]);
 const LOOP_TTL_MS = 5 * 60 * 1000;
@@ -281,14 +284,72 @@ function meaningful(rawChars, savedChars, redacted) {
   return rawChars > 0 && savedChars / rawChars >= 0.05;
 }
 
-function optimizeString(text, toolName, config) {
-  return optimizeText(text, {
+function optimizeString(text, toolName, config, command = "") {
+  const blobDir = config.runtime?.blobSpilloverDir || path.join(stingyHome(), "blobs");
+  const filtered = config.settings?.cliFilters === false ? null : filterCliOutput(text, { toolName, command });
+  let input = filtered ? filtered.text : text;
+  if (filtered?.lossy) input += `\n[StingyRoute compacted this output; full raw output saved: blob:${writeBlob(redactSecrets(text), blobDir)}]`;
+  const optimized = optimizeText(input, {
     contentKind: classifyContentKind(toolName),
     compression: "aggressive",
     redact: true,
-    singleToolMaxChars: config.settings?.singleToolMaxChars ?? 12000,
-    blobDir: config.runtime?.blobSpilloverDir || path.join(stingyHome(), "blobs"),
+    singleToolMaxChars: filtered?.keepAll ? 0 : config.settings?.singleToolMaxChars ?? 12000,
+    blobDir,
   });
+  if (!filtered) return optimized;
+  return {
+    ...optimized,
+    redacted: optimized.redacted || redactSecrets(text) !== text,
+    rawChars: text.length,
+    savedChars: Math.max(0, text.length - optimized.text.length),
+  };
+}
+
+// The shell command behind a tool call, used to pick a filter.
+function commandOf(input) {
+  let value = input;
+  if (typeof value === "string") {
+    try {
+      value = JSON.parse(value);
+    } catch {
+      return "";
+    }
+  }
+  return typeof value?.command === "string" ? value.command : "";
+}
+
+function updateRereads(fn) {
+  ensureHome();
+  const file = hookHomeFile("hook-reads.json");
+  return withHookLock(`${file}.lock`, () => {
+    const parsed = readHookJsonFile(file, { entries: [] });
+    const { entries, reference = null } = fn(Array.isArray(parsed.entries) ? parsed.entries : []);
+    atomicWriteJson(file, { entries });
+    return reference;
+  });
+}
+
+// Returns a Read response that points at the earlier identical read, or null to leave the read alone.
+function rereadOutput(payload, config) {
+  if (config.settings?.rereadReferences === false) return null;
+  const target = readTarget(payload);
+  if (!target) return null;
+  let reference;
+  try {
+    reference = updateRereads((entries) => observeRead(entries, target));
+  } catch {
+    // Tracking must never cost the agent its file content.
+    return null;
+  }
+  if (!reference) return null;
+  const response = payload.tool_response;
+  return {
+    hookSpecificOutput: {
+      hookEventName: "PostToolUse",
+      updatedToolOutput: { ...response, file: { ...response.file, content: reference, numLines: 1 } },
+    },
+    _stats: { rawChars: target.content.length, savedChars: Math.max(0, target.content.length - reference.length), redacted: false },
+  };
 }
 
 function redactNested(value, stats) {
@@ -304,9 +365,9 @@ function redactNested(value, stats) {
   return next;
 }
 
-function slimValue(value, toolName, config, stats) {
+function slimValue(value, toolName, config, stats, command = "") {
   if (typeof value === "string") {
-    const optimized = optimizeString(value, toolName, config);
+    const optimized = optimizeString(value, toolName, config, command);
     stats.rawChars += optimized.rawChars;
     stats.savedChars += optimized.savedChars;
     stats.redacted = stats.redacted || optimized.redacted;
@@ -314,7 +375,7 @@ function slimValue(value, toolName, config, stats) {
   }
   if (Array.isArray(value)) {
     return value.map((part) => {
-      if (typeof part === "string") return slimValue(part, toolName, config, stats);
+      if (typeof part === "string") return slimValue(part, toolName, config, stats, command);
       if (part && typeof part === "object") {
         const next = {};
         for (const key of Object.keys(part)) {
@@ -322,7 +383,7 @@ function slimValue(value, toolName, config, stats) {
             next,
             key,
             key === "text" && typeof part.text === "string"
-              ? slimValue(part.text, toolName, config, stats)
+              ? slimValue(part.text, toolName, config, stats, command)
               : redactNested(part[key], stats),
           );
         }
@@ -337,8 +398,8 @@ function slimValue(value, toolName, config, stats) {
   for (const key of Object.keys(value)) {
     let copied = value[key];
     if (compressed.has(key)) {
-      if (typeof copied === "string") copied = slimValue(copied, toolName, config, stats);
-      else if (Array.isArray(copied)) copied = slimValue(copied, toolName, config, stats);
+      if (typeof copied === "string") copied = slimValue(copied, toolName, config, stats, command);
+      else if (Array.isArray(copied)) copied = slimValue(copied, toolName, config, stats, command);
       else if (copied && typeof copied === "object") copied = redactNested(copied, stats);
     } else {
       copied = redactNested(copied, stats);
@@ -353,8 +414,10 @@ function claudeOutput(payload, config) {
   const toolName = payload.tool_name || payload.toolName || "";
   const raw = payload.tool_response ?? payload.tool_output;
   if (raw == null) return {};
+  const reread = rereadOutput(payload, config);
+  if (reread) return reread;
   const stats = { rawChars: 0, savedChars: 0, redacted: false };
-  const cleaned = slimValue(raw, toolName, config, stats);
+  const cleaned = slimValue(raw, toolName, config, stats, commandOf(payload.tool_input));
   if (!meaningful(stats.rawChars, stats.savedChars, stats.redacted)) return {};
   return {
     hookSpecificOutput: {
@@ -376,7 +439,7 @@ function copilotOutput(payload, config) {
   const toolName = payload.toolName || payload.tool_name || "";
   const raw = copilotText(payload);
   if (!raw) return {};
-  const optimized = optimizeString(raw, toolName, config);
+  const optimized = optimizeString(raw, toolName, config, commandOf(payload.toolArgs ?? payload.tool_input));
   if (!meaningful(optimized.rawChars, optimized.savedChars, optimized.redacted)) return {};
   return {
     modifiedResult: { resultType: payload.toolResult?.resultType || "success", textResultForLlm: optimized.text },
@@ -459,6 +522,11 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
     if (target === "gemini-cli") return denied;
     return { stdout: denied, exitCode: 0 };
   }
+  if (event === "pre-compact") {
+    // Compaction removes earlier reads from context, so nothing may point back at them.
+    if (target === "claude") updateRereads((entries) => ({ entries: forgetSession(entries, payload?.session_id) }));
+    return { stdout: {}, exitCode: 0 };
+  }
   if (event !== "post-tool") return { stdout: {}, exitCode: 0 };
   if (target === "codex" || target === "antigravity" || target === "gemini-cli") {
     if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
@@ -516,11 +584,12 @@ export function printHookConfig(target) {
   const snippets = {
     claude: {
       path: "~/.claude/settings.json",
-      note: "PostToolUse can rewrite tool output. PreToolUse only denies loops. StingyRoute does not rewrite commands with updatedInput, including in auto mode. The matcher is * so any other tool call resets the loop streak. If your settings still use Bash|PowerShell, change it to *. Invoke node directly, not a .cmd or .bat shim.",
+      note: "PostToolUse can rewrite tool output. PreToolUse only denies loops. StingyRoute does not rewrite commands with updatedInput, including in auto mode. PreCompact resets unchanged re-read tracking. The matcher is * so any other tool call resets the loop streak. If your settings still use Bash|PowerShell, change it to *. Invoke node directly, not a .cmd or .bat shim.",
       config: {
         hooks: {
           PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "post-tool") }] }],
           PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "pre-tool") }] }],
+          PreCompact: [{ hooks: [{ type: "command", command: hookCliCommand(target, "pre-compact") }] }],
         },
       },
     },
