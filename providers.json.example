@@ -23,7 +23,14 @@
     "unknownModelBehavior": "error",
     "passthroughRouting": true,
     "passthroughCompression": "light",
-    "passthroughOutputStyle": "off"
+    "passthroughOutputStyle": "off",
+    "cacheBoosters": {
+      "promoteGpt62Instructions": true,
+      "promoteGpt62InstructionsPassthrough": false,
+      "stabilizeToolOrder": true,
+      "anthropicAutoCache": true,
+      "openrouterSessionPin": true
+    }
   },
   "profiles": {
     "auto": {

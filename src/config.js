@@ -7,6 +7,27 @@ import { isOpenRouterUrl } from "./adapters/http.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+export const DEFAULT_CACHE_BOOSTERS = Object.freeze({
+  promoteGpt62Instructions: true,
+  // Subscription passthrough is otherwise byte-faithful, so changing its layout is a separate opt-in.
+  promoteGpt62InstructionsPassthrough: false,
+  stabilizeToolOrder: true,
+  anthropicAutoCache: true,
+  openrouterSessionPin: true,
+});
+
+export function normalizeCacheBoosters(value) {
+  if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error("settings.cacheBoosters must be an object");
+  const out = { ...DEFAULT_CACHE_BOOSTERS };
+  for (const name of Object.keys(out)) {
+    const flag = value?.[name];
+    if (flag == null) continue;
+    if (typeof flag !== "boolean") throw new Error(`settings.cacheBoosters.${name} must be a boolean`);
+    out[name] = flag;
+  }
+  return out;
+}
+
 export const DEFAULT_SETTINGS = {
   redactSecretsOnFreeTiers: true,
   historyTruncation: "free-only",
@@ -38,6 +59,7 @@ export const DEFAULT_SETTINGS = {
   passthroughCompression: "light",
   passthroughOutputStyle: "off",
   cacheSafeMode: "auto",
+  cacheBoosters: DEFAULT_CACHE_BOOSTERS,
   subscriptionPassthrough: {
     claude: false,
     codex: false,
@@ -454,6 +476,7 @@ export function validateConfig(raw) {
   }
   settings.subscriptionPassthrough = normalizeSubscriptionPassthrough(settings.subscriptionPassthrough);
   checkCompactionSettings(settings);
+  settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -747,6 +770,10 @@ export function mergeEditableConfig(live, payload) {
     offloadHints: { ...liveSub.offloadHints, ...plainObject(nextSub.offloadHints, "settings.subscriptionPassthrough.offloadHints") },
   });
   checkCompactionSettings(settings);
+  settings.cacheBoosters = normalizeCacheBoosters({
+    ...live.settings?.cacheBoosters,
+    ...plainObject(payload.settings?.cacheBoosters, "settings.cacheBoosters"),
+  });
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');
   }
