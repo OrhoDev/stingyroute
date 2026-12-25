@@ -5,8 +5,8 @@ import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { optimizeNativeResponsesTrailing } from "./optimizer.js";
 import { openaiBlockedJson } from "./loop-guard.js";
 import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
-import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordCacheBooster } from "./state.js";
-import { promotePassthroughInstructions } from "./cache-boosters.js";
+import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordCacheBooster, recordCacheKeyRpm } from "./state.js";
+import { injectPassthroughCacheKey, promotePassthroughInstructions, trackCacheKeyRequest } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
@@ -247,7 +247,16 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
     ({ payload, body: sent } = promoted);
     recordCacheBooster(loadState(), "promoteGpt62Instructions");
   }
+  // Diagnostics keep the body without an injected key, so sessions are grouped as the client names them.
   const turn = { req, body: sent, at: Date.now() };
+  const injected = injectPassthroughCacheKey(String(payload), sent, req.headers, config.settings);
+  if (injected) {
+    ({ payload, body: sent } = injected);
+    recordCacheBooster(loadState(), "injectPromptCacheKey");
+  }
+  if (typeof sent.prompt_cache_key === "string" && sent.prompt_cache_key) {
+    recordCacheKeyRpm(loadState(), sent.prompt_cache_key, trackCacheKeyRequest(sent.prompt_cache_key));
+  }
   return forward(req, res, config, {
     route,
     payload,

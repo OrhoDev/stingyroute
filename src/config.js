@@ -14,6 +14,8 @@ export const DEFAULT_CACHE_BOOSTERS = Object.freeze({
   stabilizeToolOrder: true,
   anthropicAutoCache: true,
   openrouterSessionPin: true,
+  injectPromptCacheKey: true,
+  injectPromptCacheKeyPassthrough: false,
 });
 
 export function normalizeCacheBoosters(value) {

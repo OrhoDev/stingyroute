@@ -622,7 +622,7 @@ async function handleResponses(req, res, config) {
   try {
   // The chat body has no prompt_cache_key, so hand it on for the session view.
   const headers = typeof parsed.prompt_cache_key === "string" ? { ...req.headers, "x-stingy-conversation": parsed.prompt_cache_key } : req.headers;
-  result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed });
+  result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound: "responses" });
   // routeChat records spend for any upstream attempt, including client aborts.
   // A fully buffered stream is only accounted below, so account it here if the client already left.
   if (abort.signal.aborted) {

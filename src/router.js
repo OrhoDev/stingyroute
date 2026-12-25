@@ -18,8 +18,9 @@ import {
   recordFailedAttempt,
   recordBudgetCap,
   recordCacheBooster,
+  recordCacheKeyRpm,
 } from "./state.js";
-import { boostForProvider, conversationKey, stabilizeToolOrder, wantsAutoCache } from "./cache-boosters.js";
+import { boostForProvider, conversationKey, hasConversationAnchor, stabilizeToolOrder, trackCacheKeyRequest, wantsAutoCache } from "./cache-boosters.js";
 import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./optimizer.js";
 import { DESCRIBE_PROMPT, rawVisionRequested } from "./image-cache.js";
 import { maybeReconcileOpenRouterCost } from "./reconcile.js";
@@ -1099,6 +1100,10 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     const stable = stabilizeToolOrder(body, boost.key, config.settings);
     if (stable !== body) boosted.add("stabilizeToolOrder");
     body = stable;
+    if (inbound === "responses") {
+      const clientKey = typeof clientBody.prompt_cache_key === "string" ? clientBody.prompt_cache_key : "";
+      boost.responses = { clientKey, anchored: hasConversationAnchor(clientBody, headers) };
+    }
     boost.autoCache = inbound === "anthropic" && wantsAutoCache(clientBody, headers, boost.key, config.settings, estimateInputTokens(clientBody));
   }
   const counted = new Set();
@@ -1109,6 +1114,8 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       counted.add(name);
       recordCacheBooster(state, name);
     }
+    const cacheKey = boost?.responses && (provider.extraBody?.prompt_cache_key ?? extra.body.prompt_cache_key);
+    if (cacheKey) recordCacheKeyRpm(state, cacheKey, trackCacheKeyRequest(cacheKey));
     return invokeProvider(provider, extra.body, profile, config, stream, signal);
   };
 

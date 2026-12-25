@@ -3,8 +3,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
+import { redactLogText } from "./redact.js";
 import { resetFleet } from "./fleet.js";
-import { resetCacheBoosterPins } from "./cache-boosters.js";
+import { CACHE_KEY_RPM_LIMIT, resetCacheBoosterPins } from "./cache-boosters.js";
 
 const EMPTY = () => ({
   version: 1,
@@ -80,7 +81,9 @@ const EMPTY = () => ({
     boosterStabilizeToolOrder: 0,
     boosterAnthropicAutoCache: 0,
     boosterOpenrouterSessionPin: 0,
+    boosterInjectPromptCacheKey: 0,
   },
+  cacheKeyWarnings: [],
   prefixAnatomy: null,
   days: {},
   quotas: {},
@@ -358,6 +361,7 @@ function readDisk() {
     calibration: parsed.calibration && typeof parsed.calibration === "object" ? parsed.calibration : {},
     recent: Array.isArray(parsed.recent) ? parsed.recent : [],
     prefixAnatomy: parsed.prefixAnatomy && typeof parsed.prefixAnatomy === "object" ? parsed.prefixAnatomy : null,
+    cacheKeyWarnings: Array.isArray(parsed.cacheKeyWarnings) ? parsed.cacheKeyWarnings : [],
     costLedger: parsed.costLedger && typeof parsed.costLedger === "object" ? parsed.costLedger : {},
   }, parsed.totals || {});
 }
@@ -877,13 +881,26 @@ export function recordSubscriptionOffload(state, tokens) {
   scheduleSave();
 }
 
-const BOOSTER_NAMES = ["promoteGpt62Instructions", "stabilizeToolOrder", "anthropicAutoCache", "openrouterSessionPin"];
+const BOOSTER_NAMES = ["promoteGpt62Instructions", "stabilizeToolOrder", "anthropicAutoCache", "openrouterSessionPin", "injectPromptCacheKey"];
 const boosterTotal = (name) => `booster${name[0].toUpperCase()}${name.slice(1)}`;
 
 // Counts requests a cache booster changed, at most once per booster per request.
 export function recordCacheBooster(state, name) {
   const field = boosterTotal(name);
   state.totals[field] = (state.totals[field] || 0) + 1;
+  scheduleSave();
+}
+
+const CACHE_KEY_WARNINGS_MAX = 20;
+
+// Advisory only: keeps one row per key, newest first, with the highest rate seen.
+export function recordCacheKeyRpm(state, cacheKey, rpm, now = Date.now()) {
+  if (rpm <= CACHE_KEY_RPM_LIMIT) return;
+  const key = redactLogText(String(cacheKey)).slice(0, 80);
+  const rows = Array.isArray(state.cacheKeyWarnings) ? state.cacheKeyWarnings : [];
+  const old = rows.find((row) => row.key === key);
+  const row = { key, rpm, peakRpm: Math.max(rpm, old?.peakRpm || 0), limit: CACHE_KEY_RPM_LIMIT, at: new Date(now).toISOString() };
+  state.cacheKeyWarnings = [row, ...rows.filter((other) => other !== old)].slice(0, CACHE_KEY_WARNINGS_MAX);
   scheduleSave();
 }
 
@@ -1135,6 +1152,7 @@ export function snapshotHealth(state, config, now = Date.now()) {
     cacheBusts: [...cacheBusts],
     cacheBoosters: Object.fromEntries(BOOSTER_NAMES.map((name) => [name, totals[boosterTotal(name)] || 0])),
     subagents: subagentStats(),
+    cacheKeyWarnings: Array.isArray(state.cacheKeyWarnings) ? state.cacheKeyWarnings : [],
   };
 }
 
