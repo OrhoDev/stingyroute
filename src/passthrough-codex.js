@@ -32,6 +32,13 @@ function chatgptToken(req) {
   return auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
 }
 
+const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+
+// Other local clients send opaque bearer tokens, so require something only a ChatGPT sign-in carries.
+function looksLikeChatgpt(req, token) {
+  return Boolean(req.headers["x-inference-authorization"] || req.headers["chatgpt-account-id"]) || JWT_SHAPE.test(token);
+}
+
 // "" means this is not subscription traffic. Loopback is checked separately, so the server can answer 403.
 export function codexSubRoute(req, pathname, config) {
   if (!codexSubEnabled(config)) return "";
@@ -42,7 +49,7 @@ export function codexSubRoute(req, pathname, config) {
   const token = chatgptToken(req);
   const proxyKey = config.runtime?.proxyApiKey;
   // An sk- key is an API key, which belongs on the routed API path.
-  if (!token || token.startsWith("sk-")) return "";
+  if (!token || token.startsWith("sk-") || !looksLikeChatgpt(req, token)) return "";
   if (keysMatch(token, proxyKey) || keysMatch(String(req.headers["x-api-key"] || "").trim(), proxyKey)) return "";
   return route;
 }

@@ -14,6 +14,8 @@ import {
   defaultExamplePath,
   atomicWriteJson,
   applyInitProviderSelection,
+  freshInstallProfiles,
+  enableSubscriptionPassthrough,
   hasControlChars,
 } from "../src/config.js";
 import { loadState, flushStateSync, cacheMetrics, acquireStateLock, releaseStateLock } from "../src/state.js";
@@ -69,10 +71,12 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`StingyRoute — local LLM cost-saving proxy
+  console.log(`StingyRoute: local LLM cost-saving proxy
 
 Usage:
   stingyroute init
+  stingyroute setup claude-sub [--local]    Use your Claude Pro/Max plan through StingyRoute
+  stingyroute setup codex-sub [--local]     Use your ChatGPT Plus/Pro plan through StingyRoute
   stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]
   stingyroute stats
   stingyroute doctor
@@ -143,7 +147,7 @@ async function cmdInit() {
   ];
   writeSecretFile(envPath, envLines.join("\n"));
 
-  const example = applyInitProviderSelection(JSON.parse(fs.readFileSync(defaultExamplePath(), "utf8")), keys, { enableOllama, modeAnswer });
+  const example = applyInitProviderSelection(freshInstallProfiles(JSON.parse(fs.readFileSync(defaultExamplePath(), "utf8"))), keys, { enableOllama, modeAnswer });
   atomicWriteJson(providersPath, example);
 
   console.log(`\nWrote ${envPath}`);
@@ -161,6 +165,77 @@ async function cmdInit() {
   console.log("Generic OpenAI client");
   console.log("  OPENAI_BASE_URL=http://127.0.0.1:8787/v1");
   console.log(`  OPENAI_API_KEY=${proxyKey}`);
+  console.log("\nOn a Claude Pro/Max or ChatGPT Plus/Pro plan instead? Run:");
+  console.log("  stingyroute setup claude-sub");
+  console.log("  stingyroute setup codex-sub");
+}
+
+// Variables that would make Claude Code skip the subscription login or ask it for a model it does not have.
+const CLAUDE_SUB_CONFLICTS = ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_MODEL"];
+
+function claudeSubInstructions(origin, shellConflicts) {
+  return [
+    "",
+    "Start the proxy (restart it if it is already running):",
+    "  stingyroute start",
+    "",
+    "Then point Claude Code at it. PowerShell:",
+    `  $env:ANTHROPIC_BASE_URL = "${origin}"`,
+    "  # Optional (Claude Code v2.1.273+), needed for offloading Explore and auxiliary turns:",
+    '  $env:CLAUDE_CODE_GATEWAY_HINT_HEADERS = "1"',
+    "",
+    "Bash / Zsh:",
+    `  export ANTHROPIC_BASE_URL=${origin}`,
+    "  export CLAUDE_CODE_GATEWAY_HINT_HEADERS=1",
+    "",
+    "Do NOT set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN (or an apiKeyHelper) with a Claude Pro/Max",
+    "subscription. Any of them replaces your subscription login. Unset ANTHROPIC_MODEL=auto as well.",
+    ...(shellConflicts.length ? [`WARNING: set in this shell right now: ${shellConflicts.join(", ")}`] : []),
+    "",
+    "Offloading is off until you turn on \"Offload Explore & Aux\" on the dashboard.",
+    `Dashboard: ${origin}/`,
+  ];
+}
+
+function codexSubInstructions(origin) {
+  return [
+    "",
+    "Edit ~/.codex/config.toml (Windows: %USERPROFILE%\\.codex\\config.toml).",
+    "model_provider must sit above the first [section]:",
+    "",
+    'model_provider = "stingyroute"',
+    "",
+    "[model_providers.stingyroute]",
+    'name = "StingyRoute Local"',
+    `base_url = "${origin}/v1"`,
+    'wire_api = "responses"',
+    "supports_websockets = false",
+    "requires_openai_auth = true",
+    "",
+    "Remove env_key, experimental_bearer_token and auth from that provider, and remove model = \"auto\".",
+    "Sign in to Codex with ChatGPT, then start the proxy (restart it if it is already running):",
+    "  stingyroute start",
+    `Dashboard: ${origin}/`,
+  ];
+}
+
+export function cmdSetup(args) {
+  const target = args._[1];
+  const kind = { "claude-sub": "claude", "codex-sub": "codex" }[target];
+  if (!kind) throw new Error("Usage: stingyroute setup <claude-sub|codex-sub>");
+  // Read the shell's own variables before .env adds StingyRoute's provider keys to this process.
+  const shellConflicts = CLAUDE_SUB_CONFLICTS.filter((name) => process.env[name]);
+  loadDotEnv(process.cwd(), Boolean(args.local));
+  const { file, created } = enableSubscriptionPassthrough(kind, { local: Boolean(args.local) });
+  console.log(`${created ? "Created" : "Updated"} ${file}`);
+  console.log(`settings.subscriptionPassthrough.${kind} = true`);
+  const origin = `http://127.0.0.1:${Number(process.env.PORT) || 8787}`;
+  const lines = kind === "claude" ? claudeSubInstructions(origin, shellConflicts) : codexSubInstructions(origin);
+  console.log(lines.join("\n"));
+  const host = String(process.env.HOST || "").trim().toLowerCase();
+  if (host && !["127.0.0.1", "localhost", "::1", "[::1]"].includes(host)) {
+    console.log(`\nWARNING: HOST=${host}. Subscription passthrough only works when StingyRoute binds to 127.0.0.1.`);
+  }
 }
 
 function pad(value, width) {
@@ -447,6 +522,7 @@ if (invokedDirectly()) {
 
   try {
     if (command === "init") await cmdInit();
+    else if (command === "setup") cmdSetup(args);
     else if (command === "start") await cmdStart(args);
     else if (command === "stats") cmdStats(args);
     else if (command === "doctor") await cmdDoctor(args);
