@@ -21,6 +21,7 @@ import { redactLogText } from "./redact.js";
 import { fleetRows, prefixTax } from "./fleet.js";
 import { savingsSummary } from "./pricing.js";
 import { autoOffloadActive, computePace } from "./pace.js";
+import { createKeepWarm } from "./cache-keep-warm.js";
 
 export { parseHostHeader, hostIsLocal } from "./net-guard.js";
 
@@ -252,7 +253,7 @@ async function collectUpstreamText(stream) {
   }
 }
 
-function healthPayload(config) {
+function healthPayload(config, keepWarm) {
   const snap = snapshotHealth(loadState(), config);
   for (const provider of config.providers) {
     const quota = snap.quotas[provider.id];
@@ -291,7 +292,14 @@ function healthPayload(config) {
   snap.pace = computePace(config.runtime.claudeRateLimit);
   snap.savings = savingsSummary(snap.totals, config.runtime);
   snap.claudeRateLimit = config.runtime.claudeRateLimit || null;
-  snap.fleet = fleetRows();
+  snap.keepWarm = keepWarm.stats();
+  const warmth = new Map(snap.keepWarm.sessions.map((row) => [`${row.session}|${row.agentId}`, row]));
+  snap.fleet = fleetRows().map((row) => {
+    const warm = warmth.get(`${row.session}|${row.agentId}`);
+    if (!warm) return row;
+    const { keepWarmPings, keepWarmStoppedReason, adaptiveTtlPromotions } = warm;
+    return { ...row, keepWarmPings, keepWarmStoppedReason, adaptiveTtlPromotions };
+  });
   snap.prefixTax = prefixTax(config);
   snap.ttlIdleBusts = snap.cacheBusts.filter((bust) => bust.subagent && bust.reason === "ttl_expired").length;
   snap.imageCacheSize = imageCacheSize();
@@ -373,7 +381,7 @@ function scopedPath(pathname, config) {
 
 // `parsed`, `headers` and `onUnavailable` are used for offloaded subscription turns: the body is already
 // read, the headers carry no subscription credential, and a failure goes to onUnavailable unwritten.
-async function handleChat(req, res, config, { anthropic, parsed: preParsed, headers = req.headers, responseModel, onUnavailable }) {
+async function handleChat(req, res, config, { anthropic, parsed: preParsed, headers = req.headers, responseModel, onUnavailable, keepWarm }) {
   const abort = new AbortController();
   const onClose = () => {
     if (!res.writableEnded) abort.abort();
@@ -441,7 +449,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   try {
   try {
     const inbound = anthropic && !onUnavailable ? "anthropic" : "";
-    result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound });
+    result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound, keepWarm });
   } catch (err) {
     if (onUnavailable && !abort.signal.aborted) return fallBack();
     throw err;
@@ -721,19 +729,32 @@ async function offloadClaudeTurn(req, res, config, parsed, target, onUnavailable
 }
 
 export function createProxyServer(config) {
+  // `runtime.keepWarmClock` is a test seam, set in code only.
+  const keepWarm = createKeepWarm({
+    ...config.runtime?.keepWarmClock,
+    getSettings: () => config.settings?.cacheKeepWarm,
+    log: (line) => console.log(line),
+  });
   const server = http.createServer(async (req, res) => {
     server.activeRequests = (server.activeRequests || 0) + 1;
     try {
-      await handleProxyRequest(req, res, config);
+      await handleProxyRequest(req, res, config, keepWarm);
     } finally {
       server.activeRequests -= 1;
     }
   });
   server.activeRequests = 0;
+  server.keepWarm = keepWarm;
+  // Stop at once, not on "close", which waits for open connections.
+  const close = server.close.bind(server);
+  server.close = (callback) => {
+    keepWarm.shutdown();
+    return close(callback);
+  };
   return server;
 }
 
-async function handleProxyRequest(req, res, config) {
+async function handleProxyRequest(req, res, config, keepWarm) {
     try {
       if (!originAllowed(req.headers.origin, config)) {
         return json(res, 403, { error: { message: "Forbidden origin" } });
@@ -774,6 +795,7 @@ async function handleProxyRequest(req, res, config) {
         return await handleClaudeSub(req, res, config, subRoute, {
           readBodyBytes,
           finishTooLarge,
+          keepWarm,
           offload: (parsed, target, onUnavailable) => offloadClaudeTurn(req, res, config, parsed, target, onUnavailable),
         });
       }
@@ -794,7 +816,7 @@ async function handleProxyRequest(req, res, config) {
       }
 
       if (req.method === "GET" && (pathname === "/health" || pathname === "/api/stats")) {
-        return json(res, 200, healthPayload(config));
+        return json(res, 200, healthPayload(config, keepWarm));
       }
       if (req.method === "GET" && pathname === "/api/balances") {
         return json(res, 200, await readOpenRouterBalance(config));
@@ -884,7 +906,7 @@ async function handleProxyRequest(req, res, config) {
         }
         clearCooldowns(loadState());
         flushStateSync();
-        return json(res, 200, healthPayload(config));
+        return json(res, 200, healthPayload(config, keepWarm));
       }
       if (req.method === "GET" && pathname === "/v1/models") {
         return json(res, 200, modelsPayload(config));
@@ -933,7 +955,7 @@ async function handleProxyRequest(req, res, config) {
         return await handleChat(req, res, config, { anthropic: false });
       }
       if (req.method === "POST" && (pathname === "/v1/messages" || pathname === "/messages")) {
-        return await handleChat(req, res, config, { anthropic: true });
+        return await handleChat(req, res, config, { anthropic: true, keepWarm });
       }
       if (req.method === "POST" && pathname === "/v1/responses") {
         return await handleResponses(req, res, config);

@@ -328,8 +328,9 @@ export function anthropicToOpenAI(anthropic, model) {
   };
 }
 
-export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal }) {
-  const payload = openaiToAnthropic(body, provider);
+export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, prepare }) {
+  const built = openaiToAnthropic(body, provider);
+  const payload = prepare ? prepare(built) : built;
   const url = joinUrl(provider.baseUrl, /\/v1$/i.test(String(provider.baseUrl || "")) ? "messages" : "v1/messages");
   const headers = {
     "content-type": "application/json",
@@ -346,9 +347,9 @@ export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream,
     } catch {
       json = null;
     }
-    return { status: res.statusCode, headers: res.headers, text, json };
+    return { status: res.statusCode, headers: res.headers, text, json, sent: { url, headers, payload } };
   }
-  return { status: res.statusCode, headers: res.headers, stream: res };
+  return { status: res.statusCode, headers: res.headers, stream: res, sent: { url, headers, payload } };
 }
 
 export function anthropicSseToOpenAIChunks(event, model, state) {

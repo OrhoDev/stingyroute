@@ -154,6 +154,22 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 - `/api/stats` reports `cacheBoosters`: requests each booster changed.
 - A `prompt_cache_key` with more than 15 `/v1/responses` requests in a minute (OpenAI providers and Codex passthrough) is listed in `cacheKeyWarnings` on `/api/stats` (newest first, 20 keys, kept in `state.json`). It is advisory: nothing is delayed or changed.
 
+### Anthropic cache keep-warm (`settings.cacheKeepWarm`, `src/cache-keep-warm.js`)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `false` | API-key `/v1/messages` turns served by an `anthropic` dialect provider. |
+| `subscription` | `false` | Claude subscription passthrough. Pings count against your plan limits. |
+| `intervalMs` | `270000` | Idle time before a ping (at most 290000). |
+| `maxPings` | `11` | Pings per idle period, about 50 minutes. |
+| `adaptiveTtl` | `true` | After a cache expires during a pause over 5 minutes, use `ttl: "1h"` for the rest of that session. 1h writes cost more. Only covers traffic switched on above. |
+
+- A ping replays the last cache-marked request with `max_tokens: 1` and no streaming. It is billed: API-key pings count toward the daily budget and stop when it is spent.
+- A thread stops pinging on the first HTTP or network error, a ping that reads nothing from cache, or `maxPings`. A new turn cancels the pending ping.
+- Not pinged: requests with only `1h` markers, `thinking.type: "enabled"` (a thinking budget cannot fit in 1 token), auxiliary and compaction calls.
+- While a ping is pending, that request and its auth header are held in memory (16 threads, 64 MB at most). They are never logged or written to disk.
+- `/api/stats` reports `keepWarm`, and fleet rows carry `keepWarmPings`, `keepWarmStoppedReason` and `adaptiveTtlPromotions`.
+
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
 - Implemented in `src/passthrough-codex.js`, off by default (`settings.subscriptionPassthrough.codex`, or `stingyroute setup codex-sub`). Gateway guide: [https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)
