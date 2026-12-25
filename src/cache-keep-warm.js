@@ -3,23 +3,17 @@
 // cache entry for the price of a read. Request bodies and auth headers are held in memory only, only while a timer is
 // armed, and are never logged or written to disk.
 import { requestUpstream, readStream } from "./adapters/http.js";
+import { DEFAULT_CACHE_KEEP_WARM } from "./config.js";
 import { fleetIdentity } from "./fleet.js";
 import { prefixFingerprint } from "./state.js";
 import { redactLogText } from "./redact.js";
 
-export const DEFAULT_CACHE_KEEP_WARM = Object.freeze({
-  // API-key traffic on /v1/messages.
-  enabled: false,
-  // Claude subscription passthrough (OAuth). Pings count against plan limits, so it is a separate opt-in.
-  subscription: false,
-  intervalMs: 270_000,
-  maxPings: 11,
-  // Only applies to traffic that one of the two switches above covers.
-  adaptiveTtl: true,
-});
-
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const PING_TIMEOUT_MS = 30_000;
+// How soon to look again when a ping has to wait for a paid request to finish.
+const BUSY_RETRY_MS = 5000;
+// The request never reached the provider, so it cannot be billed.
+const NOT_SENT = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN"]);
 const MAX_ARMED = 16;
 const MAX_SNAPSHOT_BYTES = 16 * 1024 * 1024;
 const MAX_ARMED_BYTES = 64 * 1024 * 1024;
@@ -28,26 +22,6 @@ const STATS_ROWS = 50;
 // The same floor as the Cache Bust X-Ray: a smaller shortfall is block rounding, not an expired entry.
 const MIN_LOST_TOKENS = 1024;
 const SIDE_CLASSES = new Set(["auxiliary", "compaction"]);
-
-export function normalizeCacheKeepWarm(value) {
-  const label = "settings.cacheKeepWarm";
-  if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error(`${label} must be an object`);
-  const out = { ...DEFAULT_CACHE_KEEP_WARM };
-  for (const name of Object.keys(out)) {
-    const next = value?.[name];
-    if (next == null) continue;
-    if (typeof next !== typeof out[name]) throw new Error(`${label}.${name} must be a ${typeof out[name]}`);
-    out[name] = next;
-  }
-  // Longer than this and the entry is gone before the ping arrives.
-  if (!Number.isInteger(out.intervalMs) || out.intervalMs < 1 || out.intervalMs > 290_000) {
-    throw new Error(`${label}.intervalMs must be a whole number from 1 to 290000`);
-  }
-  if (!Number.isInteger(out.maxPings) || out.maxPings < 0 || out.maxPings > 100) {
-    throw new Error(`${label}.maxPings must be a whole number from 0 to 100`);
-  }
-  return out;
-}
 
 // Every cache_control marker in the positions the API reads them from. Tool inputs that happen to contain the same
 // key are data, so they are not visited.
@@ -156,6 +130,13 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
   const settings = () => getSettings?.() || DEFAULT_CACHE_KEEP_WARM;
   const covers = (mode, current = settings()) => (mode === "sub" ? current.subscription === true : current.enabled === true);
 
+  // Reports the outcome of a sent ping exactly once. Without usage, `billed` says whether it may still cost money.
+  function settle(entry, usage, billed) {
+    if (!entry.sent) return;
+    entry.sent = false;
+    entry.onSettled?.(usage, billed);
+  }
+
   // Cancels the timer and any ping in flight, and lets go of the request.
   function disarm(key) {
     const entry = armed.get(key);
@@ -164,6 +145,8 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
     armedBytes -= entry.bytes;
     clearTimeout(entry.timer);
     entry.abort?.abort();
+    // A cancelled ping was already on its way, so the provider may bill it.
+    settle(entry, null, true);
   }
 
   function stop(key, lane, reason) {
@@ -207,6 +190,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
     // After a suspended machine the entry is already gone, and a ping would only pay to write it again.
     if (now() - entry.touchedAt >= ttlMs) return stop(key, lane, "expired");
     const blocked = entry.allow?.();
+    if (blocked === "busy") return schedule(key, lane, Math.min(BUSY_RETRY_MS, current.intervalMs));
     if (blocked) return stop(key, lane, blocked);
 
     const abort = new AbortController();
@@ -215,6 +199,8 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
     entry.pingCount += 1;
     lane.pings += 1;
     totals.keepWarmPings += 1;
+    entry.sent = true;
+    entry.onSend?.();
     let status;
     let headers;
     let text;
@@ -226,6 +212,8 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
     } catch (err) {
       // A new turn or a shutdown cancelled this ping.
       if (armed.get(key) !== entry) return;
+      const refused = err.upstreamStatus && (err.upstreamStatus < 200 || err.upstreamStatus >= 300);
+      settle(entry, null, !refused && !NOT_SENT.has(err.code));
       stop(key, lane, "network_error");
       log(`[keep-warm] stopped: ${redactLogText(err.code || err.message)}`);
       return;
@@ -234,6 +222,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
     entry.abort = null;
     entry.onResponse?.(headers);
     if (status < 200 || status >= 300) {
+      settle(entry, null, false);
       stop(key, lane, `http_${status}`);
       log(`[keep-warm] stopped: HTTP ${status}`);
       return;
@@ -247,7 +236,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
     const read = usage?.cache_read_input_tokens || 0;
     totals.cacheReadTokens += read;
     totals.cacheWriteTokens += usage?.cache_creation_input_tokens || 0;
-    if (usage) entry.onPing?.(usage);
+    settle(entry, usage || null, true);
     log(`[keep-warm] ping ${entry.pingCount}/${current.maxPings} | cached:${read}`);
     if (!read) return stop(key, lane, "cache_miss");
     entry.touchedAt = sentAt;
@@ -256,7 +245,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
   }
 
   function arm(key, lane, request, bytes, startedAt, current) {
-    armed.set(key, { ...request, bytes, pingCount: 0, touchedAt: startedAt, timer: null, abort: null });
+    armed.set(key, { ...request, bytes, pingCount: 0, touchedAt: startedAt, timer: null, abort: null, sent: false });
     armedBytes += bytes;
     while (armed.size > MAX_ARMED || armedBytes > MAX_ARMED_BYTES) {
       const oldest = armed.keys().next().value;
@@ -315,7 +304,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
       },
 
       // Call after a successful reply. `body` is what was sent, `payload` its exact text or bytes.
-      done(usage, { url, headers: sendHeaders, body: sent, payload, allow, onPing, onResponse }) {
+      done(usage, { url, headers: sendHeaders, body: sent, payload, allow, onSend, onSettled, onResponse }) {
         if (stale()) return;
         const config = settings();
         if (!covers(mode, config)) return;
@@ -351,7 +340,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
         if (bytes > MAX_SNAPSHOT_BYTES) return stop(key, lane, "too_large");
         const headersOut = { ...sendHeaders, accept: "application/json" };
         delete headersOut["content-length"];
-        arm(key, lane, { url: String(url), headers: headersOut, payload: replay, allow, onPing, onResponse }, bytes, startedAt, config);
+        arm(key, lane, { url: String(url), headers: headersOut, payload: replay, allow, onSend, onSettled, onResponse }, bytes, startedAt, config);
       },
     };
   }

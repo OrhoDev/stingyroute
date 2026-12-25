@@ -1,4 +1,5 @@
 import { joinUrl, requestUpstream, readStream } from "./http.js";
+import { toolReferenceText } from "./anthropic-front.js";
 
 function badRequest(message) {
   return Object.assign(new Error(message), { status: 400 });
@@ -145,9 +146,17 @@ function asContentBlocks(content) {
   return [{ type: "text", text: String(converted) }];
 }
 
-function toolResultContent(content) {
+// `toolNames` are the tools being sent. Anthropic rejects a reference to any other tool, such as one a profile excludes.
+function toolResultContent(content, toolNames) {
   if (typeof content === "string" || content == null) return content || "";
   if (!Array.isArray(content)) return String(content);
+  if (content.some((part) => part?.type === "tool_reference")) {
+    // A cache marker moves to the tool_result, see toToolResult.
+    return content.flatMap((part) => {
+      if (part?.type !== "tool_reference") return toAnthropicContent([part]);
+      return toolNames.has(part.tool_name) ? [{ type: "tool_reference", tool_name: part.tool_name }] : [toolReferenceText({ tool_name: part.tool_name })];
+    });
+  }
   const hasImage = content.some((part) => part?.type === "image_url" || part?.image_url || part?.type === "image");
   if (!hasImage) return textOf(content);
   const blocks = toAnthropicContent(content);
@@ -159,11 +168,11 @@ function survivingToolCalls(toolCalls) {
   return Array.isArray(toolCalls) ? toolCalls.filter((call) => call && typeof call === "object") : [];
 }
 
-function toToolResult(msg) {
+function toToolResult(msg, toolNames) {
   const block = {
     type: "tool_result",
     tool_use_id: msg.tool_call_id,
-    content: toolResultContent(msg.content),
+    content: toolResultContent(msg.content, toolNames),
   };
   if (msg.is_error) block.is_error = true;
   const cacheControl = cacheControlOf(msg);
@@ -191,6 +200,7 @@ export function openaiToAnthropic(body, provider) {
   const systemParts = [];
   const messages = [];
   const sourceMessages = Array.isArray(body.messages) ? body.messages : [];
+  const toolNames = new Set((Array.isArray(body.tools) ? body.tools : []).map((tool) => (tool?.function || tool)?.name));
   for (let i = 0; i < sourceMessages.length; i += 1) {
     const msg = sourceMessages[i];
     if (!msg || typeof msg !== "object") continue;
@@ -203,7 +213,7 @@ export function openaiToAnthropic(body, provider) {
       while (i < sourceMessages.length) {
         i = skipEmpty(sourceMessages, i);
         if (i >= sourceMessages.length || sourceMessages[i].role !== "tool") break;
-        blocks.push(toToolResult(sourceMessages[i]));
+        blocks.push(toToolResult(sourceMessages[i], toolNames));
         i += 1;
       }
       i = skipEmpty(sourceMessages, i);
@@ -251,9 +261,13 @@ export function openaiToAnthropic(body, provider) {
   if (systemParts.length === 1 && typeof systemParts[0] === "string") payload.system = systemParts[0];
   else if (systemParts.length) payload.system = systemParts.flatMap((part) => (Array.isArray(part) ? part : [{ type: "text", text: String(part) }]));
   if (Array.isArray(body.tools) && body.tools.length) {
+    // Anthropic rejects a request whose tools are all deferred.
+    const canDefer = body.tools.some((tool) => tool.defer_loading !== true);
     payload.tools = body.tools.map((tool) => {
       const fn = tool.function || tool;
       const block = { name: fn.name, description: fn.description || "", input_schema: fn.parameters || { type: "object", properties: {} } };
+      // A deferred tool cannot carry a cache marker.
+      if (canDefer && tool.defer_loading === true) return { ...block, defer_loading: true };
       return tool.cache_control ? { ...block, cache_control: tool.cache_control } : block;
     });
   }
@@ -328,7 +342,21 @@ export function anthropicToOpenAI(anthropic, model) {
   };
 }
 
-export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, prepare }) {
+// The body is rebuilt here, so only the beta values whose fields survive that are forwarded.
+const TOOL_SEARCH_BETA = /^(?:advanced-tool-use|tool-search)/;
+
+function betaHeader(clientBeta, payload, extraHeaders) {
+  const usesToolSearch = payload.tools?.some((tool) => tool?.defer_loading === true)
+    || payload.messages?.some((msg) => Array.isArray(msg?.content) && msg.content.some((block) => block?.type === "tool_result" && Array.isArray(block.content) && block.content.some((part) => part?.type === "tool_reference")));
+  if (!usesToolSearch) return {};
+  const wanted = String(clientBeta || "").split(",").map((value) => value.trim()).filter((value) => TOOL_SEARCH_BETA.test(value));
+  if (!wanted.length) return {};
+  const name = Object.keys(extraHeaders).find((key) => key.toLowerCase() === "anthropic-beta") || "anthropic-beta";
+  const own = String(extraHeaders[name] || "").split(",").map((value) => value.trim()).filter(Boolean);
+  return { [name]: [...new Set([...own, ...wanted])].join(",") };
+}
+
+export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, prepare, beta }) {
   const built = openaiToAnthropic(body, provider);
   const payload = prepare ? prepare(built) : built;
   const url = joinUrl(provider.baseUrl, /\/v1$/i.test(String(provider.baseUrl || "")) ? "messages" : "v1/messages");
@@ -337,6 +365,7 @@ export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream,
     "x-api-key": apiKey,
     "anthropic-version": "2023-06-01",
     ...(provider.extraHeaders || {}),
+    ...betaHeader(beta, payload, provider.extraHeaders || {}),
   };
   const { res } = await requestUpstream({ url, headers, body: payload, timeoutMs, signal });
   if (!stream) {

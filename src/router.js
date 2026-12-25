@@ -27,6 +27,7 @@ import { DESCRIBE_PROMPT, rawVisionRequested } from "./image-cache.js";
 import { maybeReconcileOpenRouterCost } from "./reconcile.js";
 import { callOpenAI, prepareOpenAIBody, parseUsage, captureThoughtSignaturesFromResponse, isThoughtSignatureError, normalizeOpenAIJson, normalizeOpenAISse } from "./adapters/openai.js";
 import { callGemini, geminiToOpenAI, geminiChunkToOpenAI, convertGeminiSseOnce as convertGeminiSseOnceNative } from "./adapters/gemini.js";
+import { flattenToolSearch } from "./adapters/anthropic-front.js";
 import { callAnthropic, anthropicToOpenAI, anthropicSseToOpenAIChunks } from "./adapters/anthropic-up.js";
 import {
   readStream,
@@ -542,6 +543,12 @@ function bodyStillHasImages(body) {
   return detectCapabilities(body).hasImages;
 }
 
+function paidBudget(profile, config, routingMode) {
+  const budget = profile.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault;
+  // A free-only profile stores dailyBudgetUsd 0 as a paid lock. Paid-only must not inherit that $0 cap.
+  return routingMode === "paid-only" && Number(budget) === 0 ? config.runtime?.dailyBudgetDefault ?? budget : budget;
+}
+
 export function skipReason(provider, ctx) {
   if (!provider || provider.enabled === false) return "disabled";
   if (!resolveApiKey(provider)) return "missing-key";
@@ -563,11 +570,7 @@ export function skipReason(provider, ctx) {
   if (provider.rpdLimit && bucket.rpd >= provider.rpdLimit) return "rpd";
   if (provider.tpdLimit && bucket.tpd + ctx.estimatedTokens > provider.tpdLimit) return "tpd";
   if (!requestUsesFreeModel(provider, ctx.config)) {
-    let budget = ctx.profile.dailyBudgetUsd ?? ctx.config.runtime.dailyBudgetDefault;
-    // A free-only profile stores dailyBudgetUsd 0 as a paid lock. Paid-only must not inherit that $0 cap.
-    if (ctx.routingMode === "paid-only" && Number(budget) === 0) {
-      budget = ctx.config.runtime?.dailyBudgetDefault ?? budget;
-    }
+    const budget = paidBudget(ctx.profile, ctx.config, ctx.routingMode);
     if (paidSpendToday(state, ctx.agent, ctx.profileName) >= budget || paidRequestInFlight(ctx.agent, ctx.profileName)) return "budget";
     const cap = ctx.profile.maxRequestCostUsd ?? ctx.config.settings?.maxRequestCostUsd;
     if (cap != null && cap !== "" && worstCaseInputCost(provider, ctx.estimatedTokens, ctx.config) > Number(cap)) return "max-request-cost";
@@ -637,12 +640,14 @@ function applyCooldown(state, provider, settings, status, headers, text) {
   setCooldown(state, quotaKey(provider), Date.now() + seconds * 1000, provider.resetUtcHour ?? 0);
 }
 
-async function invokeProvider(provider, body, profile, config, stream, signal, warm) {
+async function invokeProvider(provider, body, profile, config, stream, signal, warm, beta) {
   const apiKey = resolveApiKey(provider) || "ollama";
   const timeoutMs = config.settings.requestTimeoutMs || 60000;
+  // Only Anthropic can defer tools, so every other provider gets them loaded.
+  if (provider.dialect !== "anthropic") body = flattenToolSearch(body);
   if (provider.dialect === "gemini") return callGemini(provider, body, { apiKey, timeoutMs, stream, signal });
   if (provider.dialect === "anthropic") {
-    const reply = await callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, prepare: warm ? (payload) => warm.promote(payload) : undefined });
+    const reply = await callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, beta, prepare: warm ? (payload) => warm.promote(payload) : undefined });
     if (reply.status < 200 || reply.status >= 300) warm?.failed(reply.status);
     return reply;
   }
@@ -1005,10 +1010,21 @@ function fleetTurn(model, usage, billed, optimized, offloaded) {
   };
 }
 
+// Estimated cost of the warming pings in flight. Their real cost is only recorded once they are answered.
+let pingUsdInFlight = 0;
+
 // Hands a successful Anthropic turn to keep-warm. Its pings are paid traffic, so they respect the same limits.
 function armKeepWarm(warm, { config, state, provider, profile, profileName, agent, sent, usage }) {
   if (!warm || provider.dialect !== "anthropic" || !sent) return;
   const isFree = requestUsesFreeModel(provider, config);
+  const apiKey = resolveApiKey(provider);
+  const costOf = (raw) => resolveCost(provider, parseUsage(anthropicToOpenAI({ usage: raw }, provider.model).usage), config);
+  // A ping re-reads what this turn read and wrote, plus the uncached tail.
+  const expected = costOf({
+    input_tokens: usage?.input_tokens || 0,
+    cache_read_input_tokens: (usage?.cache_read_input_tokens || 0) + (usage?.cache_creation_input_tokens || 0),
+    output_tokens: 1,
+  });
   try {
     warm.done(usage, {
       url: sent.url,
@@ -1018,15 +1034,27 @@ function armKeepWarm(warm, { config, state, provider, profile, profileName, agen
       allow: () => {
         const live = (config.providers || []).find((item) => item.id === provider.id);
         if (!live || live.enabled === false) return "provider_disabled";
+        // The held request carries the old address and key.
+        if (live.baseUrl !== provider.baseUrl || resolveApiKey(live) !== apiKey) return "provider_changed";
         if (quotaBucket(state, quotaKey(provider), provider.resetUtcHour ?? 0, Date.now()).cooldownUntil > Date.now()) return "cooldown";
         if (isFree) return "";
-        if (config.settings?.globalFreeTierMode === "free-only") return "free_only";
-        const budget = profile.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault;
-        return paidSpendToday(state, agent, profileName) >= budget ? "budget" : "";
+        // Settings may have been edited since the turn, so read the live profile.
+        const current = config.profiles?.[profileName] || profile;
+        const routingMode = effectiveRoutingMode(config, current);
+        if (routingMode === "free-only") return "free_only";
+        const budget = paidBudget(current, config, routingMode);
+        const spent = paidSpendToday(state, agent, profileName);
+        if (spent >= budget || spent + pingUsdInFlight + expected.costUsd > budget) return "budget";
+        // A paid request in flight holds the rest of the budget until its cost is known.
+        return paidRequestInFlight(agent, profileName) ? "busy" : "";
       },
-      onPing: (raw) => {
-        const billed = parseUsage(anthropicToOpenAI({ usage: raw }, provider.model).usage);
-        const { costUsd, costSource } = resolveCost(provider, billed, config);
+      onSend: () => {
+        pingUsdInFlight += expected.costUsd;
+      },
+      onSettled: (raw, billed) => {
+        pingUsdInFlight = Math.max(0, pingUsdInFlight - expected.costUsd);
+        if (!raw && !billed) return;
+        const { costUsd, costSource } = raw ? costOf(raw) : expected;
         recordKeepWarmSpend(state, { isFree, costUsd, costSource, agent, profile: profileName });
       },
     });
@@ -1162,7 +1190,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     }
     const cacheKey = boost?.responses && (provider.extraBody?.prompt_cache_key ?? extra.body.prompt_cache_key);
     if (cacheKey) recordCacheKeyRpm(state, cacheKey, trackCacheKeyRequest(cacheKey));
-    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm);
+    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm, headers?.["anthropic-beta"]);
   };
 
   const rawEstimate = estimateInputTokens(body, 1);
@@ -1483,7 +1511,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           continue;
         }
         try {
-          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm);
+          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm, headers?.["anthropic-beta"]);
         } catch (err) {
           chargeBrokenAttempt(err);
           if (signal?.aborted || err?.code === "ABORT_ERR") {

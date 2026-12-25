@@ -190,6 +190,11 @@ function toolResultContent(result) {
       mapped.push({ type: "text", text: documentText(part) });
       continue;
     }
+    if (part.type === "tool_reference") {
+      mapped.push({ type: "tool_reference", tool_name: part.tool_name, ...(part.cache_control ? { cache_control: part.cache_control } : {}) });
+      multipart = true;
+      continue;
+    }
     const image = imageUrlPart(part);
     if (image) {
       mapped.push(image);
@@ -312,11 +317,39 @@ export function anthropicRequestToOpenAI(body) {
         parameters: tool.input_schema || { type: "object", properties: {} },
       },
       ...(tool.cache_control ? { cache_control: tool.cache_control } : {}),
+      ...(tool.defer_loading === true ? { defer_loading: true } : {}),
     }));
   }
   if (body.thinking && typeof body.thinking === "object") openai.thinking = body.thinking;
   if (body.cache_control) openai.cache_control = body.cache_control;
   return openai;
+}
+
+export function toolReferenceText(part) {
+  return { type: "text", text: `Tool loaded: ${part.tool_name}`, ...(part.cache_control ? { cache_control: part.cache_control } : {}) };
+}
+
+// Tool search is an Anthropic feature. Elsewhere every tool is loaded from the start, and a reference becomes a note.
+export function flattenToolSearch(body) {
+  const isReference = (part) => part?.type === "tool_reference";
+  let next = body;
+  if (Array.isArray(body.tools) && body.tools.some((tool) => tool?.defer_loading !== undefined)) {
+    next = { ...next, tools: body.tools.map((tool) => {
+      if (tool?.defer_loading === undefined) return tool;
+      const { defer_loading: _deferred, ...rest } = tool;
+      return rest;
+    }) };
+  }
+  if (Array.isArray(body.messages) && body.messages.some((msg) => Array.isArray(msg?.content) && msg.content.some(isReference))) {
+    next = { ...next, messages: body.messages.map((msg) => {
+      if (!Array.isArray(msg?.content) || !msg.content.some(isReference)) return msg;
+      const content = msg.content.map((part) => (isReference(part) ? toolReferenceText(part) : part));
+      // Plain text goes out as a string, which every provider accepts in a tool result.
+      const plain = content.every((part) => part?.type === "text" && !part.cache_control);
+      return { ...msg, content: plain ? content.map((part) => part.text).join("\n") : content };
+    }) };
+  }
+  return next;
 }
 
 export function openaiResponseToAnthropic(openai, model) {

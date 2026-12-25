@@ -25,7 +25,7 @@ const LOCAL_REQUEST_HEADERS = new Set([
 export function clientHeaders(req) {
   const headers = {};
   for (const [name, value] of Object.entries(req.headers)) {
-    if (LOCAL_REQUEST_HEADERS.has(name) || name.startsWith("x-stingy-") || name.startsWith("sec-")) continue;
+    if (LOCAL_REQUEST_HEADERS.has(name) || /^x-stingy(route)?-/.test(name) || name.startsWith("sec-")) continue;
     headers[name] = value;
   }
   // Plain bytes, so usage can be read and streamed events are not held back by compression.

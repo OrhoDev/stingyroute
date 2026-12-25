@@ -344,13 +344,43 @@ describe("content-aware native trimming", () => {
   });
 
   it("returns the same bytes wherever the output sits, on both protocols", () => {
-    for (const text of [testLog, json]) {
-      const first = anthropic("Bash", text);
+    for (const [name, text] of [["Bash", testLog], ["mcp__api__list", json]]) {
+      const first = anthropic(name, text);
       assert.notEqual(first, text);
-      for (const earlier of [1, 2]) assert.equal(anthropic("Bash", text, earlier), first);
-      assert.equal(responses("Bash", text), first);
-      assert.equal(responses("Bash", text, 3), first);
+      for (const earlier of [1, 2]) assert.equal(anthropic(name, text, earlier), first);
+      assert.equal(responses(name, text), first);
+      assert.equal(responses(name, text, 3), first);
     }
+  });
+
+  it("never samples JSON printed by a shell or code runner, which may be a file", () => {
+    for (const name of ["Bash", "shell", "shell_command", "exec_command", "container.exec", "local_shell", "write_stdin", "PowerShell", "mcp__box__run_command", "python"]) {
+      assert.equal(anthropic(name, json), json, name);
+      assert.equal(responses(name, json), json, name);
+    }
+  });
+
+  it("leaves a file printed through the shell alone, but still trims logs and command output", () => {
+    const viaClaude = (command) => optimizeNativeAnthropicTrailing({ messages: [
+      { role: "assistant", content: [{ type: "tool_use", id: "t", name: "Bash", input: { command } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: testLog }] },
+    ] }, roomy, runtime()).body.messages[1].content[0].content;
+    const viaCodex = (name, args) => optimizeNativeResponsesTrailing({ input: [
+      { type: "function_call", call_id: "t", name, arguments: JSON.stringify(args) },
+      { type: "function_call_output", call_id: "t", output: testLog },
+    ] }, roomy, runtime()).body.input[1].output;
+    assert.equal(viaClaude("cat test/fixtures/run.tap"), testLog);
+    assert.equal(viaCodex("shell", { command: ["bash", "-lc", "sed -n '1,200p' docs/a.md"] }), testLog);
+    assert.equal(viaCodex("shell_command", { command: "Get-Content docs/a.md" }), testLog);
+    assert.equal(viaCodex("exec_command", { cmd: "cat docs/a.md" }), testLog);
+    for (const command of ["npm test", "cat build.log"]) assert.ok(viaClaude(command).includes("omitted"), command);
+  });
+
+  it("handles long carriage return runs in linear time", () => {
+    const text = `${"\r".repeat(200_000)}x`;
+    const started = performance.now();
+    anthropic("Bash", text);
+    assert.ok(performance.now() - started < 2000);
   });
 
   it("skips small output, unnamed tools, and compression off", () => {

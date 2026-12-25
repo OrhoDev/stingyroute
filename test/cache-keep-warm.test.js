@@ -1,6 +1,7 @@
 import { describe, it, before, after, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import http from "node:http";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -8,7 +9,7 @@ import { createProxyServer } from "../src/server.js";
 import { DEFAULT_SETTINGS, validateConfig, mergeEditableConfig } from "../src/config.js";
 import { createKeepWarm, pingPayload, promoteTtl } from "../src/cache-keep-warm.js";
 import { spliceJson } from "../src/passthrough-common.js";
-import { setStatePath, loadState, flushStateSync, resetMemoryForTests } from "../src/state.js";
+import { setStatePath, loadState, flushStateSync, reserveBudget, resetMemoryForTests } from "../src/state.js";
 
 const TOKEN = "sk-ant-oat01-KEEPWARM-SECRET-TOKEN-abc123";
 const API_KEY = "sk-ant-api03-KEEPWARM-PROVIDER-SECRET";
@@ -30,6 +31,7 @@ let dir;
 let upstream;
 let upstreamPort;
 let proxy;
+let proxyConfig;
 let base;
 let logs;
 let seen;
@@ -56,7 +58,7 @@ function body(extra = {}) {
 }
 
 async function start({ keepWarm = {}, clockSeam, settings = {}, profile = {} } = {}) {
-  proxy = createProxyServer({
+  proxyConfig = {
     settings: {
       ...DEFAULT_SETTINGS,
       subscriptionPassthrough: { ...DEFAULT_SETTINGS.subscriptionPassthrough, claude: true },
@@ -74,7 +76,8 @@ async function start({ keepWarm = {}, clockSeam, settings = {}, profile = {} } =
       blobSpilloverDir: path.join(dir, "blobs"), anthropicPassthroughUrl: `http://127.0.0.1:${upstreamPort}`,
       ...(clockSeam ? { keepWarmClock: clockSeam } : {}),
     },
-  });
+  };
+  proxy = createProxyServer(proxyConfig);
   base = `http://127.0.0.1:${await listen(proxy)}`;
 }
 
@@ -331,6 +334,20 @@ describe("keep-warm through the subscription passthrough", () => {
     assert.deepEqual([pings().length, lane().keepWarmStoppedReason], [0, "expired"]);
   });
 
+  it("stops when the subscription passthrough is switched off", async () => {
+    await start({ keepWarm: { subscription: true, intervalMs: 150 } });
+    await send(body(), sub());
+    proxyConfig.settings.subscriptionPassthrough.claude = false;
+    await until(() => lane().keepWarmStoppedReason, "the stop");
+    assert.deepEqual([pings().length, lane().keepWarmStoppedReason], [0, "disabled"]);
+  });
+
+  it("loads on its own, without an import cycle", () => {
+    const file = new URL("../src/cache-keep-warm.js", import.meta.url).href;
+    const child = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(file)})`], { encoding: "utf8" });
+    assert.equal(child.status, 0, child.stderr);
+  });
+
   it("leaves no timer behind on shutdown, including a ping in flight", async () => {
     await start({ keepWarm: { subscription: true } });
     reply = (entry) => (isPing(entry) ? { hang: true } : ok());
@@ -383,6 +400,59 @@ describe("keep-warm on API-key traffic", () => {
       assert.equal((logs.join("\n") + fs.readFileSync(statePath, "utf8")).includes(API_KEY), false);
     });
   }
+
+  it("charges a ping that was cancelled or answered without usage", async () => {
+    await start({ keepWarm: { enabled: true } });
+    reply = (entry) => (isPing(entry) ? { hang: true } : ok());
+    await send(body(), api());
+    const before = loadState().totals.paidSpendUsd;
+    await until(() => pings().length === 1, "the ping");
+    proxy.keepWarm.shutdown();
+    // 10 uncached tokens, 5100 cached ones and 1 output token.
+    assert.ok(loadState().totals.paidSpendUsd > before);
+    assert.equal(loadState().totals.requests, 1);
+  });
+
+  it("does not charge a ping the provider refused", async () => {
+    await start({ keepWarm: { enabled: true } });
+    reply = (entry) => (isPing(entry) ? { status: 429 } : ok());
+    await send(body(), api());
+    const before = loadState().totals.paidSpendUsd;
+    await until(() => lane()?.keepWarmStoppedReason, "the stop");
+    assert.equal(loadState().totals.paidSpendUsd, before);
+  });
+
+  it("does not start a ping that would pass the budget", async () => {
+    await start({ keepWarm: { enabled: true, intervalMs: 150 } });
+    await send(body(), api());
+    proxyConfig.profiles = { auto: { ...proxyConfig.profiles.auto, dailyBudgetUsd: loadState().totals.paidSpendUsd + 1e-6 } };
+    await until(() => lane()?.keepWarmStoppedReason, "the stop");
+    assert.deepEqual([pings().length, lane().keepWarmStoppedReason], [0, "budget"]);
+  });
+
+  for (const [name, edit, reason] of [
+    ["the budget is lowered", (config) => { config.profiles = { auto: { ...config.profiles.auto, dailyBudgetUsd: 0 } }; }, "budget"],
+    ["the profile becomes free-only", (config) => { config.profiles = { auto: { ...config.profiles.auto, routingMode: "free-only" } }; }, "free_only"],
+    ["the provider address changes", (config) => { config.providers = [{ ...config.providers[0], baseUrl: "http://127.0.0.1:1/v1" }]; }, "provider_changed"],
+  ]) {
+    it(`stops pinging when ${name}`, async () => {
+      await start({ keepWarm: { enabled: true, intervalMs: 150 } });
+      await send(body(), api());
+      edit(proxyConfig);
+      await until(() => lane()?.keepWarmStoppedReason, "the stop");
+      assert.deepEqual([pings().length, lane().keepWarmStoppedReason], [0, reason]);
+    });
+  }
+
+  it("waits while a paid request is in flight", async () => {
+    await start({ keepWarm: { enabled: true } });
+    await send(body(), api());
+    const release = reserveBudget("default", "auto");
+    await sleep(INTERVAL * 4);
+    assert.deepEqual([pings().length, proxy.keepWarm.pending], [0, 1]);
+    release();
+    await until(() => pings().length >= 1, "the ping");
+  });
 
   it("stops pinging once the daily budget is spent", async () => {
     await start({ keepWarm: { enabled: true }, profile: { dailyBudgetUsd: 0.01 } });

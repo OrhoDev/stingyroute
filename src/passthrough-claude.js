@@ -6,6 +6,7 @@ import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn } from "./state.js";
+import { readBlobUsable } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
@@ -94,11 +95,11 @@ function translatableContent(content) {
     || (TRANSLATABLE_BLOCKS.has(block?.type) && (block.type !== "tool_result" || translatableContent(block.content))));
 }
 
-// Server tools, structured output and similar features only work on Anthropic. The routed pipeline would drop them
+// Server tools, tool search, structured output and similar features only work on Anthropic. The routed pipeline would drop them
 // without an error, so those turns stay on the subscription.
 export function canOffload(body) {
   if (!Array.isArray(body.messages) || !body.messages.every((msg) => msg && typeof msg === "object" && !Array.isArray(msg) && translatableContent(msg.content))) return false;
-  if (Array.isArray(body.tools) && body.tools.some((tool) => tool?.type && tool.type !== "custom")) return false;
+  if (Array.isArray(body.tools) && body.tools.some((tool) => (tool?.type && tool.type !== "custom") || tool?.defer_loading === true)) return false;
   return !(body.output_config?.format || body.output_format || body.container || body.mcp_servers?.length);
 }
 
@@ -184,12 +185,18 @@ function hasReadBlob(tools) {
   return Array.isArray(tools) && tools.some((tool) => /(^|__)read_blob$/.test(String(tool?.name || "")));
 }
 
-function trimBody(body, config) {
+// A deferred tool can appear without breaking the cached prefix, so it must not re-trim outputs that are already cached.
+function canReadBlobs(body, headers) {
+  const settled = readBlobUsable(body, headers, hasReadBlob(body.tools));
+  return settled || hasReadBlob(Array.isArray(body.tools) ? body.tools.filter((tool) => tool?.defer_loading !== true) : []);
+}
+
+function trimBody(body, headers, config) {
   const settings = config.settings || {};
   const compression = settings.passthroughCompression || "light";
   if (compression === "off") return { body, tokensStripped: 0 };
   const max = settings.singleToolMaxChars ?? 12000;
-  const trimSettings = !hasReadBlob(body.tools) && max > 0 ? { ...settings, singleToolMaxChars: Math.max(max, NO_READ_BLOB_MAX_CHARS) } : settings;
+  const trimSettings = !canReadBlobs(body, headers) && max > 0 ? { ...settings, singleToolMaxChars: Math.max(max, NO_READ_BLOB_MAX_CHARS) } : settings;
   try {
     return optimizeNativeAnthropicTrailing(body, trimSettings, {
       compression,
@@ -294,7 +301,7 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       res.end(payload);
       return;
     }
-    const trimmed = trimBody(parsed, config);
+    const trimmed = trimBody(parsed, req.headers, config);
     let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
     let sent = payload === raw ? parsed : trimmed.body;
     const promoted = warm ? warm.promote(sent) : sent;
@@ -320,6 +327,8 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
             headers: upstreamHeaders(req, false),
             body: sent,
             payload,
+            // Turning the passthrough off also ends its pings.
+            allow: () => (claudeSubEnabled(config) ? "" : "disabled"),
             onResponse: (headers) => noteRateLimit(config, headers),
           });
         } catch (err) {
