@@ -91,6 +91,7 @@ const EMPTY = () => ({
   prefixAnatomy: null,
   output: emptyOutput(),
   days: {},
+  models: {},
   quotas: {},
   calibration: {},
   recent: [],
@@ -362,6 +363,7 @@ function readDisk() {
     ...parsed,
     totals: { ...base.totals, ...(parsed.totals && typeof parsed.totals === "object" ? parsed.totals : {}) },
     output: { ...base.output, ...(parsed.output && typeof parsed.output === "object" ? parsed.output : {}) },
+    models: parsed.models && typeof parsed.models === "object" ? parsed.models : {},
     days: parsed.days && typeof parsed.days === "object" ? fillDayBuckets(parsed.days) : {},
     quotas: parsed.quotas && typeof parsed.quotas === "object" ? parsed.quotas : {},
     calibration: parsed.calibration && typeof parsed.calibration === "object" ? parsed.calibration : {},
@@ -683,6 +685,32 @@ function rememberEstimate(state, entry, now) {
   };
 }
 
+const MODEL_ROW_MAX = 100;
+
+// Usage per provider and model, for all time and per day. Subscription clients name their own models,
+// so the number of rows is capped and the least recently used one is dropped.
+function addModelUsage(state, entry, usage, now) {
+  const provider = String(entry.provider || "");
+  const model = redactLogText(String(entry.model || "")).slice(0, 200);
+  if (!provider && !model) return;
+  const day = dayBucket(state, now);
+  state.models = state.models || {};
+  day.models = day.models || {};
+  for (const rows of [state.models, day.models]) {
+    const key = `${provider}|${model}`;
+    const row = rows[key] || { provider, model, requests: 0, freeRequests: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, costUsd: 0 };
+    rows[key] = row;
+    for (const [name, value] of Object.entries(usage)) row[name] += value || 0;
+    row.lastAt = now.toISOString();
+    const keys = Object.keys(rows);
+    if (keys.length > MODEL_ROW_MAX) {
+      delete rows[keys.reduce((a, b) => (rows[a].lastAt <= rows[b].lastAt ? a : b))];
+    }
+  }
+}
+
+const modelRows = (rows) => Object.values(rows || {}).sort((a, b) => b.requests - a.requests);
+
 export function recordOutput(state, identity, turn, config) {
   state.output = state.output || emptyOutput();
   if (recordOutputTurn(state.output, identity, turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) })) scheduleSave();
@@ -692,6 +720,7 @@ export function recordOutput(state, identity, turn, config) {
 // not a completed request, so request, free-hit and token totals stay untouched.
 export function recordFailedAttempt(state, entry, now = new Date()) {
   addSpend(state, entry, now);
+  if (entry.costUsd) addModelUsage(state, entry, { costUsd: safeSpendUsd(entry.costUsd) }, now);
   pushRecent(state, {
     at: now.toISOString(),
     status: "failed",
@@ -770,6 +799,14 @@ export function recordCompletion(state, entry, now = new Date()) {
   totals.narrationTrimmedTokens = (totals.narrationTrimmedTokens || 0) + (entry.narrationTrimmedTokens || 0);
   if (entry.prefixAnatomy) state.prefixAnatomy = entry.prefixAnatomy;
   addSpend(state, entry, now);
+  addModelUsage(state, entry, {
+    requests: 1,
+    freeRequests: entry.isFree ? 1 : 0,
+    inputTokens: entry.promptTokens,
+    cachedTokens: entry.cachedTokens,
+    outputTokens: entry.completionTokens,
+    costUsd: safeSpendUsd(entry.costUsd),
+  }, now);
   addSavings(totals, entry.savings);
   totals.shadowBillUsd += entry.shadowUsd || 0;
   dayBucket(state, now).shadowBillUsd += entry.shadowUsd || 0;
@@ -866,6 +903,12 @@ export function recordSubscriptionTurn(state, entry, now = new Date()) {
   add("TokensStripped", entry.tokensStripped);
   addSavings(totals, entry.savings);
   const prompt = (entry.inputTokens || 0) + (entry.cacheReadTokens || 0) + (entry.cacheWriteTokens || 0);
+  addModelUsage(state, { provider: entry.mode, model: entry.model }, {
+    requests: 1,
+    inputTokens: prompt,
+    cachedTokens: entry.cacheReadTokens,
+    outputTokens: entry.outputTokens,
+  }, now);
   pushRecent(state, {
     at: now.toISOString(),
     status: "subscription",
@@ -1164,6 +1207,7 @@ export function snapshotHealth(state, config, now = Date.now()) {
     uptimeSec: Math.round(process.uptime()),
     totals,
     today: day,
+    modelUsage: { today: modelRows(day.models), all: modelRows(state.models) },
     quotas,
     calibration: state.calibration,
     recent: Array.isArray(state.recent) ? state.recent : [],

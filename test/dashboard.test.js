@@ -74,7 +74,7 @@ describe("dashboard rendering", () => {
     for (const id of ["bustFold", "agentFold", "taxFold"]) assert.equal($(id).open, false, id);
     assert.equal($("taxLine").textContent, "No request with tools seen yet");
     assert.equal($("agentLine").textContent, "No hint headers seen");
-    assert.equal($("diagBody").hidden, true);
+    assert.equal($("diagFold").open, false);
   });
 
   it("opens the bust table when busts appear and respects a manual close", () => {
@@ -115,26 +115,52 @@ describe("dashboard rendering", () => {
     assert.equal($("agentLine").textContent, "12 main requests · 3 of 5 aux requests offloaded · 1 of 1 subagent request offloaded");
   });
 
-  it("expands and collapses every section, keeping busts open", () => {
+  it("offers to clear cooldowns only when a route is cooling down", () => {
     const { render, $ } = boot();
-    render({ cacheBusts: [bust()] });
-    $("expandAll").onclick();
-    for (const id of ["bustFold", "agentFold", "taxFold"]) assert.equal($(id).open, true, id);
-    assert.equal($("diagBody").hidden, false);
-    $("collapseAll").onclick();
-    assert.equal($("bustFold").open, true);
-    assert.equal($("agentFold").open, false);
-    assert.equal($("taxFold").open, false);
-    assert.equal($("diagBody").hidden, true);
-    assert.equal($("requestsBody").hidden, false);
+    render({ quotas: { groq: { cooldownUntil: 0 } } });
+    assert.equal($("reset").hidden, true);
+    render({ quotas: { groq: { cooldownUntil: Date.now() + 60000 } } });
+    assert.equal($("reset").hidden, false);
+  });
+
+  it("says what the routing mode does", () => {
+    const { render, $ } = boot();
+    render({});
+    assert.match($("modeHint").textContent, /free models first/);
+    render({ globalFreeTierMode: "free-only" });
+    assert.match($("modeHint").textContent, /Paid models are switched off/);
   });
 
   it("labels the two cache hit rates differently", () => {
     const { render, $ } = boot();
-    render({});
-    assert.match($("kpis").textContent, /Paid Spend/);
-    assert.match($("kpis").textContent, /Paid API Cache Hit %/);
-    assert.match($("subStats").textContent, /Sub Cache Hit %/);
+    render({ subscription: { claude: true } });
+    assert.match($("kpis").textContent, /Paid today/);
+    assert.match($("diag").textContent, /Paid API cache hit rate/);
+    assert.match($("subStats").textContent, /Served from cache/);
+  });
+
+  it("lists free models first, keeps unused routes and switches the period", () => {
+    const { render, $ } = boot();
+    const usage = (provider, model, requests, freeRequests = 0) => ({ provider, model, requests, freeRequests, inputTokens: 1000, outputTokens: 10, costUsd: 0 });
+    render({
+      quotas: {
+        paid: { model: "big", isFree: false, hasKey: true },
+        groq: { model: "llama", isFree: true, hasKey: true, rpd: 5, rpdLimit: 100 },
+        idle: { model: "quiet", isFree: true, hasKey: false },
+      },
+      modelUsage: {
+        today: [usage("paid", "big", 9), usage("claude-sub", "claude-x", 2), usage("groq", "llama", 3, 3)],
+        all: [usage("groq", "llama", 40, 40)],
+      },
+    });
+    const names = () => $("models").children.map((row) => row.children[0].children[0].textContent);
+    assert.deepEqual(names(), ["llama", "quiet", "claude-x", "big"]);
+    assert.match($("models").textContent, /5 of 100 requests today/);
+    assert.match($("models").textContent, /no key/);
+    assert.deepEqual($("models").children.map((row) => row.className), ["", "unused", "", ""]);
+    assert.match($("freeLine").textContent, /Free models today: 3 requests/);
+    $("rangeAll").onclick();
+    assert.match($("freeLine").textContent, /Free models all time: 40 requests/);
   });
 });
 

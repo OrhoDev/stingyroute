@@ -25,48 +25,52 @@
     * { box-sizing: border-box; }
     html, body { margin: 0; background: var(--bg); color: var(--text); }
     body { font: 15px/1.45 system-ui, sans-serif; }
-    main { max-width: 920px; margin: 0 auto; padding: 18px 20px 40px; }
+    main { max-width: 1180px; margin: 0 auto; padding: 18px 24px 40px; }
     header {
-      display: flex; justify-content: space-between; align-items: center; gap: 12px;
+      display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
     }
     .brand { display: flex; align-items: center; gap: 10px; min-width: 0; }
     .brand svg { width: 20px; height: 20px; display: block; flex: 0 0 auto; }
     h1 { margin: 0; font-size: 22px; font-weight: 400; }
     .meta { color: var(--text-muted); font-size: 13px; margin-top: 2px; }
     .actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }
-    .mode-switch { display: flex; gap: 4px; }
-    .mode-switch button { padding: 4px 8px; }
-    .mode-switch button.active { border-color: var(--text); }
+    .mode-switch { display: flex; gap: 2px; }
+    .routing { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 16px; margin-top: 14px; padding: 8px 0; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); }
+    .routing-label { font-size: 13px; color: var(--text); }
+    .routing-hint { font-size: 13px; color: var(--text-muted); }
+    .routing-hint.err, .routing-hint.limited { color: #d9b36a; }
     .mode-tag.free-only { color: #8fbf8f; }
     .mode-tag.paid-only { color: #8fb4e0; }
     .mode-tag.free-first { color: var(--text-muted); }
     .cfg-hint { margin: 4px 0 0; color: var(--text-dim); font-size: 12px; }
     button {
-      background: var(--surface); color: var(--text); border: 1px solid var(--border-strong);
-      border-radius: 4px; padding: 6px 10px; cursor: pointer; font: inherit; font-size: 13px;
+      background: none; color: var(--text-muted); border: 0; border-bottom: 2px solid transparent;
+      padding: 3px 7px; cursor: pointer; font: inherit; font-size: 13px;
     }
-    button:hover { background: var(--surface-hover); }
-    button:disabled { opacity: 0.45; cursor: not-allowed; }
-    button:disabled:hover { background: var(--surface); }
-    .sub-toggles { display: flex; gap: 6px; flex-wrap: wrap; padding: 10px 12px; }
-    .sub-toggles button { padding: 4px 9px; }
-    .sub-toggles button[aria-pressed="true"] { border-color: #8fbf8f; color: #8fbf8f; }
-    .sub-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; padding: 0 12px 10px; }
-    .sub-stats .kpi b { font-size: 16px; }
-    .output-stats { grid-template-columns: repeat(4, 1fr); padding-top: 12px; }
-    .sub-line { margin: 0; padding: 0 12px 12px; color: var(--text-muted); font-size: 12px; }
-    .sub-line[hidden] { display: none; }
+    button:hover { color: var(--text); }
+    button:focus-visible, summary:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #8fb4e0; outline-offset: 2px; }
+    button:disabled { opacity: 0.4; cursor: not-allowed; }
+    button[hidden] { display: none; }
+    .mode-switch button.active, .section-actions button[aria-pressed="true"] { color: var(--text); border-bottom-color: var(--text); }
+    button.primary { background: var(--text); color: var(--bg); border-radius: 4px; border: 0; padding: 6px 14px; }
+    button.primary:hover { color: var(--bg); opacity: 0.85; }
+    .sub-toggles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px 24px; margin-bottom: 16px; }
+    .sub-toggles button { display: flex; align-items: center; gap: 10px; padding: 0; border: 0; color: var(--text); font-size: 14px; text-align: left; }
+    .sub-toggles button::before, input[type="checkbox"] {
+      content: ""; flex: 0 0 auto; width: 30px; height: 17px; border-radius: 9px;
+      background: radial-gradient(circle at 8.5px 50%, #fff 5.5px, transparent 6px) var(--track);
+    }
+    .sub-toggles button[aria-pressed="true"]::before, input[type="checkbox"]:checked {
+      background: radial-gradient(circle at 21.5px 50%, #fff 5.5px, transparent 6px) #4f7a4f;
+    }
+    .sub-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; }
+    .sub-stats .kpi b { font-size: 24px; }
+    .sub-line { margin: 8px 0 0; color: var(--text-muted); font-size: 12px; }
+    .sub-line[hidden], .sub-stats[hidden] { display: none; }
     #subStatus.err, #cacheWarn { color: #e7b4b4; }
-    .kpis {
-      display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; margin: 12px 0 0;
-    }
-    .hero { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; margin: 14px 0 0; }
-    .hero .kpi, .kpis .kpi { background: var(--surface); border: 1px solid var(--border); padding: 10px 14px; }
-    .hero .kpi b { font-size: 26px; }
-    .kpis .kpi b { font-size: 20px; }
-    .hero .kpi b i { font-style: normal; color: #8fbf8f; }
-    .pace { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); column-gap: 20px; padding: 0 12px 10px; }
-    .pace > .pace-row:last-child { grid-column: 1 / -1; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 24px; margin: 18px 0 0; padding-bottom: 18px; border-bottom: 1px solid var(--border); }
+    .output-stats { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; padding: 4px 0 12px; }
+    .stats .kpi b { font-size: 30px; line-height: 1.2; }
     .pace[hidden] { display: none; }
     .pace-row { margin-top: 8px; font-size: 12px; color: var(--text-muted); }
     .pace-track { position: relative; height: 8px; margin-top: 4px; background: var(--track); }
@@ -77,8 +81,8 @@
     .pace-row.hot b { color: #d9b36a; }
     .pace-row.critical b { color: #e7b4b4; }
     .kpi span { display: block; color: var(--text-muted); font-size: 13px; }
-    .kpi b { display: block; margin-top: 2px; font-size: 22px; font-weight: 400; }
-    .kpi small { display: block; margin-top: 2px; color: var(--text-dim); font-size: 11px; }
+    .kpi b { display: block; margin-top: 2px; font-size: 20px; font-weight: 400; }
+    .kpi small { display: block; margin-top: 2px; color: var(--text-dim); font-size: 12px; }
     .kpi.paid-zero b, td.cost-zero { color: #8fbf8f; }
     td.cost-micro { color: #d6d0c4; }
     .pill {
@@ -86,49 +90,57 @@
       border: 1px solid #8a4b4b; color: #e7b4b4; font-size: 12px; letter-spacing: 0.04em;
     }
     .pill[hidden] { display: none; }
-    section { margin-top: 18px; }
-    section.folded { margin-top: 8px; }
+    section { margin-top: 24px; }
+    .details { margin-top: 28px; }
+    .details > section { margin-top: 0; border-bottom: 1px solid var(--border); }
     .fold > summary {
-      display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 12px;
-      background: var(--surface); border: 1px solid var(--border); cursor: pointer; list-style: none;
+      display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 9px 2px;
+      cursor: pointer; list-style: none;
     }
     .fold > summary::-webkit-details-marker { display: none; }
     .fold > summary::before { content: "▸"; color: var(--text-dim); width: 10px; }
     .fold[open] > summary::before { content: "▾"; }
     .fold > summary:hover { background: var(--surface-hover); }
     .fold > summary h2 { margin: 0; }
-    .fold > .panel { border-top: 0; }
+    .fold > .body { padding: 0 0 12px 22px; }
     .fold-line { color: var(--text-dim); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
     .chip { padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 10px; font-size: 12px; }
     .chip.ok { border-color: #4f7a4f; color: #8fbf8f; }
     .chip.bad { border-color: #8a4b4b; color: #e7b4b4; }
-    .view-bar { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
-    .view-bar button { padding: 4px 8px; font-size: 12px; }
-    .view-bar + section { margin-top: 8px; }
     h2 { margin: 0 0 8px; font-size: 15px; font-weight: 400; color: var(--text-muted); }
     .section-head {
       display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin: 0 0 8px;
     }
-    .section-head h2 { margin: 0; }
+    .section-head h2 { margin: 0; color: var(--text); }
     .section-actions { display: flex; gap: 8px; flex-wrap: wrap; }
-    .section-actions button { padding: 4px 8px; font-size: 12px; }
     #requestsBody[hidden] { display: none; }
-    #diagBody[hidden] { display: none; }
     .diag { display: grid; grid-template-columns: 180px 1fr; gap: 6px 12px; margin: 0; padding: 10px; }
     .diag dt { color: var(--text-dim); }
     .diag dd { margin: 0; }
     #cliff { margin-left: 8px; }
     .feed .route {
-      max-width: 420px; overflow: hidden; text-overflow: ellipsis;
+      max-width: 520px; overflow: hidden; text-overflow: ellipsis;
     }
     .panel { background: var(--surface); border: 1px solid var(--border); overflow: hidden; }
+    .section-note { margin: -2px 0 6px; color: var(--text-muted); font-size: 13px; }
+    .section-actions button[aria-pressed="true"] { border-color: var(--text); }
     .scroll { overflow-x: auto; }
     table { width: 100%; border-collapse: collapse; }
     th, td { text-align: left; border-bottom: 1px solid var(--border); white-space: nowrap; }
     th { color: var(--text-dim); font-weight: 400; font-size: 13px; }
     td { font-size: 14px; }
-    .waterfall th, .waterfall td { padding: 8px 10px; }
-    .feed th, .feed td { padding: 7px 10px; }
+    .feed th, .feed td, .models th, .models td { padding: 7px 14px 7px 0; }
+    .feed th:last-child, .feed td:last-child, .models th:last-child, .models td:last-child { padding-right: 0; }
+    .models th.num, .models td.num, .recent th.num, .recent td.num { text-align: right; }
+    .models, .recent { table-layout: fixed; min-width: 760px; }
+    .models td, .recent td { white-space: normal; overflow-wrap: anywhere; }
+    .bar.warn > i { background: #d9b36a; }
+    .bar.bad > i { background: #d97a7a; }
+    .models td .sub { display: block; color: var(--text-dim); font-size: 12px; }
+    .models tr.unused td { color: var(--text-dim); }
+    .kind.free { color: #8fbf8f; }
+    .state.warn { color: #d9b36a; }
+    .state.bad { color: #e7b4b4; }
     tbody tr:last-child td { border-bottom: 0; }
     tbody tr.data { cursor: pointer; }
     tbody tr.data:hover { background: var(--surface-hover); }
@@ -143,47 +155,51 @@
     #note { min-height: 1.2em; margin: 12px 0 0; color: var(--text-muted); font-size: 13px; }
     #note.err { color: #e7b4b4; }
     a { color: var(--text); }
-    #configDrawer { margin-top: 18px; }
-    #configDrawer[hidden] { display: none; }
+    #configDrawer { margin-top: 18px; border-top: 1px solid var(--border); }
+    #configDrawer[hidden], #overview[hidden] { display: none; }
     .cfg-head, .cfg-row, .cfg-actions, .wf-row, .cfg-grid {
       display: flex; gap: 8px; align-items: center; flex-wrap: wrap;
     }
-    .cfg-head { justify-content: space-between; margin-bottom: 12px; }
-    .cfg-block { padding: 12px; border-top: 1px solid var(--border); }
-    .cfg-block:first-child { border-top: 0; }
-    .cfg-block h3 { margin: 0 0 10px; font-size: 13px; font-weight: 400; color: var(--text-muted); }
-    .cfg-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 12px; }
+    .cfg-head { justify-content: space-between; }
+    .cfg-head h2 { margin: 0; color: var(--text); }
+    .cfg-block { padding: 18px 0; border-bottom: 1px solid var(--border); }
+    .cfg-block:last-child { border-bottom: 0; }
+    .cfg-block h3 { margin: 0 0 12px; font-size: 15px; font-weight: 400; }
+    .cfg-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 14px 32px; }
     .cfg-field { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
     .cfg-field label, .cfg-check { color: var(--text-dim); font-size: 12px; }
     .cfg-check { display: flex; gap: 6px; align-items: center; color: var(--text); font-size: 13px; }
     input, select {
-      background: var(--bg); color: var(--text); border: 1px solid var(--border-strong);
-      border-radius: 4px; padding: 5px 8px; font: inherit; font-size: 13px; min-width: 0;
+      background: var(--bg); color: var(--text); border: 0; border-bottom: 1px solid var(--border-strong);
+      border-radius: 0; padding: 5px 0; font: inherit; font-size: 14px; min-width: 0;
     }
     input[type="number"] { width: 88px; }
-    input[type="checkbox"] { width: auto; }
+    input[type="checkbox"] { appearance: none; margin: 0; padding: 0; border: 0; border-radius: 9px; cursor: pointer; }
+    .cfg-field > input, .cfg-field > select { width: 100%; }
     .wf-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
-    .wf-row { background: var(--bg); border: 1px solid var(--border); padding: 6px 8px; }
+    .wf-row { border-bottom: 1px solid var(--border); padding: 4px 0; }
     .wf-row span { flex: 1; min-width: 120px; }
     .key-ok { color: #8fbf8f; }
     .key-missing { color: #e7b4b4; }
     #configStatus { min-height: 1.2em; color: var(--text-muted); font-size: 13px; }
     #configStatus.err { color: #e7b4b4; }
     #configPath { color: var(--text-dim); font-size: 12px; }
-    .cfg-providers input[type="text"] { width: 180px; }
+    .cfg-providers th, .cfg-providers td { padding: 6px 14px 6px 0; }
+    .cfg-providers input[type="number"] { width: 76px; }
+    .cfg-providers input[type="text"] { width: 210px; }
     .cfg-providers input[type="password"] { width: 140px; }
     .key-cell { white-space: normal; min-width: 220px; }
     .key-row, .key-edit { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }
-    .key-row button, .key-edit button { padding: 3px 7px; font-size: 12px; }
     .key-status { color: var(--text-muted); font-size: 12px; }
     .key-hint { margin: 8px 0 0; color: var(--text-dim); font-size: 12px; }
     @media (max-width: 767px) {
       main { padding: 20px 14px 32px; }
       header { align-items: flex-start; }
-      .kpis { grid-template-columns: repeat(2, 1fr); gap: 14px 12px; }
-      .hero { grid-template-columns: 1fr; }
-      .sub-stats, .output-stats { grid-template-columns: repeat(2, 1fr); }
-      .cfg-grid { grid-template-columns: 1fr; }
+      .pace { grid-template-columns: minmax(0, 1fr); }
+      .sub-toggles { grid-template-columns: minmax(0, 1fr); }
+      .stats, .output-stats, .sub-stats { grid-template-columns: repeat(2, 1fr); gap: 14px 12px; }
+        .cfg-grid { grid-template-columns: 1fr; }
+      .mode-switch { margin-right: 0; }
       .feed .route { max-width: 220px; }
     }
   </style>
@@ -199,26 +215,30 @@
         </div>
       </div>
       <div class="actions">
-        <div class="mode-switch" id="modeSwitch" role="group" aria-label="Routing mode">
-          <button type="button" data-mode="profile">Profile</button>
-          <button type="button" data-mode="free-only">Free-Only</button>
-          <button type="button" data-mode="paid-only">Paid-Only</button>
-        </div>
         <button id="configBtn" type="button">Config</button>
         <button id="copy" type="button">Copy</button>
-        <button id="reset" type="button">Reset Cooldowns</button>
+        <button id="reset" type="button" hidden>Clear cooldowns</button>
       </div>
     </header>
+    <div class="routing">
+      <span class="routing-label">Routing</span>
+      <div class="mode-switch" id="modeSwitch" role="group" aria-label="Routing mode">
+        <button type="button" data-mode="profile">Auto</button>
+        <button type="button" data-mode="free-only">Free only</button>
+        <button type="button" data-mode="paid-only">Paid only</button>
+      </div>
+      <span class="routing-hint" id="modeHint" role="status"></span>
+    </div>
     <div id="alert" hidden class="pill">FREE-ONLY MODE</div>
     <div id="cliff" hidden class="pill">LONG-CTX CLIFF</div>
     <section id="configDrawer" hidden>
-      <div class="panel">
+      <div>
         <div class="cfg-block">
           <div class="cfg-head">
-            <h2>Config &amp; Profile Editor</h2>
+            <h2>Settings</h2>
             <div class="cfg-actions">
-              <button id="configDiscard" type="button">Discard</button>
-              <button id="configSave" type="button">Save &amp; Apply Live</button>
+              <button id="configDiscard" type="button">Discard changes</button>
+              <button id="configSave" type="button" class="primary">Save and apply</button>
             </div>
           </div>
           <div id="configPath"></div>
@@ -228,40 +248,40 @@
           <h3>Profiles</h3>
           <div class="cfg-row">
             <select id="profileSelect"></select>
-            <button id="profileNew" type="button">+ New Profile</button>
-            <button id="profileDelete" type="button">Delete</button>
+            <button id="profileNew" type="button">New profile</button>
+            <button id="profileDelete" type="button">Delete profile</button>
           </div>
           <div class="cfg-grid" style="margin-top:12px">
-            <div class="cfg-field"><label for="profileCompression">compression</label><select id="profileCompression"></select></div>
-            <div class="cfg-field"><label for="profileOutputStyle">outputStyle</label><select id="profileOutputStyle"></select></div>
-            <div class="cfg-field"><label for="profileBudget">dailyBudgetUsd</label><input id="profileBudget" type="number" min="0" step="0.01" placeholder="default" /></div>
-            <div class="cfg-field"><label for="profileMaxCost">maxRequestCostUsd</label><input id="profileMaxCost" type="number" min="0" step="0.0001" placeholder="off" /></div>
-            <div class="cfg-field"><label for="profileReasoning">defaultReasoningEffort</label><select id="profileReasoning"></select></div>
-            <label class="cfg-check"><input id="profileVision" type="checkbox" /> requireVision</label>
-            <label class="cfg-check"><input id="profileTraining" type="checkbox" /> excludeTrainingFree</label>
-            <div class="cfg-field"><label for="profileVisionOffload">visionOffload</label><select id="profileVisionOffload"></select></div>
-            <div class="cfg-field"><label for="profileRoutingMode">routingMode</label><select id="profileRoutingMode"></select><p class="cfg-hint" id="profileRoutingHint"></p></div>
-            <div class="cfg-field"><label for="profileDynamicPrune">dynamicToolPruning</label><select id="profileDynamicPrune"></select></div>
-            <div class="cfg-field"><label for="profileIncludeTools">includeTools</label><input id="profileIncludeTools" placeholder="browser_*, fetch_*" /></div>
-            <div class="cfg-field"><label for="profileExcludeTools">excludeTools</label><input id="profileExcludeTools" placeholder="github_*, sql_*" /></div>
+            <div class="cfg-field"><label for="profileCompression" title="compression">Compression</label><select id="profileCompression"></select></div>
+            <div class="cfg-field"><label for="profileOutputStyle" title="outputStyle">Reply style</label><select id="profileOutputStyle"></select></div>
+            <div class="cfg-field"><label for="profileBudget" title="dailyBudgetUsd">Daily budget (USD)</label><input id="profileBudget" type="number" min="0" step="0.01" placeholder="default" /></div>
+            <div class="cfg-field"><label for="profileMaxCost" title="maxRequestCostUsd">Max cost per request (USD)</label><input id="profileMaxCost" type="number" min="0" step="0.0001" placeholder="off" /></div>
+            <div class="cfg-field"><label for="profileReasoning" title="defaultReasoningEffort">Reasoning effort</label><select id="profileReasoning"></select></div>
+            <label class="cfg-check" title="requireVision"><input id="profileVision" type="checkbox" /> Require image support</label>
+            <label class="cfg-check" title="excludeTrainingFree"><input id="profileTraining" type="checkbox" /> Skip free tiers that train on data</label>
+            <div class="cfg-field"><label for="profileVisionOffload" title="visionOffload">Image handling</label><select id="profileVisionOffload"></select></div>
+            <div class="cfg-field"><label for="profileRoutingMode" title="routingMode">Routing</label><select id="profileRoutingMode"></select><p class="cfg-hint" id="profileRoutingHint"></p></div>
+            <div class="cfg-field"><label for="profileDynamicPrune" title="dynamicToolPruning">Drop unused tools</label><select id="profileDynamicPrune"></select></div>
+            <div class="cfg-field"><label for="profileIncludeTools" title="includeTools">Only these tools</label><input id="profileIncludeTools" placeholder="browser_*, fetch_*" /></div>
+            <div class="cfg-field"><label for="profileExcludeTools" title="excludeTools">Never these tools</label><input id="profileExcludeTools" placeholder="github_*, sql_*" /></div>
           </div>
           <div class="cfg-field" style="margin-top:12px">
-            <label>waterfall</label>
+            <label>Providers to try, in order</label>
             <div class="wf-list" id="waterfallEditor"></div>
             <div class="cfg-row">
               <select id="waterfallAdd"></select>
-              <button id="waterfallAddBtn" type="button">+ Add provider</button>
+              <button id="waterfallAddBtn" type="button">Add provider</button>
             </div>
           </div>
         </div>
         <div class="cfg-block">
-          <h3>Providers (Toggles &amp; Limits)</h3>
+          <h3>Providers</h3>
           <div class="scroll">
             <table class="cfg-providers">
               <thead>
                 <tr>
-                  <th>id</th><th>model</th><th>enabled</th><th>key</th>
-                  <th>rpmLimit</th><th>tpmLimit</th><th>rpdLimit</th><th>tpdLimit</th>
+                  <th>Provider</th><th>Model</th><th>On</th><th>Key</th>
+                  <th>Requests / min</th><th>Tokens / min</th><th>Requests / day</th><th>Tokens / day</th>
                 </tr>
               </thead>
               <tbody id="providerEditor"></tbody>
@@ -270,176 +290,162 @@
           <p class="key-hint">Add a new custom endpoint + search models via CLI: node bin/stingyroute.js add</p>
         </div>
         <div class="cfg-block">
-          <h3>Global Optimizer &amp; Safety Settings</h3>
+          <h3>Savings and safety (all profiles)</h3>
           <div class="cfg-grid">
-            <div class="cfg-field"><label for="setHistory">historyTruncation</label><select id="setHistory"></select></div>
-            <div class="cfg-field"><label for="setKeep">keepRecentToolMessages</label><input id="setKeep" type="number" min="0" step="1" /></div>
-            <div class="cfg-field"><label for="setOlder">olderToolMaxChars</label><input id="setOlder" type="number" min="0" step="1" /></div>
-            <div class="cfg-field"><label for="setSingle">singleToolMaxChars</label><input id="setSingle" type="number" min="0" step="1" /></div>
-            <div class="cfg-field"><label for="setLoop">loopThreshold</label><input id="setLoop" type="number" min="0" step="1" /></div>
-            <label class="cfg-check"><input id="setRedact" type="checkbox" /> redactSecretsOnFreeTiers</label>
-            <div class="cfg-field"><label for="setMaxCost">maxRequestCostUsd</label><input id="setMaxCost" type="number" min="0" step="0.0001" placeholder="off" /></div>
-            <div class="cfg-field"><label for="setMemorySweep">memorySweep</label><select id="setMemorySweep"></select></div>
-            <div class="cfg-field"><label for="setCompactAt">compactAtTokens</label><input id="setCompactAt" type="number" min="0" step="1" /></div>
-            <div class="cfg-field"><label for="setImageCacheMax">imageCacheMaxEntries</label><input id="setImageCacheMax" type="number" min="1" step="1" /></div>
-            <div class="cfg-field"><label for="setSidecarProfile">visionSidecarProfile</label><input id="setSidecarProfile" type="text" /></div>
-            <label class="cfg-check"><input id="setAllowFreeVisionSidecar" type="checkbox" /> allowFreeVisionSidecar</label>
-            <label class="cfg-check"><input id="setAllowFreeVisionSidecarOnPaidOnly" type="checkbox" /> allowFreeVisionSidecarOnPaidOnly</label>
-            <div class="cfg-field"><label for="setUnknownModel">unknownModelBehavior</label><select id="setUnknownModel"></select></div>
-            <label class="cfg-check"><input id="setPassthrough" type="checkbox" /> passthroughRouting</label>
+            <div class="cfg-field"><label for="setHistory" title="historyTruncation">Trim old history</label><select id="setHistory"></select></div>
+            <div class="cfg-field"><label for="setKeep" title="keepRecentToolMessages">Recent tool results kept whole</label><input id="setKeep" type="number" min="0" step="1" /></div>
+            <div class="cfg-field"><label for="setOlder" title="olderToolMaxChars">Older tool result limit (chars)</label><input id="setOlder" type="number" min="0" step="1" /></div>
+            <div class="cfg-field"><label for="setSingle" title="singleToolMaxChars">Any tool result limit (chars)</label><input id="setSingle" type="number" min="0" step="1" /></div>
+            <div class="cfg-field"><label for="setLoop" title="loopThreshold">Repeats that count as a loop</label><input id="setLoop" type="number" min="0" step="1" /></div>
+            <label class="cfg-check" title="redactSecretsOnFreeTiers"><input id="setRedact" type="checkbox" /> Hide secrets from free tiers</label>
+            <div class="cfg-field"><label for="setMaxCost" title="maxRequestCostUsd">Max cost per request (USD)</label><input id="setMaxCost" type="number" min="0" step="0.0001" placeholder="off" /></div>
+            <div class="cfg-field"><label for="setMemorySweep" title="memorySweep">Clear stale tool results</label><select id="setMemorySweep"></select></div>
+            <div class="cfg-field"><label for="setCompactAt" title="compactAtTokens">Compact at (tokens)</label><input id="setCompactAt" type="number" min="0" step="1" /></div>
+            <div class="cfg-field"><label for="setImageCacheMax" title="imageCacheMaxEntries">Image cache size</label><input id="setImageCacheMax" type="number" min="1" step="1" /></div>
+            <div class="cfg-field"><label for="setSidecarProfile" title="visionSidecarProfile">Profile that reads images</label><input id="setSidecarProfile" type="text" /></div>
+            <label class="cfg-check" title="allowFreeVisionSidecar"><input id="setAllowFreeVisionSidecar" type="checkbox" /> Free models may read images</label>
+            <label class="cfg-check" title="allowFreeVisionSidecarOnPaidOnly"><input id="setAllowFreeVisionSidecarOnPaidOnly" type="checkbox" /> Also when routing is paid only</label>
+            <div class="cfg-field"><label for="setUnknownModel" title="unknownModelBehavior">Unknown model name</label><select id="setUnknownModel"></select></div>
+            <label class="cfg-check" title="passthroughRouting"><input id="setPassthrough" type="checkbox" /> Route by the requested model name</label>
           </div>
-          <p class="meta">maxRequestCostUsd checks uncached worst-case input cost. Leave it blank to keep the cap off. Do not set it too low on large cached threads.</p>
+          <p class="key-hint">Max cost per request assumes nothing is cached. Leave it blank for no cap; a low cap can block large cached conversations.</p>
         </div>
       </div>
     </section>
-    <div class="hero" id="hero"></div>
-    <div class="kpis" id="kpis"></div>
-    <section class="folded">
-      <details class="fold" id="outputFold">
-      <summary><h2>Output Tokens</h2><span class="fold-line" id="outputLine">No replies seen yet</span></summary>
-      <div class="panel">
-        <div class="sub-stats output-stats" id="outputStats"></div>
-        <div class="scroll">
-          <table class="feed">
-            <thead>
-              <tr><th>Session</th><th>Agent</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Output</th><th class="num">Output / input</th><th class="num">Est. output cost</th><th class="num">Spikes</th><th class="num">Largest reply</th></tr>
-            </thead>
-            <tbody id="outputRows"></tbody>
-          </table>
+    <div id="overview">
+    <div class="stats" id="kpis"></div>
+    <section>
+      <div class="section-head"><h2>Subscriptions</h2></div>
+      <div class="sub-toggles" role="group" aria-label="Subscription passthrough">
+        <button type="button" id="subClaude" aria-pressed="false" data-label="Claude subscription">Claude subscription</button>
+        <button type="button" id="subCodex" aria-pressed="false" data-label="Codex subscription">Codex subscription</button>
+        <button type="button" id="subOffload" aria-pressed="false" data-label="Offload Explore and side tasks">Offload Explore and side tasks</button>
+      </div>
+      <div class="sub-stats" id="subStats"></div>
+      <div class="pace" id="paceMeter" hidden></div>
+      <p class="sub-line" id="claudeLimits" hidden></p>
+      <p class="sub-line" id="cacheWarn" hidden></p>
+      <p class="sub-line" id="subStatus" hidden></p>
+    </section>
+    <section>
+      <div class="section-head">
+        <h2>Models</h2>
+        <div class="section-actions" role="group" aria-label="Usage period">
+          <button id="rangeToday" type="button" aria-pressed="true">Today</button>
+          <button id="rangeAll" type="button" aria-pressed="false">All time</button>
         </div>
       </div>
-      </details>
-    </section>
-    <section>
-      <h2>Subscription Mode</h2>
-      <div class="panel">
-        <div class="sub-toggles" role="group" aria-label="Subscription passthrough">
-          <button type="button" id="subClaude" aria-pressed="false" data-label="Claude Sub">Claude Sub</button>
-          <button type="button" id="subCodex" aria-pressed="false" data-label="Codex Sub">Codex Sub</button>
-          <button type="button" id="subOffload" aria-pressed="false" data-label="Offload Explore &amp; Aux">Offload Explore &amp; Aux</button>
-        </div>
-        <div class="sub-stats" id="subStats"></div>
-        <div class="pace" id="paceMeter" hidden></div>
-        <p class="sub-line" id="claudeLimits" hidden></p>
-        <p class="sub-line" id="cacheWarn" hidden></p>
-        <p class="sub-line" id="subStatus" hidden></p>
-      </div>
-    </section>
-    <div class="view-bar" role="group" aria-label="Diagnostics view">
-      <button id="expandAll" type="button">Expand all</button>
-      <button id="collapseAll" type="button">Collapse all</button>
-    </div>
-    <section>
-      <details class="fold" id="bustFold">
-      <summary><h2>Cache Bust X-Ray</h2><span class="chip ok" id="bustPill">0 cache busts</span></summary>
-      <div class="panel scroll">
-        <table class="feed">
-          <thead>
-            <tr><th>Time</th><th>Reason</th><th>Conversation</th><th class="num">Est. wasted tokens</th></tr>
-          </thead>
-          <tbody id="cacheBusts"></tbody>
-        </table>
-      </div>
-      </details>
-    </section>
-    <section class="folded">
-      <details class="fold" id="agentFold">
-      <summary><h2>Subagents</h2><span class="fold-line" id="agentLine">No hint headers seen</span></summary>
-      <div class="panel scroll">
-        <table class="feed">
-          <thead>
-            <tr><th>Type</th><th class="num">Requests</th><th class="num">Tokens</th><th class="num">Offloaded</th></tr>
-          </thead>
-          <tbody id="subagentTypes"></tbody>
-        </table>
-      </div>
-      </details>
-    </section>
-    <section class="folded">
-      <details class="fold" id="taxFold">
-      <summary><h2>Turn-0 Prefix Tax</h2><span class="fold-line" id="taxLine">No request with tools seen yet</span></summary>
-      <div class="panel scroll">
-        <dl class="diag" id="prefixTax"></dl>
-        <table class="feed">
-          <thead>
-            <tr><th>Heaviest MCP server or prompt section</th><th class="num">Tools</th><th class="num">Est. tokens</th></tr>
-          </thead>
-          <tbody id="prefixTop"></tbody>
-        </table>
-      </div>
-      </details>
-      <p class="cfg-hint" id="ttlTip" hidden></p>
-    </section>
-    <section>
-      <h2>Active Sessions &amp; Agents</h2>
-      <div class="panel scroll">
-        <table class="feed">
-          <thead>
-            <tr><th>Session</th><th>Agent</th><th class="num">Requests</th><th class="num">Input</th><th class="num">Cache read</th><th class="num">Cache write</th><th class="num">Output</th><th class="num">Offloaded</th></tr>
-          </thead>
-          <tbody id="fleetRows"></tbody>
+      <p class="section-note" id="freeLine"></p>
+      <div class="scroll">
+        <table class="models">
+          <colgroup><col style="width:24%"><col style="width:14%"><col style="width:11%"><col style="width:11%"><col style="width:11%"><col style="width:9%"><col style="width:20%"></colgroup>
+          <thead><tr><th>Model</th><th>Status</th><th class="num">Requests</th><th class="num">Tokens in</th><th class="num">Tokens out</th><th class="num">Cost</th><th>Route limit used</th></tr></thead>
+          <tbody id="models"></tbody>
         </table>
       </div>
     </section>
     <section>
       <div class="section-head">
-        <h2>Breakdown &amp; Diagnostics</h2>
-        <div class="section-actions">
-          <button id="diagToggle" type="button">Show</button>
-        </div>
-      </div>
-      <div class="panel" id="diagBody" hidden>
-        <dl class="diag" id="diag"></dl>
-        <h3>Prefix Anatomy</h3>
-        <table class="feed" id="prefixAnatomy"></table>
-      </div>
-    </section>
-    <section>
-      <h2>Waterfall</h2>
-      <div class="panel scroll">
-        <table class="waterfall">
-          <thead>
-            <tr>
-              <th>Provider</th><th>Status</th><th>Model</th><th>Caps</th><th>RPM</th><th>Limit</th>
-            </tr>
-          </thead>
-          <tbody id="waterfall"></tbody>
-        </table>
-      </div>
-    </section>
-    <section>
-      <div class="section-head">
-        <h2>Requests</h2>
+        <h2>Recent requests</h2>
         <div class="section-actions">
           <button id="feedMore" type="button" hidden>Show more</button>
-          <button id="feedToggle" type="button">Hide</button>
         </div>
       </div>
-      <div class="panel scroll" id="requestsBody">
-        <table class="feed">
-          <thead>
-            <tr>
-              <th>Time</th><th>Route</th><th class="num">In</th><th class="num">Out</th><th class="num">Cost</th>
-            </tr>
-          </thead>
+      <div class="scroll" id="requestsBody">
+        <table class="feed recent">
+          <colgroup><col style="width:24%"><col style="width:25%"><col style="width:11%"><col style="width:11%"><col style="width:9%"><col style="width:20%"></colgroup>
+          <thead><tr><th>Time</th><th>Route</th><th class="num">Tokens in</th><th class="num">Tokens out</th><th class="num">Cost</th><th>Model</th></tr></thead>
           <tbody id="feed"></tbody>
         </table>
       </div>
     </section>
+    <div class="details">
+      <div class="section-head">
+        <h2>Details</h2>
+      </div>
+      <section>
+        <details class="fold" id="fleetFold">
+        <summary><h2>Sessions and agents</h2><span class="fold-line" id="fleetLine"></span></summary>
+        <div class="body">
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Session</th><th>Agent</th><th class="num">Requests</th><th class="num">Input</th><th class="num">Cache read</th><th class="num">Cache write</th><th class="num">Output</th><th class="num">Offloaded</th></tr></thead>
+            <tbody id="fleetRows"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
+        <details class="fold" id="outputFold">
+        <summary><h2>Reply length</h2><span class="fold-line" id="outputLine">No replies seen yet</span></summary>
+        <div class="body">
+          <div class="output-stats" id="outputStats"></div>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Session</th><th>Agent</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Output</th><th class="num">Output / input</th><th class="num">Est. output cost</th><th class="num">Spikes</th><th class="num">Largest reply</th></tr></thead>
+            <tbody id="outputRows"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
+        <details class="fold" id="bustFold">
+        <summary><h2>Prompt cache misses</h2><span class="chip ok" id="bustPill">0 cache busts</span></summary>
+        <div class="body">
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Time</th><th>Reason</th><th>Conversation</th><th class="num">Est. wasted tokens</th></tr></thead>
+            <tbody id="cacheBusts"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
+        <details class="fold" id="agentFold">
+        <summary><h2>Subagents</h2><span class="fold-line" id="agentLine">No hint headers seen</span></summary>
+        <div class="body">
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Type</th><th class="num">Requests</th><th class="num">Tokens</th><th class="num">Offloaded</th></tr></thead>
+            <tbody id="subagentTypes"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
+        <details class="fold" id="taxFold">
+        <summary><h2>Fixed prompt overhead</h2><span class="fold-line" id="taxLine">No request with tools seen yet</span></summary>
+        <div class="body">
+          <dl class="diag" id="prefixTax"></dl>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Heaviest MCP server or prompt section</th><th class="num">Tools</th><th class="num">Est. tokens</th></tr></thead>
+            <tbody id="prefixTop"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
+        <details class="fold" id="diagFold">
+        <summary><h2>Savings breakdown</h2><span class="fold-line">Every optimizer, plus the last prompt's make-up</span></summary>
+        <div class="body">
+          <dl class="diag" id="diag"></dl>
+          <h3>Last prompt, by part (tokens)</h3>
+          <div class="scroll"><table class="feed" id="prefixAnatomy"></table></div>
+        </div>
+        </details>
+      </section>
+      <p class="cfg-hint" id="ttlTip" hidden></p>
+    </div>
+    </div>
     <p id="note"></p>
   </main>
   <script>
     const kpis = document.getElementById("kpis");
-    const waterfall = document.getElementById("waterfall");
     const feed = document.getElementById("feed");
     const note = document.getElementById("note");
     const clock = document.getElementById("clock");
     const alertPill = document.getElementById("alert");
     const cliffPill = document.getElementById("cliff");
-    const diagToggle = document.getElementById("diagToggle");
-    const diagBody = document.getElementById("diagBody");
     const diag = document.getElementById("diag");
-    let diagOpen = false;
+    const diagFold = document.getElementById("diagFold");
+    const fleetFold = document.getElementById("fleetFold");
+    let range = "today";
     const bustFold = document.getElementById("bustFold");
     const agentFold = document.getElementById("agentFold");
     const taxFold = document.getElementById("taxFold");
@@ -457,10 +463,7 @@
     let selectedProfile = "auto";
     const FEED_PREVIEW = 5;
     let feedExpanded = false;
-    let feedCollapsed = false;
     const feedMore = document.getElementById("feedMore");
-    const feedToggle = document.getElementById("feedToggle");
-    const requestsBody = document.getElementById("requestsBody");
 
     function pct(n, d) { return d ? Math.round((n / d) * 100) : 0; }
     function rateLabel(rate) {
@@ -522,27 +525,119 @@
       const rate = net && net.strippedTokens ? net.strippedUsd / net.strippedTokens : 0;
       return tokens(n) + " · ≈" + money(Number(n || 0) * rate);
     }
-    function heroCard(label, figure, note, title) {
-      const card = el("div", { className: "kpi", title });
-      const value = el("b", null, tokens(figure.tokens) + " tokens · ");
-      value.append(el("i", null, "≈" + money(figure.usd)));
-      card.append(el("span", null, label), value, el("small", null, note));
+    function statCard(label, value, sub, title, tone) {
+      const card = el("div", { className: ("kpi " + (tone || "")).trim(), title });
+      card.append(el("span", null, label), el("b", null, value), el("small", null, sub));
       return card;
     }
-    function renderHero(data) {
-      const hero = document.getElementById("hero");
-      hero.replaceChildren();
+    function renderStats(data) {
+      const t = data.totals || {};
+      const paid = Number((data.today || {}).paidSpendUsd || 0);
+      const requests = Number(t.requests || 0);
+      kpis.replaceChildren(
+        statCard("Paid today", money(paid), paidSubline(data) || "API spend, UTC day", "What paid API routes charged today. Free routes and subscriptions add nothing.", paid ? "" : "paid-zero"),
+        statCard("Free requests", pct(t.freeHits, t.requests) + "%", tokens(t.freeHits) + " of " + tokens(requests) + " routed, all time", "Share of routed requests answered by a free model. Subscription turns are not counted.")
+      );
       if (!data.savings) return;
       const net = data.savings.netSaved;
       const cache = data.savings.cachePreserved;
-      hero.append(
-        heroCard("Net Saved (StingyRoute)", net,
-          "Stripped " + tokens(net.strippedTokens) + " (" + money(net.strippedUsd) + ") · offloaded " + tokens(net.offloadedTokens) + " (" + money(net.offloadedUsd) + ")",
-          "Tokens StingyRoute removed, plus input tokens moved to free or cheaper tiers. Estimated at API list prices; subscription plans are not billed per token."),
-        heroCard("Cache Preserved", cache,
-          "Provider prompt-cache reads kept intact. Not StingyRoute compression.",
-          "Cache read tokens, valued against uncached input price. An estimate at API list prices.")
+      kpis.append(
+        statCard("Saved by StingyRoute", "≈" + money(net.usd), tokens(net.tokens) + " tokens trimmed or moved to cheaper models",
+          "Trimmed " + tokens(net.strippedTokens) + " (" + money(net.strippedUsd) + "), offloaded " + tokens(net.offloadedTokens) + " (" + money(net.offloadedUsd) + "). Estimated at API list prices; subscription plans are not billed per token."),
+        statCard("Saved by provider caching", "≈" + money(cache.usd), tokens(cache.tokens) + " tokens read from cache",
+          "The provider's own prompt cache, which StingyRoute keeps intact. Estimated at API list prices.")
       );
+    }
+    function routeState(q) {
+      const status = statusOf(q);
+      if (status === "cooldown") return ["◷ cooling down", "warn"];
+      if (status === "cap") return ["✕ limit reached", "bad"];
+      if (status === "no key") return ["✕ no key", "bad"];
+      if (status === "hot") return ["▲ near limit", "warn"];
+      return ["● ready", ""];
+    }
+    // The tightest of the route's limits, so one bar says how close it is to being skipped.
+    function limitUse(q) {
+      const all = [
+        ["requests today", q.rpd, q.rpdLimit],
+        ["tokens today", q.tpd, q.tpdLimit],
+        ["requests this minute", q.rpm, q.rpmLimit],
+        ["tokens this minute", q.tpm, q.tpmLimit]
+      ].filter(([, , limit]) => limit);
+      let worst = null;
+      for (const [unit, used, limit] of all) {
+        const ratio = (used || 0) / limit;
+        if (!worst || ratio > worst.ratio) worst = { unit, used: used || 0, limit, ratio };
+      }
+      return worst;
+    }
+    function modelList(data) {
+      const usage = ((data.modelUsage || {})[range] || []).map((row) => ({ ...row }));
+      const list = [];
+      for (const [id, q] of Object.entries(data.quotas || {})) {
+        if (q.enabled === false) continue;
+        // A route can forward a model other than the configured one; its limit still belongs on a used row.
+        let at = usage.findIndex((row) => row.provider === id && row.model === q.model);
+        if (at < 0) at = usage.findIndex((row) => row.provider === id);
+        const used = at < 0 ? { provider: id, model: q.model, requests: 0 } : usage.splice(at, 1)[0];
+        list.push({ ...used, quota: q, kind: q.isFree ? "free" : "paid" });
+      }
+      for (const row of usage) {
+        const plan = row.provider === "claude-sub" || row.provider === "codex-sub";
+        list.push({ ...row, kind: plan ? "plan" : row.freeRequests && row.freeRequests === row.requests ? "free" : "paid" });
+      }
+      const order = { free: 0, plan: 1, paid: 2 };
+      return list.sort((a, b) => order[a.kind] - order[b.kind] || b.requests - a.requests);
+    }
+    function renderModels(data) {
+      for (const [id, value] of [["rangeToday", "today"], ["rangeAll", "all"]]) {
+        document.getElementById(id).setAttribute("aria-pressed", String(range === value));
+      }
+      const list = modelList(data);
+      const free = list.filter((row) => row.kind === "free");
+      const sum = (key) => free.reduce((total, row) => total + Number(row[key] || 0), 0);
+      document.getElementById("freeLine").textContent = "Free models " + (range === "today" ? "today" : "all time") + ": "
+        + plural(sum("requests"), "request") + " · " + compactCount(sum("inputTokens")) + " tokens in · " + compactCount(sum("outputTokens")) + " tokens out";
+      const body = document.getElementById("models");
+      body.replaceChildren();
+      if (!list.length) {
+        const row = document.createElement("tr");
+        row.append(el("td", { className: "empty", colspan: "7" }, "No models used yet"));
+        body.append(row);
+        return;
+      }
+      for (const item of list) {
+        const name = document.createElement("td");
+        const via = el("span", { className: "sub" }, item.provider + " · ");
+        via.append(el("span", { className: "kind " + item.kind }, item.kind));
+        name.append(el("span", null, item.model || "n/a"), via);
+        const [label, tone] = item.quota ? routeState(item.quota) : ["", ""];
+        const state = el("td", { className: ("state " + tone).trim() }, label);
+        const limit = el("td", { className: "limit" });
+        const use = item.quota && limitUse(item.quota);
+        if (use) {
+          const bar = el("div", { className: "bar" + (use.ratio >= 1 ? " bad" : use.ratio >= 0.7 ? " warn" : "") });
+          const fill = document.createElement("i");
+          fill.style.width = Math.round(Math.min(1, use.ratio) * 100) + "%";
+          bar.append(fill);
+          const reset = use.unit.endsWith("today") && use.ratio >= 1 ? " · " + resetCountdown(item.quota.resetAt) : "";
+          limit.append(bar, el("span", { className: "sub" }, compactCount(use.used) + " of " + compactCount(use.limit) + " " + use.unit + reset));
+        } else if (item.quota) {
+          limit.append(el("span", { className: "sub" }, "no limit set"));
+        }
+        const cached = item.cachedTokens ? compactCount(item.cachedTokens) + " cached" : "";
+        const row = el("tr", { className: item.requests || (item.quota && item.quota.hasKey) ? "" : "unused" });
+        row.append(
+          name,
+          state,
+          td(tokens(item.requests), "num"),
+          td(compactCount(item.inputTokens), "num", cached),
+          td(compactCount(item.outputTokens), "num"),
+          td(item.kind === "plan" ? "plan" : item.kind === "free" && !item.costUsd ? "free" : money(item.costUsd), "num " + (item.kind === "paid" ? "" : "cost-zero")),
+          limit
+        );
+        body.append(row);
+      }
     }
     function duration(ms) {
       const mins = Math.max(0, Math.round(ms / 60000));
@@ -620,45 +715,6 @@
       if (!q.hasKey) return "no key";
       if (used != null && used >= 0.7) return "hot";
       return "ready";
-    }
-    function dailyCap(q) {
-      if (q.rpdLimit && (q.rpd || 0) >= q.rpdLimit) {
-        return { kind: "RPD", used: q.rpd || 0, limit: q.rpdLimit, compact: false };
-      }
-      if (q.tpdLimit && (q.tpd || 0) >= q.tpdLimit) {
-        return { kind: "TPD", used: q.tpd || 0, limit: q.tpdLimit, compact: true };
-      }
-      return null;
-    }
-    function limitLabel(q) {
-      const daily = dailyCap(q);
-      if (daily) {
-        const used = daily.compact ? compactCount(daily.used) : daily.used;
-        const limit = daily.compact ? compactCount(daily.limit) : daily.limit;
-        return daily.kind + " " + used + "/" + limit + " · " + resetCountdown(q.resetAt);
-      }
-      if (q.rpmLimit) return (q.rpm || 0) + "/" + q.rpmLimit;
-      if (q.rpdLimit) return (q.rpd || 0) + "/" + q.rpdLimit;
-      if (q.tpdLimit) return tokens(q.tpd) + "/" + tokens(q.tpdLimit);
-      return "n/a";
-    }
-    function pressureBar(q) {
-      const daily = dailyCap(q);
-      if (daily) {
-        const width = Math.round(Math.min(1, daily.used / daily.limit) * 100);
-        const bar = el("div", { className: "bar", title: daily.kind + " " + daily.used + "/" + daily.limit });
-        const fill = document.createElement("i");
-        fill.style.width = width + "%";
-        bar.append(fill);
-        return bar;
-      }
-      const used = pressure(q);
-      if (used == null) return document.createTextNode("n/a");
-      const bar = el("div", { className: "bar" });
-      const fill = document.createElement("i");
-      fill.style.width = Math.round(used * 100) + "%";
-      bar.append(fill);
-      return bar;
     }
     function fillSelect(select, values, current) {
       select.replaceChildren();
@@ -1041,14 +1097,29 @@
         })),
       };
     }
+    const MODE_HINTS = {
+      "profile": "Each profile decides. By default: free models first, paid as a fallback.",
+      "free-only": "Paid models are switched off, so routed requests cost nothing.",
+      "paid-only": "Free models are skipped. Every routed request uses a paid model."
+    };
+    let modeError = "";
+    function showMode(mode, saving) {
+      for (const button of document.querySelectorAll("#modeSwitch button")) {
+        button.classList.toggle("active", button.dataset.mode === mode);
+        button.setAttribute("aria-pressed", String(button.dataset.mode === mode));
+      }
+      const hint = document.getElementById("modeHint");
+      hint.textContent = modeError || (saving ? "Saving..." : MODE_HINTS[mode]);
+      hint.className = "routing-hint" + (modeError ? " err" : mode === "profile" ? "" : " limited");
+    }
     function updateModeSwitch(data) {
       const tunnel = Boolean(data && data.tunnel);
       const mode = (data && data.globalFreeTierMode) || "profile";
       for (const button of document.querySelectorAll("#modeSwitch button")) {
         button.disabled = tunnel;
         button.title = tunnel ? "Config editor disabled while --tunnel is active" : "";
-        button.classList.toggle("active", button.dataset.mode === mode);
       }
+      showMode(mode, false);
     }
     async function saveSettings(settings) {
       const res = await fetch("/api/config", {
@@ -1129,7 +1200,7 @@
         const button = document.getElementById(id);
         const on = Boolean(state[key]);
         button.setAttribute("aria-pressed", String(on));
-        button.textContent = button.dataset.label + ": " + (on ? "On" : "Off");
+        button.textContent = button.dataset.label;
         button.disabled = Boolean(data.tunnel);
         button.title = data.tunnel ? "Disabled while --tunnel is active" : "";
       }
@@ -1138,16 +1209,20 @@
       const prompt = claude.prompt + codex.prompt;
       const stats = document.getElementById("subStats");
       stats.replaceChildren();
-      for (const [label, value, title] of [
-        ["Sub Cache Hit %", prompt ? rateLabel((claude.read + codex.read) / prompt) : "n/a", "cache read / (cache read + cache write + uncached input), subscription turns"],
-        ["Claude Sub turns", tokens(claude.turns), ""],
-        ["Codex Sub turns", tokens(codex.turns), ""],
-        ["Offloaded turns", tokens(t.subOffloadedCount), savedText(t.subOffloadedTokens) + " estimated input tokens kept off the plan"],
-        ["Tokens trimmed", savedText(Number(t.claudeSubTokensStripped || 0) + Number(t.codexSubTokensStripped || 0)), "Removed from subscription tool output"]
-      ]) {
-        const card = el("div", { className: "kpi" });
-        card.append(el("span", null, label), el("b", title ? { title } : null, value));
-        stats.append(card);
+      stats.hidden = !(state.claude || state.codex || claude.turns || codex.turns || t.subOffloadedCount);
+      if (!stats.hidden) {
+        const used = (prefix) => compactCount(subUsage(t, prefix).prompt) + " in · " + compactCount(t[prefix + "OutputTokens"]) + " out, all time";
+        for (const [label, value, note, title] of [
+          ["Claude turns", tokens(claude.turns), used("claudeSub"), ""],
+          ["Codex turns", tokens(codex.turns), used("codexSub"), ""],
+          ["Served from cache", prompt ? rateLabel((claude.read + codex.read) / prompt) : "n/a", "of subscription input", "cache read / (cache read + cache write + uncached input), subscription turns"],
+          ["Moved off the plan", plural(t.subOffloadedCount, "turn"), "plus " + compactCount(Number(t.claudeSubTokensStripped || 0) + Number(t.codexSubTokensStripped || 0)) + " tokens trimmed",
+            "Offloaded: " + savedText(t.subOffloadedTokens) + " estimated input tokens. Trimmed from tool output: " + savedText(Number(t.claudeSubTokensStripped || 0) + Number(t.codexSubTokensStripped || 0))]
+        ]) {
+          const card = el("div", { className: "kpi", title });
+          card.append(el("span", null, label), el("b", null, value), el("small", null, note));
+          stats.append(card);
+        }
       }
       renderPace(data);
       const limits = document.getElementById("claudeLimits");
@@ -1210,6 +1285,10 @@
     }
     function renderFleet(data) {
       const tax = data.prefixTax;
+      const fleet = data.fleet || [];
+      document.getElementById("fleetLine").textContent = fleet.length
+        ? plural(fleet.filter((row) => row.active).length, "active agent") + " · " + tokens(fleet.length) + " seen"
+        : "No sessions seen since the proxy started";
       const codexOn = Boolean((data.subscription || {}).codex);
       document.getElementById("taxLine").textContent = taxSummary(data);
       const summary = document.getElementById("prefixTax");
@@ -1283,12 +1362,17 @@
         [row.type], [tokens(row.requests)], [tokens(row.tokens)], [tokens(row.offloaded)]
       ]), "No hint headers seen. Set CLAUDE_CODE_GATEWAY_HINT_HEADERS=1");
     }
+    function setConfigOpen(open) {
+      configOpen = open;
+      configDrawer.hidden = !open;
+      document.getElementById("overview").hidden = open;
+      configBtn.textContent = open ? "Back" : "Config";
+    }
     function updateConfigButton(tunnel) {
       configBtn.disabled = Boolean(tunnel);
       configBtn.title = tunnel ? "Config editor disabled while --tunnel is active" : "";
       if (tunnel && configOpen) {
-        configOpen = false;
-        configDrawer.hidden = true;
+        setConfigOpen(false);
       }
     }
 
@@ -1314,18 +1398,12 @@
     function render(data) {
       latest = data;
       const t = data.totals || {};
-      const today = data.today || {};
-      const paid = Number(today.paidSpendUsd || 0);
-      const cacheTitle = [
-        "Paid cached " + tokens(t.totalPaidCachedTokens) + "/" + tokens(t.totalPaidPromptTokens),
-        "All cached " + tokens(t.allCachedTokens || t.totalCachedTokens) + "/" + tokens(t.allPromptTokens) + " (" + rateLabel(t.allCacheHitRate) + ")",
-        "Cached requests " + (t.cachedRequestCount || t.cacheHits || 0)
-      ].join(" · ");
       alertPill.hidden = !data.freeOnly;
       cliffPill.hidden = !data.nearCliff;
-      diagToggle.textContent = diagOpen ? "Hide" : "Show";
-      diagBody.hidden = !diagOpen;
       const diagRows = [
+        ["Tokens sent upstream", tokens(t.forwardedTokens)],
+        ["Paid API cache hit rate", rateLabel(t.cacheHitRate) + " (" + tokens(t.totalPaidCachedTokens) + " of " + tokens(t.totalPaidPromptTokens) + " tokens)"],
+        ["All-route cache hit rate", rateLabel(t.allCacheHitRate)],
         ["Log noise stripped", savedText(t.logNoiseStrippedTokens)],
         ["Tail text dedup", savedText(t.tailDedupTextTokens)],
         ["Tail image dedup", String(t.tailDedupImagesCount || 0)],
@@ -1376,59 +1454,19 @@
           anatomy.append(row);
         }
       }
-      kpis.replaceChildren();
-      renderHero(data);
-      for (const [label, value, tone, sub, title] of [
-        ["Paid Spend", money(paid), paid ? "" : "paid-zero", paidSubline(data), moneyTitle(paid)],
-        ["Tokens Sent", tokens(t.forwardedTokens), "", "", ""],
-        ["Free Requests", pct(t.freeHits, t.requests) + "%", "", "", ""],
-        ["Paid API Cache Hit %", rateLabel(t.cacheHitRate), "", "paid tokens", cacheTitle]
-      ]) {
-        const card = el("div", { className: ("kpi " + tone).trim() });
-        card.append(el("span", null, label), el("b", title ? { title } : null, value));
-        if (sub) card.append(el("small", { title: title || sub }, sub));
-        kpis.append(card);
-      }
-
-      const rows = Object.entries(data.quotas || {}).filter(([, q]) => q.enabled !== false);
-      waterfall.replaceChildren();
-      if (!rows.length) {
-        const empty = document.createElement("tr");
-        empty.append(el("td", { className: "empty", colspan: "6" }, "No providers"));
-        waterfall.append(empty);
-      } else {
-        for (const [id, q] of rows) {
-          const caps = [
-            q.isFree ? "free" : "paid",
-            q.supportsTools ? "tools" : "",
-            q.supportsVision ? "vision" : ""
-          ].filter(Boolean).join(" · ");
-          const tr = document.createElement("tr");
-          const barCell = document.createElement("td");
-          barCell.append(pressureBar(q));
-          tr.append(
-            td(id),
-            td(statusOf(q)),
-            td(q.model || "n/a"),
-            td(caps, "tag"),
-            barCell,
-            td(limitLabel(q))
-          );
-          waterfall.append(tr);
-        }
-      }
+      renderStats(data);
+      document.getElementById("reset").hidden = !Object.values(data.quotas || {}).some((q) => q.cooldownUntil > Date.now());
+      renderModels(data);
 
       const recent = data.recent || [];
       const visible = feedExpanded ? recent : recent.slice(0, FEED_PREVIEW);
       const hiddenCount = Math.max(0, recent.length - visible.length);
-      feedMore.hidden = feedCollapsed || recent.length <= FEED_PREVIEW;
+      feedMore.hidden = recent.length <= FEED_PREVIEW;
       feedMore.textContent = feedExpanded ? "Show less" : `Show more (${hiddenCount})`;
-      feedToggle.textContent = feedCollapsed ? "Show" : "Hide";
-      requestsBody.hidden = feedCollapsed;
       feed.replaceChildren();
       if (!recent.length) {
         const empty = document.createElement("tr");
-        empty.append(el("td", { className: "empty", colspan: "5" }, "No requests"));
+        empty.append(el("td", { className: "empty", colspan: "6" }, "No requests"));
         feed.append(empty);
       } else {
         visible.forEach((row, index) => {
@@ -1441,16 +1479,17 @@
           tr.append(
             td(time),
             td(route, "route", route),
-            td(tokens(row.prompt) + (row.cached ? " · " + tokens(row.cached) + " cached" : "")),
-            td(tokens(row.completion)),
-            td(money(row.costUsd), costClass(row.costUsd), moneyTitle(row.costUsd))
+            td(compactCount(row.prompt), "num", tokens(row.prompt) + " tokens, " + tokens(row.cached) + " cached"),
+            td(compactCount(row.completion), "num", tokens(row.completion) + " tokens"),
+            td(money(row.costUsd), "num " + costClass(row.costUsd), moneyTitle(row.costUsd)),
+            td(row.model || "n/a", "", row.model)
           );
           feed.append(tr);
           if (openId !== id) return;
           const stripped = Math.max(0, (row.rawTokens || 0) - (row.forwardedTokens || 0));
           const receipt = document.createElement("tr");
           receipt.className = "receipt";
-          const cell = el("td", { colspan: "5" });
+          const cell = el("td", { colspan: "6" });
           const dl = document.createElement("dl");
           addReceipt(dl, "Status", row.status || "ok");
           addReceipt(dl, "Model", row.model || "n/a");
@@ -1522,34 +1561,17 @@
       openId = openId === row.dataset.id ? null : row.dataset.id;
       if (latest) render(latest);
     });
-    diagToggle.onclick = () => {
-      diagOpen = !diagOpen;
-      if (latest) render(latest);
-    };
-    function setAllOpen(open) {
-      agentFold.open = open;
-      taxFold.open = open;
-      outputFold.open = open;
-      bustFold.open = open || Boolean(bustSeen);
-      diagOpen = open;
-      feedExpanded = open;
-      feedCollapsed = false;
-      if (!open) openId = null;
-      if (latest) render(latest);
+    for (const [id, value] of [["rangeToday", "today"], ["rangeAll", "all"]]) {
+      document.getElementById(id).onclick = () => {
+        range = value;
+        if (latest) render(latest);
+      };
     }
-    document.getElementById("expandAll").onclick = () => setAllOpen(true);
-    document.getElementById("collapseAll").onclick = () => setAllOpen(false);
     feedMore.onclick = () => {
       feedExpanded = !feedExpanded;
       if (!feedExpanded) openId = null;
       if (latest) render(latest);
     };
-    feedToggle.onclick = () => {
-      feedCollapsed = !feedCollapsed;
-      if (feedCollapsed) openId = null;
-      if (latest) render(latest);
-    };
-
     document.getElementById("copy").onclick = async () => {
       if (!latest) return;
       const t = latest.totals || {};
@@ -1586,8 +1608,7 @@
 
     configBtn.onclick = async () => {
       if (configBtn.disabled) return;
-      configOpen = !configOpen;
-      configDrawer.hidden = !configOpen;
+      setConfigOpen(!configOpen);
       if (!configOpen) return;
       try {
         await loadConfigEditor();
@@ -1621,12 +1642,14 @@
     document.getElementById("modeSwitch").onclick = async (event) => {
       const button = event.target.closest("button[data-mode]");
       if (!button || button.disabled) return;
+      modeError = "";
+      showMode(button.dataset.mode, true);
       try {
         await saveGlobalMode(button.dataset.mode);
-        await tick();
       } catch (err) {
-        clock.textContent = err.message;
+        modeError = "Could not change routing: " + err.message;
       }
+      await tick();
     };
     document.getElementById("profileRoutingMode").onchange = () => {
       syncProfileFromForm();
