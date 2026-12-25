@@ -1,0 +1,287 @@
+// Claude Code subscription passthrough: the native Anthropic protocol, straight to api.anthropic.com.
+// The caller's Authorization header is used for the one upstream request and is never stored or logged.
+import path from "node:path";
+import { isDirectLoopback, keysMatch } from "./net-guard.js";
+import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
+import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
+import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn } from "./state.js";
+import { redactLogText } from "./redact.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
+
+const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
+const ROUTES = {
+  "POST /v1/messages": "messages",
+  "POST /messages": "messages",
+  "POST /v1/messages/count_tokens": "count_tokens",
+  "GET /v1/models": "models",
+};
+
+const RESPONSE_HEADERS = new Set(["content-type", "content-encoding", "content-length", "retry-after", "retry-after-ms", "x-should-retry", "request-id"]);
+
+export function claudeSubEnabled(config) {
+  return config.settings?.subscriptionPassthrough?.claude === true;
+}
+
+function bearerToken(req) {
+  const auth = String(req.headers.authorization || "");
+  return auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
+}
+
+// "" means this is not subscription traffic. Loopback is checked separately, so the server can answer 403.
+export function claudeSubRoute(req, pathname, config) {
+  if (!claudeSubEnabled(config)) return "";
+  const route = ROUTES[`${req.method} ${pathname}`];
+  if (!route) return "";
+  const token = bearerToken(req);
+  const proxyKey = config.runtime?.proxyApiKey;
+  if (!token || /\s/.test(token) || isOtherKey(token, config) || keysMatch(String(req.headers["x-api-key"] || "").trim(), proxyKey)) return "";
+  const beta = req.headers["anthropic-beta"];
+  if (route === "messages") return beta ? route : "";
+  // Codex also asks for /v1/models, so require an Anthropic header to tell the two apart.
+  return beta || req.headers["anthropic-version"] ? route : "";
+}
+
+export function isClaudeSubRequest(req, pathname, config) {
+  return Boolean(claudeSubRoute(req, pathname, config)) && isDirectLoopback(req, config);
+}
+
+const header = (req, name) => String(req.headers[name] || "").trim();
+
+export function hintHeaders(req) {
+  return {
+    promptId: header(req, "x-claude-code-prompt-id"),
+    agentType: header(req, "x-claude-code-agent-type"),
+    requestClass: header(req, "x-claude-code-request-class"),
+  };
+}
+
+// Subagents and side requests share their session with the main thread, so each gets its own lane.
+function cacheLane(req, body) {
+  const userId = String(body.metadata?.user_id || "");
+  let session = header(req, "x-claude-code-session-id");
+  if (!session) {
+    try {
+      session = String(JSON.parse(userId).session_id || "");
+    } catch {
+      session = /session_([0-9a-f-]{36})/.exec(userId)?.[1] || "";
+    }
+  }
+  const { agentType, requestClass } = hintHeaders(req);
+  return { session, lane: header(req, "x-claude-code-agent-id") || agentType || requestClass || "main" };
+}
+
+// The offload model for this request, or "" when it must stay on the subscription.
+export function offloadTarget(req, config) {
+  const hints = config.settings?.subscriptionPassthrough?.offloadHints;
+  if (hints?.enabled !== true) return "";
+  const requestClass = String(req.headers["x-claude-code-request-class"] || "").trim();
+  if (!requestClass || requestClass === "main") return "";
+  const listed = (hints.classes || []).includes(requestClass);
+  const agent = requestClass === "subagent" && (hints.agentTypes || []).includes(String(req.headers["x-claude-code-agent-type"] || "").trim());
+  return listed || agent ? hints.targetModel || "auto" : "";
+}
+
+const TRANSLATABLE_BLOCKS = new Set(["text", "image", "document", "tool_use", "tool_result", "thinking", "redacted_thinking"]);
+
+function translatableContent(content) {
+  return !Array.isArray(content) || content.every((block) => typeof block === "string"
+    || (TRANSLATABLE_BLOCKS.has(block?.type) && (block.type !== "tool_result" || translatableContent(block.content))));
+}
+
+// Server tools, structured output and similar features only work on Anthropic. The routed pipeline would drop them
+// without an error, so those turns stay on the subscription.
+export function canOffload(body) {
+  if (!Array.isArray(body.messages) || !body.messages.every((msg) => msg && typeof msg === "object" && !Array.isArray(msg) && translatableContent(msg.content))) return false;
+  if (Array.isArray(body.tools) && body.tools.some((tool) => tool?.type && tool.type !== "custom")) return false;
+  return !(body.output_config?.format || body.output_format || body.container || body.mcp_servers?.length);
+}
+
+// Nothing that identifies the subscription may travel to another provider.
+export function offloadHeaders(headers) {
+  const next = { ...headers };
+  for (const name of Object.keys(next)) {
+    if (/^(authorization|proxy-authorization|x-api-key|x-inference-authorization|cookie|chatgpt-account-id)$/.test(name) || name.startsWith("anthropic-")) {
+      delete next[name];
+    }
+  }
+  return next;
+}
+
+export function upstreamOrigin(config) {
+  return loopbackOrigin(config.runtime?.anthropicPassthroughUrl) || ANTHROPIC_ORIGIN;
+}
+
+function upstreamHeaders(req, stream) {
+  const headers = clientHeaders(req);
+  headers["anthropic-version"] ||= "2023-06-01";
+  headers.accept ||= stream ? "text/event-stream" : "application/json";
+  return headers;
+}
+
+function responseHeaders(headers) {
+  const out = {};
+  for (const [name, value] of Object.entries(headers)) {
+    if (RESPONSE_HEADERS.has(name) || name.startsWith("anthropic-")) out[name] = value;
+  }
+  return out;
+}
+
+// The latest plan limits Anthropic reported, for the dashboard. Held in memory, so a restart never shows old numbers.
+function noteRateLimit(config, headers) {
+  const unified = Object.entries(headers).filter(([name]) => name.startsWith("anthropic-ratelimit-unified-"));
+  if (!unified.length || !config.runtime) return;
+  config.runtime.claudeRateLimit = {
+    at: Date.now(),
+    headers: Object.fromEntries(unified.map(([name, value]) => [name.slice("anthropic-ratelimit-unified-".length), String(value).slice(0, 200)])),
+  };
+}
+
+function blockText(content) {
+  if (typeof content === "string") return content;
+  return JSON.stringify(content ?? "");
+}
+
+// The loop guard reads OpenAI-shaped history. This view is for inspection only and is never sent.
+function loopView(messages) {
+  const view = [];
+  for (const msg of messages) {
+    const blocks = Array.isArray(msg?.content) ? msg.content : [];
+    if (msg?.role === "assistant") {
+      const calls = blocks.filter((block) => block?.type === "tool_use").map((block) => ({ id: block.id, name: block.name, arguments: block.input }));
+      view.push({ role: "assistant", tool_calls: calls });
+      continue;
+    }
+    const results = blocks.filter((block) => block?.type === "tool_result");
+    // Claude Code adds reminder text next to tool results, which does not start a new user turn.
+    if (results.length) for (const block of results) view.push({ role: "tool", tool_call_id: block.tool_use_id, content: blockText(block.content) });
+    else view.push({ role: msg?.role, content: "" });
+  }
+  return view;
+}
+
+export function confirmedLoop(messages, settings) {
+  if (!Array.isArray(messages)) return { blocked: false };
+  return confirmedViewLoop(loopView(messages), settings);
+}
+
+function hasReadBlob(tools) {
+  return Array.isArray(tools) && tools.some((tool) => /(^|__)read_blob$/.test(String(tool?.name || "")));
+}
+
+function trimBody(body, config) {
+  const settings = config.settings || {};
+  const compression = settings.passthroughCompression || "light";
+  if (compression === "off") return { body, tokensStripped: 0 };
+  const max = settings.singleToolMaxChars ?? 12000;
+  const trimSettings = !hasReadBlob(body.tools) && max > 0 ? { ...settings, singleToolMaxChars: Math.max(max, NO_READ_BLOB_MAX_CHARS) } : settings;
+  try {
+    return optimizeNativeAnthropicTrailing(body, trimSettings, {
+      compression,
+      blobSpilloverDir: config.runtime?.blobSpilloverDir || path.join(process.cwd(), "blobs"),
+    });
+  } catch (err) {
+    // Trimming is optional. A full disk must not fail the turn.
+    console.log(`[claude-sub] trim skipped: ${redactLogText(err.message)}`);
+    return { body, tokensStripped: 0 };
+  }
+}
+
+function record(model, usage, tokensStripped, { req, body, at } = {}) {
+  const input = usage.input_tokens || 0;
+  const cacheRead = usage.cache_read_input_tokens || 0;
+  const cacheWrite = usage.cache_creation_input_tokens || 0;
+  const output = usage.output_tokens || 0;
+  const name = redactLogText(model || "").slice(0, 200);
+  recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped });
+  if (body) {
+    recordHintTurn(hintHeaders(req), { tokens: input + cacheRead + cacheWrite + output }, at);
+    recordCacheTurn({ ...cacheLane(req, body), fingerprint: prefixFingerprint("claude-sub", body), inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
+  }
+  console.log(`[claude-sub] ${name} | in:${input + cacheRead + cacheWrite}(cached:${cacheRead}) out:${output} | trimmed:${tokensStripped} | $0.00`);
+}
+
+function sendError(res, status, type, message) {
+  if (res.destroyed) return;
+  if (res.headersSent) return res.destroy();
+  const payload = JSON.stringify({ type: "error", error: { type, message } });
+  res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "content-length": Buffer.byteLength(payload) });
+  res.end(payload);
+}
+
+function forward(req, res, config, { route, payload, stream, onDone }) {
+  const search = new URL(req.url || "/", "http://127.0.0.1").search;
+  const apiPath = route === "messages" ? "/v1/messages" : route === "count_tokens" ? "/v1/messages/count_tokens" : "/v1/models";
+  return relay(req, res, config, {
+    url: new URL(`${upstreamOrigin(config)}${apiPath}${search}`),
+    headers: upstreamHeaders(req, stream),
+    payload,
+    stream,
+    responseHeaders: (headers) => {
+      noteRateLimit(config, headers);
+      return responseHeaders(headers);
+    },
+    pickUsage: (event) => [event.message?.usage, event.usage],
+    onDone,
+    onUnreachable: (err) => sendError(res, 502, "api_error", `Could not reach Anthropic: ${redactLogText(err.code || err.message)}`),
+  });
+}
+
+// `offload(parsed, target, onUnavailable)` runs the routed pipeline and calls onUnavailable
+// instead of writing a failure, so the turn can still go to the subscription.
+export async function handleClaudeSub(req, res, config, route, { readBodyBytes, finishTooLarge, offload }) {
+  if (route === "models") return forward(req, res, config, { route });
+
+  let raw;
+  try {
+    raw = await readBodyBytes(req, Math.max(config.runtime?.maxBodyBytes || 0, MIN_BODY_BYTES));
+  } catch (err) {
+    if (err.status === 413) return finishTooLarge(req, res);
+    return sendError(res, err.status || 400, "invalid_request_error", "Could not read the request body");
+  }
+  let parsed = null;
+  const encoding = req.headers["content-encoding"];
+  if (!encoding || encoding === "identity") {
+    try {
+      parsed = JSON.parse(raw.toString("utf8"));
+    } catch {
+      // Forwarded as received so the client sees Anthropic's own error.
+    }
+  }
+  // A compressed or unreadable body goes through untouched.
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || route !== "messages") {
+    const onDone = route === "messages" ? (usage) => record("", usage, 0) : undefined;
+    return forward(req, res, config, { route, payload: raw, stream: false, onDone });
+  }
+
+  const native = () => {
+    const loop = confirmedLoop(parsed.messages, config.settings);
+    if (loop.blocked) {
+      recordLoopBlock(loadState());
+      if (parsed.stream) {
+        res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+        res.end(anthropicBlockedSse(parsed.model, loop.message));
+        return;
+      }
+      const payload = JSON.stringify(anthropicBlockedJson(parsed.model, loop.message));
+      res.writeHead(200, { "content-type": "application/json; charset=utf-8" });
+      res.end(payload);
+      return;
+    }
+    const trimmed = trimBody(parsed, config);
+    const { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
+    // Hash what Anthropic receives, which is what its cache sees.
+    const turn = { req, body: payload === raw ? parsed : trimmed.body, at: Date.now() };
+    return forward(req, res, config, {
+      route,
+      payload,
+      stream: Boolean(parsed.stream),
+      onDone: (usage) => record(parsed.model, usage, tokensStripped, turn),
+    });
+  };
+
+  const target = offloadTarget(req, config);
+  if (target && canOffload(parsed)) {
+    return offload(parsed, target, native);
+  }
+  return native();
+}

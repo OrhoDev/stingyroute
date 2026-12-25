@@ -1,9 +1,8 @@
 import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
-import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
-import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock } from "./state.js";
+import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn } from "./state.js";
 import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey, readOpenRouterModelCache } from "./config.js";
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
@@ -14,6 +13,12 @@ import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesS
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, readHookState } from "./hook.js";
+import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
+import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
+import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
+import { redactLogText } from "./redact.js";
+
+export { parseHostHeader, hostIsLocal } from "./net-guard.js";
 
 const SRC_DIR = path.dirname(fileURLToPath(import.meta.url));
 const DASHBOARD = path.join(SRC_DIR, "dashboard.html");
@@ -104,53 +109,6 @@ function originAllowed(origin, config) {
   }
 }
 
-export function parseHostHeader(hostHeader) {
-  const raw = String(hostHeader || "").trim().toLowerCase();
-  if (!raw) return "";
-  if (raw.startsWith("[")) {
-    const end = raw.indexOf("]");
-    if (end === -1) return "";
-    const rest = raw.slice(end + 1);
-    if (rest && !/^:\d+$/.test(rest)) return "";
-    return raw.slice(1, end);
-  }
-  const colon = raw.lastIndexOf(":");
-  if (colon !== -1 && raw.indexOf(":") === colon) {
-    const rest = raw.slice(colon);
-    if (!/^:\d+$/.test(rest)) return "";
-    return raw.slice(0, colon);
-  }
-  if (raw.includes(":") && !/^[0-9a-f:.]+$/.test(raw)) return "";
-  return raw;
-}
-
-export function hostIsLocal(hostHeader) {
-  const host = parseHostHeader(hostHeader);
-  if (!host) return false;
-  const mapped = host.replace(/^::ffff:/, "");
-  return host === "localhost" || host === "127.0.0.1" || host === "::1" || mapped === "127.0.0.1";
-}
-
-function remoteIsLoopback(req) {
-  const addr = String(req.socket?.remoteAddress || "").replace(/^::ffff:/, "");
-  return addr === "127.0.0.1" || addr === "::1" || addr === "localhost";
-}
-
-const FORWARDING_HEADERS = [
-  "forwarded",
-  "x-forwarded-for",
-  "x-forwarded-host",
-  "x-forwarded-proto",
-  "x-forwarded-port",
-  "x-real-ip",
-  "cf-connecting-ip",
-];
-
-function hasForwardingHeaders(req) {
-  const headers = req.headers || {};
-  return FORWARDING_HEADERS.some((name) => Object.prototype.hasOwnProperty.call(headers, name));
-}
-
 function configWriteBlocked(req, config) {
   if (config.runtime.tunnel) return "Config editor disabled while --tunnel is active";
   if (hasForwardingHeaders(req)) return "Forwarded requests cannot edit config";
@@ -165,17 +123,6 @@ function extractKey(req) {
   return "";
 }
 
-function keysMatch(provided, expected) {
-  const a = crypto.createHash("sha256").update(String(provided || "")).digest();
-  const b = crypto.createHash("sha256").update(String(expected || "")).digest();
-  return crypto.timingSafeEqual(a, b) && Boolean(expected) && Boolean(provided);
-}
-
-function bindIsLoopback(host) {
-  const value = String(host || "").trim().toLowerCase();
-  return value === "127.0.0.1" || value === "localhost" || value === "::1" || value === "[::1]";
-}
-
 function authRequired(config, pathname) {
   const key = config.runtime.proxyApiKey;
   if (!key) return false;
@@ -185,6 +132,7 @@ function authRequired(config, pathname) {
     || pathname === "/dashboard.html"
     || Boolean(STATIC_ASSETS[pathname])
     || pathname === "/health"
+    || pathname === "/api/stats"
     || pathname === "/api/balances"
   )) return true;
   if (!bindIsLoopback(config.runtime.host) && (
@@ -192,6 +140,7 @@ function authRequired(config, pathname) {
     || pathname === "/dashboard.html"
     || Boolean(STATIC_ASSETS[pathname])
     || pathname === "/health"
+    || pathname === "/api/stats"
     || pathname === "/api/balances"
     || pathname.startsWith("/api/")
     || pathname === "/dashboard/cooldowns/reset"
@@ -220,7 +169,11 @@ function normalizedProfilePathAllowed(pathname) {
   return scopedApiPath(match[2] || "/");
 }
 
-function readBody(req, limit) {
+async function readBody(req, limit) {
+  return (await readBodyBytes(req, limit)).toString("utf8");
+}
+
+function readBodyBytes(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -237,7 +190,7 @@ function readBody(req, limit) {
       chunks.push(chunk);
     });
     req.on("end", () => {
-      if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"));
+      if (!tooLarge) resolve(Buffer.concat(chunks));
     });
     req.on("error", (err) => {
       if (!tooLarge) reject(err);
@@ -252,9 +205,9 @@ function logLine(entry) {
   const saved = raw ? Math.max(0, Math.round((1 - forwarded / raw) * 100)) : 0;
   const cached = usage.cached || 0;
   const route = Array.isArray(entry.route) && entry.route.length > 1 ? entry.route.join(" -> ") : entry.provider.id;
-  console.log(
+  console.log(redactLogText(
     `[${entry.agent}/${entry.profileName}] ${route}/${entry.provider.model} | in:${usage.prompt || forwarded}(cached:${cached}) out:${usage.completion || 0} | saved:${saved}% | ${formatUsd(entry.costUsd)} (shadow:${formatUsd(entry.shadowUsd)})`,
-  );
+  ));
 }
 
 function formatUsd(value) {
@@ -312,6 +265,13 @@ function healthPayload(config) {
   snap.nearCliff = Boolean(snap.recent?.[0]?.nearCliff);
   snap.maxRequestCostUsd = config.settings?.maxRequestCostUsd ?? null;
   snap.globalFreeTierMode = config.settings?.globalFreeTierMode || "profile";
+  const sub = config.settings?.subscriptionPassthrough;
+  snap.subscription = {
+    claude: sub?.claude === true,
+    codex: sub?.codex === true,
+    offload: sub?.offloadHints?.enabled === true,
+  };
+  snap.claudeRateLimit = config.runtime.claudeRateLimit || null;
   snap.imageCacheSize = imageCacheSize();
   snap.totals.imageCacheSize = snap.imageCacheSize;
   return snap;
@@ -374,29 +334,33 @@ function scopedPath(pathname, config) {
   return { pathname: rest, profile };
 }
 
-async function handleChat(req, res, config, { anthropic }) {
+// `parsed`, `headers` and `onUnavailable` are used for offloaded subscription turns: the body is already
+// read, the headers carry no subscription credential, and a failure goes to onUnavailable unwritten.
+async function handleChat(req, res, config, { anthropic, parsed: preParsed, headers = req.headers, responseModel, onUnavailable }) {
   const abort = new AbortController();
   const onClose = () => {
     if (!res.writableEnded) abort.abort();
   };
   req.on("aborted", onClose);
   res.on("close", onClose);
-  let raw;
-  try {
-    raw = await readBody(req, config.runtime.maxBodyBytes);
-  } catch (err) {
-    if (err.status === 413) {
-      finishTooLarge(req, res);
+  let parsed = preParsed;
+  if (!parsed) {
+    let raw;
+    try {
+      raw = await readBody(req, config.runtime.maxBodyBytes);
+    } catch (err) {
+      if (err.status === 413) {
+        finishTooLarge(req, res);
+        return;
+      }
+      json(res, err.status || 400, { error: { message: err.message } });
       return;
     }
-    json(res, err.status || 400, { error: { message: err.message } });
-    return;
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(raw || "{}");
-  } catch {
-    return json(res, 400, { error: { message: "Malformed JSON body" } });
+    try {
+      parsed = JSON.parse(raw || "{}");
+    } catch {
+      return json(res, 400, { error: { message: "Malformed JSON body" } });
+    }
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return json(res, 400, { error: { message: "Request body must be a JSON object" } });
@@ -405,16 +369,19 @@ async function handleChat(req, res, config, { anthropic }) {
     return json(res, 400, { error: { message: "messages must be an array of objects" } });
   }
 
-  if (anthropic) req.headers["x-stingy-anthropic-error"] = "1";
+  if (anthropic) headers["x-stingy-anthropic-error"] = "1";
   let openaiBody;
   try {
     openaiBody = anthropic ? anthropicRequestToOpenAI(parsed) : parsed;
   } catch (err) {
+    if (onUnavailable) return onUnavailable();
     const status = err.status || 400;
     return json(res, status, { type: "error", error: { type: anthropicErrorType(status), message: err.message } });
   }
   const stream = Boolean(parsed.stream);
   const history = checkHistoryLoop(openaiBody.messages, config.settings);
+  // This check ignores tool results. The subscription path also compares those before it blocks a turn.
+  if (history.blocked && onUnavailable) return onUnavailable();
   if (history.blocked) {
     recordLoopBlock(loadState());
     if (anthropic && stream) {
@@ -431,9 +398,20 @@ async function handleChat(req, res, config, { anthropic }) {
     return json(res, 200, openaiBlockedJson(openaiBody.model, history.message));
   }
 
+  const replyModel = responseModel || parsed.model;
   let result;
+  // The subscription turn can run for minutes, so do not hold the paid budget for it.
+  const fallBack = () => {
+    result?.releaseBudget?.();
+    return onUnavailable();
+  };
   try {
-  result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
+  try {
+    result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal });
+  } catch (err) {
+    if (onUnavailable && !abort.signal.aborted) return fallBack();
+    throw err;
+  }
   // routeChat records spend for any upstream attempt, including client aborts.
   // A fully buffered stream is only accounted below, so account it here if the client already left.
   if (abort.signal.aborted) {
@@ -444,6 +422,7 @@ async function handleChat(req, res, config, { anthropic }) {
   }
   if (!result.stream) {
     if (result.status !== 200) {
+      if (onUnavailable) return fallBack();
       if (result.status === 429) {
         const agent = result.agent || "default";
         const profileName = result.profileName || "auto";
@@ -458,6 +437,7 @@ async function handleChat(req, res, config, { anthropic }) {
       return json(res, result.status, result.json);
     }
     const loop = checkResponseLoop(openaiBody.messages, result.json, config.settings);
+    if (loop.blocked && onUnavailable) return fallBack();
     if (loop.blocked) {
       recordLoopBlock(loadState());
       if (anthropic && stream) {
@@ -481,7 +461,7 @@ async function handleChat(req, res, config, { anthropic }) {
         costSource: result.costSource || "estimated",
       };
     }
-    if (anthropic) return json(res, 200, openaiResponseToAnthropic(result.json, parsed.model));
+    if (anthropic) return json(res, 200, openaiResponseToAnthropic(result.json, replyModel));
     return json(res, 200, result.json);
   }
 
@@ -495,6 +475,7 @@ async function handleChat(req, res, config, { anthropic }) {
         else res.end();
         return;
       }
+      if (onUnavailable) return fallBack();
       if (anthropic) {
         res.writeHead(502, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         res.end(anthropicErrorSse(err.message || "upstream stream failed", 502));
@@ -509,6 +490,7 @@ async function handleChat(req, res, config, { anthropic }) {
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
+  if (loop.blocked && onUnavailable) return fallBack();
   if (loop.blocked) {
     recordLoopBlock(loadState());
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -523,7 +505,7 @@ async function handleChat(req, res, config, { anthropic }) {
   }
 
   if (anthropic) {
-    res.end(openaiJsonToAnthropicSse(openaiResponseToAnthropic(assembled, parsed.model)));
+    res.end(openaiJsonToAnthropicSse(openaiResponseToAnthropic(assembled, replyModel)));
     return;
   }
 
@@ -673,6 +655,30 @@ async function handleResponses(req, res, config) {
   }
 }
 
+// Runs one Claude Code side request on StingyRoute's own providers instead of the subscription.
+async function offloadClaudeTurn(req, res, config, parsed, target, onUnavailable) {
+  const headers = offloadHeaders(req.headers);
+  if (Object.hasOwn(config.profiles || {}, target)) headers["x-stingy-profile"] = target;
+  else delete headers["x-stingy-profile"];
+  let fellBack = false;
+  await handleChat(req, res, config, {
+    anthropic: true,
+    parsed: { ...parsed, model: target },
+    headers,
+    responseModel: parsed.model,
+    onUnavailable: () => {
+      fellBack = true;
+      console.log("[claude-sub] offload unavailable, using the subscription");
+      return onUnavailable();
+    },
+  });
+  if (!fellBack && res.statusCode === 200) {
+    const tokens = estimateInputTokens(parsed);
+    recordSubscriptionOffload(loadState(), tokens);
+    recordHintTurn(hintHeaders(req), { tokens, offloaded: true });
+  }
+}
+
 export function createProxyServer(config) {
   const server = http.createServer(async (req, res) => {
     server.activeRequests = (server.activeRequests || 0) + 1;
@@ -710,6 +716,32 @@ async function handleProxyRequest(req, res, config) {
       if (!config.runtime.tunnel && bindIsLoopback(config.runtime.host) && !hostIsLocal(req.headers.host)) {
         return json(res, 403, { error: { message: "Forbidden host" } });
       }
+      // Claude Code probes the gateway before it has sent any credential.
+      if (req.method === "HEAD" && pathname === "/api/hello" && claudeSubEnabled(config) && isDirectLoopback(req, config)) {
+        res.writeHead(204, securityHeaders());
+        res.end();
+        return;
+      }
+      // Subscription traffic is handled here and never reaches the routes below, which spend API keys.
+      // Profile-scoped paths ask for routing, so they keep the normal key check.
+      const subRoute = scoped.profile ? "" : claudeSubRoute(req, pathname, config);
+      if (subRoute) {
+        if (!isDirectLoopback(req, config)) {
+          return json(res, 403, { type: "error", error: { type: "permission_error", message: "Subscription passthrough is local-only" } });
+        }
+        return await handleClaudeSub(req, res, config, subRoute, {
+          readBodyBytes,
+          finishTooLarge,
+          offload: (parsed, target, onUnavailable) => offloadClaudeTurn(req, res, config, parsed, target, onUnavailable),
+        });
+      }
+      const codexRoute = scoped.profile ? "" : codexSubRoute(req, pathname, config);
+      if (codexRoute) {
+        if (!isDirectLoopback(req, config)) {
+          return json(res, 403, { error: { type: "permission_error", message: "Subscription passthrough is local-only" } });
+        }
+        return await handleCodexSub(req, res, config, codexRoute, { readBodyBytes, finishTooLarge });
+      }
       if (authRequired(config, pathname) && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
         return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
       }
@@ -719,7 +751,7 @@ async function handleProxyRequest(req, res, config) {
         }
       }
 
-      if (req.method === "GET" && pathname === "/health") {
+      if (req.method === "GET" && (pathname === "/health" || pathname === "/api/stats")) {
         return json(res, 200, healthPayload(config));
       }
       if (req.method === "GET" && pathname === "/api/balances") {
@@ -866,7 +898,7 @@ async function handleProxyRequest(req, res, config) {
       }
       json(res, 404, { error: { message: "Not found" } });
     } catch (err) {
-      if (!res.headersSent) json(res, 500, { error: { message: err.message || "internal error" } });
+      if (!res.headersSent) json(res, 500, { error: { message: redactLogText(err.message || "internal error") } });
       else res.end();
     }
   }

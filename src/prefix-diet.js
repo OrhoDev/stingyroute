@@ -2,6 +2,12 @@ function estimateTokensFromText(text) {
   return Math.ceil(String(text || "").length / 3);
 }
 
+// Cutting between the two halves of an emoji leaves a lone surrogate, which providers reject as invalid JSON.
+export function sliceText(text, max) {
+  const end = /[\uD800-\uDBFF]/.test(text.charAt(max - 1)) && /[\uDC00-\uDFFF]/.test(text.charAt(max)) ? max - 1 : max;
+  return text.slice(0, end);
+}
+
 const METADATA_KEYS = new Set(["$schema", "$comment", "$id", "title", "examples"]);
 const SCHEMA_MAP_KEYS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
 const SCHEMA_VALUE_KEYS = new Set(["default", "const", "enum", "examples"]);
@@ -101,7 +107,7 @@ export function pruneToolsDynamically(tools, profile, provider, messages) {
 function trimDescription(text, max) {
   const value = String(text || "");
   if (!max || value.length <= max) return value;
-  const sliced = value.slice(0, max);
+  const sliced = sliceText(value, max);
   const cut = sliced.replace(/\s+\S*$/, "");
   return `${(cut || sliced).trim()}…`;
 }

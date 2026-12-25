@@ -4,6 +4,7 @@ const SECRET_PATTERNS = [
   /(?<![A-Za-z0-9_-])sk-[A-Za-z0-9_-]{16,}/g,
   /(?<![A-Za-z0-9_-])gsk_[A-Za-z0-9]{16,}/g,
   /(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{30,}/g,
+  /(?<![A-Za-z0-9_-])sr_[0-9a-f]{32}(?![A-Za-z0-9])/g,
   /(?<![A-Za-z0-9_-])vaaya_sk_[A-Za-z0-9_-]{12,}/g,
   /(?<![A-Za-z0-9_-])gh[pousr]_[A-Za-z0-9]{20,}/g,
   /(?<![A-Za-z0-9_-])AKIA[0-9A-Z]{16}(?![A-Za-z0-9])/g,
@@ -26,4 +27,11 @@ export function redactSecrets(text) {
   }
   AWS_SECRET.lastIndex = 0;
   return out.replace(AWS_SECRET, "$1[REDACTED_SECRET]");
+}
+
+// Logs and error messages never need a token, so scrub any bearer value, however short.
+export function redactLogText(text) {
+  return redactSecrets(text)
+    .replace(/\bBearer\s+(?!\[REDACTED)[^\s"',;]+/gi, "Bearer [REDACTED_SECRET]")
+    .replace(/sk-ant-oat[A-Za-z0-9_-]*/g, "[REDACTED_SECRET]");
 }
