@@ -132,6 +132,59 @@ describe("wrapper helpers", () => {
   });
 });
 
+// net.Server has no closeAllConnections, and close() waits for every open socket.
+async function listenTracked(server) {
+  const sockets = new Set();
+  server.on("connection", (socket) => {
+    sockets.add(socket);
+    socket.on("close", () => sockets.delete(socket));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return () => new Promise((resolve) => {
+    server.close(resolve);
+    for (const socket of sockets) socket.destroy();
+  });
+}
+
+describe("health probe", () => {
+  const probe = async (server, timeoutMs) => {
+    const close = await listenTracked(server);
+    try {
+      return await probeHealth(server.address().port, "sr_test", timeoutMs);
+    } finally {
+      await close();
+    }
+  };
+  const healthy = JSON.stringify({ ok: true, totals: {}, quotas: {} });
+
+  it("settles for every way a port can answer", async () => {
+    assert.equal(await probe(http.createServer((req, res) => res.end(healthy))), "up");
+    assert.equal(await probe(http.createServer((req, res) => {
+      if (req.headers.authorization !== "Bearer sr_test") res.writeHead(401);
+      res.end(healthy);
+    })), "up");
+    assert.equal(await probe(http.createServer((req, res) => res.writeHead(302, { location: "/x" }).end())), "foreign");
+    assert.equal(await probe(http.createServer((req, res) => res.write("{")), 200), "foreign");
+    assert.equal(await probe(net.createServer((socket) => socket.on("error", () => {}).end("SSH-2.0-x\r\n"))), "foreign");
+    assert.equal(await probe(net.createServer((socket) => socket.destroy())), "down");
+    assert.equal(await probe(http.createServer(() => {}), 200), "down");
+    assert.equal(await probeHealth(await freePort(), "sr_test"), "down");
+  });
+
+  it("keeps the process alive until a dropped connection is reported", async () => {
+    const blocker = net.createServer((socket) => socket.destroy());
+    const close = await listenTracked(blocker);
+    const file = new URL("../src/wrapper.js", import.meta.url).href;
+    const code = `const { probeHealth } = await import(${JSON.stringify(file)}); process.exit((await probeHealth(${blocker.address().port}, "")) === "down" ? 0 : 1);`;
+    const run = () => new Promise((resolve) => spawn(process.execPath, ["--input-type=module", "-e", code]).on("exit", resolve));
+    try {
+      assert.deepEqual(await Promise.all([run(), run(), run(), run()]), [0, 0, 0, 0]);
+    } finally {
+      await close();
+    }
+  });
+});
+
 describe("wrapper commands", () => {
   let root;
   let home;
