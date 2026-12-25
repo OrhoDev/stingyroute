@@ -65,6 +65,12 @@ const EMPTY = () => ({
     codexSubTokensStripped: 0,
     subOffloadedCount: 0,
     subOffloadedTokens: 0,
+    strippedSavedUsd: 0,
+    strippedPricedTokens: 0,
+    offloadedTokens: 0,
+    offloadedSavedUsd: 0,
+    subCacheSavedUsd: 0,
+    subCachePricedTokens: 0,
   },
   prefixAnatomy: null,
   days: {},
@@ -623,6 +629,12 @@ function safeSpendUsd(value) {
   return n;
 }
 
+function addSavings(totals, savings) {
+  for (const name of ["strippedSavedUsd", "strippedPricedTokens", "offloadedTokens", "offloadedSavedUsd", "subCacheSavedUsd", "subCachePricedTokens"]) {
+    totals[name] = (totals[name] || 0) + (savings?.[name] || 0);
+  }
+}
+
 function addSpend(state, entry, now) {
   const totals = state.totals;
   const cost = safeSpendUsd(entry.costUsd);
@@ -728,6 +740,7 @@ export function recordCompletion(state, entry, now = new Date()) {
   totals.narrationTrimmedTokens = (totals.narrationTrimmedTokens || 0) + (entry.narrationTrimmedTokens || 0);
   if (entry.prefixAnatomy) state.prefixAnatomy = entry.prefixAnatomy;
   addSpend(state, entry, now);
+  addSavings(totals, entry.savings);
   totals.shadowBillUsd += entry.shadowUsd || 0;
   dayBucket(state, now).shadowBillUsd += entry.shadowUsd || 0;
   const recentAt = now.toISOString();
@@ -821,6 +834,7 @@ export function recordSubscriptionTurn(state, entry, now = new Date()) {
   add("CacheWriteTokens", entry.cacheWriteTokens);
   add("OutputTokens", entry.outputTokens);
   add("TokensStripped", entry.tokensStripped);
+  addSavings(totals, entry.savings);
   const prompt = (entry.inputTokens || 0) + (entry.cacheReadTokens || 0) + (entry.cacheWriteTokens || 0);
   pushRecent(state, {
     at: now.toISOString(),

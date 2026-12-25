@@ -7,6 +7,7 @@ import { openaiBlockedJson } from "./loop-guard.js";
 import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
+import { fallbackPrice, subscriptionSavings } from "./pricing.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
 
 const CHATGPT_ORIGIN = "https://chatgpt.com";
@@ -132,7 +133,7 @@ function trimBody(body, config) {
   }
 }
 
-function record(model, usage, tokensStripped, { req, body, at } = {}) {
+function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
   const total = usage.input_tokens || 0;
   const cacheRead = usage.input_tokens_details?.cached_tokens || 0;
   const cacheWrite = usage.input_tokens_details?.cache_write_tokens || 0;
@@ -140,7 +141,7 @@ function record(model, usage, tokensStripped, { req, body, at } = {}) {
   const name = redactLogText(model || "").slice(0, 200);
   // OpenAI's input_tokens includes the cached and written tokens. State keeps the three apart.
   const uncached = Math.max(0, total - cacheRead - cacheWrite);
-  recordSubscriptionTurn(loadState(), { mode: "codex-sub", model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped });
+  recordSubscriptionTurn(loadState(), { mode: "codex-sub", model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
   if (body) {
     const session = String(body.prompt_cache_key || req.headers.session_id || req.headers["session-id"] || "");
     recordCacheTurn({ session, fingerprint: prefixFingerprint("codex-sub", body), inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
@@ -191,7 +192,7 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   }
   // A compressed or unreadable body goes through untouched.
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage) => record("", usage, 0) });
+    return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage) => record(config, "", usage, 0) });
   }
 
   const loop = confirmedCodexLoop(parsed.input, config.settings);
@@ -215,6 +216,6 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
     route,
     payload,
     stream: Boolean(parsed.stream),
-    onDone: (usage) => record(parsed.model, usage, tokensStripped, turn),
+    onDone: (usage) => record(config, parsed.model, usage, tokensStripped, turn),
   });
 }

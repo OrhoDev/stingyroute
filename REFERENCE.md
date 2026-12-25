@@ -108,10 +108,18 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 ### Cache Bust X-Ray and subagent grouping (subscription passthrough)
 
-- `GET /api/stats` returns the same payload as `/health`, including `cacheBusts` and `subagents`. Both are held in memory and reset on restart.
+- `cacheBusts` and `subagents` are part of the `/api/stats` payload. Both are held in memory and reset on restart.
 - A turn is a bust when it reads at least 1,024 tokens and 20% less from cache than the previous turn of that conversation read plus wrote.
 - Reasons, first match wins: `model_changed`, `tools_changed`, `system_changed`, `prefix_mutated`, `ttl_expired` (gap over 5m, or 1h when the request asks for `ttl: "1h"`; 10m for Codex), else `unknown`.
 - `subagents` groups Claude Code turns by `x-claude-code-prompt-id` and `x-claude-code-agent-type`. Routed API requests are not covered by either view.
+
+### Savings figures and the pace meter
+
+- `GET /api/stats` returns the `/health` payload, including `savings` and `pace`.
+- `savings.netSaved` is tokens StingyRoute stripped plus input tokens it moved to a free or cheaper tier. `savings.cachePreserved` is provider cache reads, which are not StingyRoute compression.
+- Dollar values are estimates at API list price (`src/pricing.js`, or prices in `providers.json`). Unknown models use `shadowBillInputPer1M` / `shadowBillOutputPer1M`. Offload savings are counted only from this version on.
+- `pace` covers the Claude 5h and 7d windows from the last `anthropic-ratelimit-unified-*` headers. It is empty after a restart until Claude answers a turn.
+- `settings.subscriptionPassthrough.autoOffloadAtUtilization` (above 0, at most 1; default `null`, off) offloads the turns named by `offloadHints.classes` and `agentTypes` once 5h utilization reaches it, even with `offloadHints.enabled` false. It needs `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`. The offload target may be a paid provider if your waterfall has one.
 
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 

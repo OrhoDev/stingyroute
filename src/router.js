@@ -1,3 +1,4 @@
+import { fallbackPrice, normalizeModel, priceFor, routedSavings } from "./pricing.js";
 import { resolveApiKey, apiKeyFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
 import { redactLogText } from "./redact.js";
 import { missingFilteredTool } from "./prefix-diet.js";
@@ -464,6 +465,25 @@ export function resolveCost(provider, usage = {}, config) {
 
 export function computeCost(provider, usage, config) {
   return resolveCost(provider, usage, config).costUsd;
+}
+
+// Dollar value of what this request saved, for the dashboard. The client's requested model is the baseline.
+function requestSavings(config, { provider, requestedModel, offloaded, rawTokens, forwardedTokens, completionTokens, costUsd }) {
+  const fallback = fallbackPrice(config.runtime);
+  const own = pricingProvider(provider, config);
+  const ownInput = Number(own.inputCostPer1M || 0);
+  return routedSavings({
+    rawTokens,
+    forwardedTokens,
+    completionTokens,
+    costUsd,
+    isFree: requestUsesFreeModel(provider, config),
+    offloaded,
+    switched: normalizeModel(requestedModel) !== normalizeModel(provider.model),
+    baseline: priceFor(requestedModel, config.providers),
+    served: { input: ownInput, output: Number(own.outputCostPer1M || 0) },
+    fallback,
+  });
 }
 
 export function computeShadow(runtime, rawTokens, outputTokens) {
@@ -969,6 +989,9 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
   const anthropicError = String(headers?.["x-stingy-anthropic-error"] || "") === "1";
   const routeOptions = { isSidecar: sidecar, parentRoutingMode };
   const routeInfo = resolveRoute(config, body, headers);
+  // Set by the server when it moves a subscription turn here, so the original model stays the baseline.
+  const offloaded = Boolean(headers?.["x-stingy-baseline-model"]);
+  const requestedModel = String(headers?.["x-stingy-baseline-model"] || body?.model || "");
   if (routeInfo.error) {
     const shaped = anthropicError ? unknownModelError(routeInfo.rawModel, true) : routeInfo.error;
     return { ...shaped, agent: resolveAgent(headers), profileName: "auto" };
@@ -1298,6 +1321,8 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         agent,
         optimized,
         rawEstimate,
+        requestedModel,
+        offloaded,
         estimated,
         contentType: "text/event-stream",
           sseText,
@@ -1434,6 +1459,16 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         prefixAnatomy: optimized.prefixAnatomy || null,
         cacheSkipReason: optimized.cacheSkipReason || "",
         cacheWriteTokens: usage.cacheWrite || 0,
+        // The vision sidecar is an extra internal call, so it saves nothing.
+        savings: isSidecar ? null : requestSavings(config, {
+          provider,
+          requestedModel,
+          offloaded,
+          rawTokens: optimized.rawTokens,
+          forwardedTokens: optimized.forwardedTokens,
+          completionTokens: usage.completion,
+          costUsd,
+        }),
         cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
         cacheWritePremiumUsd: roi.cacheWritePremiumUsd,
         netCacheRoiUsd: roi.netCacheRoiUsd,
@@ -1612,6 +1647,15 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     prefixAnatomy: result.optimized.prefixAnatomy || null,
     cacheSkipReason: result.optimized.cacheSkipReason || "",
     cacheWriteTokens: parsed.cacheWrite || 0,
+    savings: requestSavings(config, {
+      provider: result.provider,
+      requestedModel: result.requestedModel,
+      offloaded: result.offloaded,
+      rawTokens: result.optimized.rawTokens,
+      forwardedTokens: result.optimized.forwardedTokens,
+      completionTokens: parsed.completion,
+      costUsd,
+    }),
     cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
     cacheWritePremiumUsd: roi.cacheWritePremiumUsd,
     netCacheRoiUsd: roi.netCacheRoiUsd,
