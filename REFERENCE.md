@@ -119,7 +119,7 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - `savings.netSaved` is tokens StingyRoute stripped plus input tokens it moved to a free or cheaper tier. `savings.cachePreserved` is provider cache reads, which are not StingyRoute compression.
 - Dollar values are estimates at API list price (`src/pricing.js`, or prices in `providers.json`). Unknown models use `shadowBillInputPer1M` / `shadowBillOutputPer1M`. Offload savings are counted only from this version on.
 - `pace` covers the Claude 5h and 7d windows from the last `anthropic-ratelimit-unified-*` headers. It is empty after a restart until Claude answers a turn.
-- `settings.subscriptionPassthrough.autoOffloadAtUtilization` (above 0, at most 1; default `null`, off) offloads the turns named by `offloadHints.classes` and `agentTypes` once 5h utilization reaches it, even with `offloadHints.enabled` false. It needs `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`. The offload target may be a paid provider if your waterfall has one.
+- `settings.subscriptionPassthrough.autoOffloadAtUtilization` (above 0, at most 1; default `null`, off) offloads the turns named by `offloadHints.classes` and `agentTypes` once 5h utilization reaches it, even with `offloadHints.enabled` false. Turns with deferred tools (Claude Code tool search) are never offloaded. It needs `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`. The offload target may be a paid provider if your waterfall has one.
 
 ### Wrapper commands and the compaction guard
 
@@ -135,7 +135,7 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - `trimNativeText` is a function of the output text, tool name, settings and compression level only. The same input gives the same bytes on every turn, wherever the message sits.
 - File-read tools, unified diffs and unnamed tools are not rewritten. Only the size cap applies to them.
 - Other outputs lose ANSI codes and repeated log lines. Above 1,500 characters: runs of 5 or more passing test lines or build/install lines become a count, and `\r` progress frames resolve to the last one. `aggressive` also strips trailing spaces and extra blank lines.
-- JSON arrays of 12 or more objects above 3,000 characters keep the first 3, the last 2 and any item mentioning error, warn, fail or exception, with `{"_omitted": N}` in the gaps. Applied only if at least 30% smaller.
+- JSON arrays of 12 or more objects above 3,000 characters keep the first 3, the last 2 and any item mentioning error, warn, fail or exception, with `{"_omitted": N}` in the gaps. Applied only if at least 30% smaller, and never to the output of a shell or code runner, which may be a file.
 - The result is never empty and never longer than the input. `singleToolMaxChars` (default 12000) truncates and saves the full text as a blob. `passthroughCompression: "off"` disables all of it.
 
 ### Turn-0 prefix tax and session leaderboard
@@ -174,7 +174,7 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 | `maxPings` | `11` | Pings per idle period, about 50 minutes. |
 | `adaptiveTtl` | `true` | After a cache expires during a pause over 5 minutes, use `ttl: "1h"` for the rest of that session. 1h writes cost more. Only covers traffic switched on above. |
 
-- A ping replays the last cache-marked request with `max_tokens: 1` and no streaming. It is billed: API-key pings count toward the daily budget and stop when it is spent.
+- A ping replays the last cache-marked request with `max_tokens: 1` and no streaming. It is billed: API-key pings count toward the daily budget and stop when the next one would pass it. A ping waits while a paid request is in flight, and a cancelled ping is charged at its estimated cost.
 - A thread stops pinging on the first HTTP or network error, a ping that reads nothing from cache, or `maxPings`. A new turn cancels the pending ping.
 - Not pinged: requests with only `1h` markers, `thinking.type: "enabled"` (a thinking budget cannot fit in 1 token), auxiliary and compaction calls.
 - While a ping is pending, that request and its auth header are held in memory (16 threads, 64 MB at most). They are never logged or written to disk.

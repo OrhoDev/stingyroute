@@ -5,6 +5,7 @@ import { touchStaticPrefix, markStaticPrefixEnabled } from "./state.js";
 import { applyVisionOffload } from "./image-cache.js";
 import { shouldRunMemorySweep, sweepWorkingMemory } from "./memory-sweep.js";
 import { writeBlob } from "./blobs.js";
+import { isFileReadCall } from "./loop-guard.js";
 import {
   applySchemaDiet,
   buildPrefixAnatomy,
@@ -1062,7 +1063,8 @@ function resolveProgressFrames(text) {
   return text
     .split("\n")
     .map((line) => {
-      const body = line.replace(/\r+$/, "");
+      // The lookbehind tries each run of \r once, so long runs stay linear.
+      const body = line.replace(/(?<!\r)\r+$/, "");
       if (!body.includes("\r")) return line;
       return `${body.slice(body.lastIndexOf("\r") + 1)}${line.endsWith("\r") ? "\r" : ""}`;
     })
@@ -1124,11 +1126,14 @@ function sampleJsonArray(text, items) {
   return next.length <= text.length * JSON_ARRAY_MAX_RATIO ? next : text;
 }
 
+// Tools that run commands or code. Their output may be a file printed by any means, such as cat, jq, or a script.
+const RUNNER_TOOL = /bash|shell|terminal|\b(?:pwsh|cmd|command|exec|stdin|console|process|python|repl|code|script)\b/i;
+
 // Lossless-enough cleanup for tool output that is neither a file read nor a diff.
-function compressNativeOutput(text, compression) {
+function compressNativeOutput(text, compression, toolName) {
   const large = text.length > CONTENT_AWARE_MIN_CHARS;
   const items = large ? parseLargeObjectArray(text) : null;
-  if (items) {
+  if (items && !RUNNER_TOOL.test(toolNameWords(toolName))) {
     const sampled = sampleJsonArray(text, items);
     if (sampled !== text) return sampled;
   }
@@ -1143,15 +1148,16 @@ function compressNativeOutput(text, compression) {
 }
 
 // Same-protocol trimmers. Clients resend the whole history, so every tool output is trimmed on every turn, wherever
-// it sits relative to cache breakpoints. The result depends only on the output, its tool name, and the settings,
+// it sits relative to cache breakpoints. The result depends only on the output, its tool call, and the settings,
 // which keeps the bytes a provider cached on one turn identical on the next.
-function trimNativeText(text, toolName, settings, runtime) {
+function trimNativeText(text, call, settings, runtime) {
   const compression = runtime.compression || "aggressive";
   if (compression === "off") return text;
   let next = text;
   // File contents and diffs must stay exact for later edits, and an unknown tool may have read a file.
-  if (toolName && classifyContentKind(toolName) !== "file" && !isUnifiedDiff(text)) {
-    next = compressNativeOutput(text, compression);
+  const toolName = call?.name;
+  if (toolName && classifyContentKind(toolName) !== "file" && !isFileReadCall(call) && !isUnifiedDiff(text)) {
+    next = compressNativeOutput(text, compression, toolName);
   }
   // Anthropic rejects an empty text block, so output that is only escape codes stays as it was.
   if (!next.trim() || next.length > text.length) next = text;
@@ -1190,16 +1196,16 @@ function nativeResult(input, body) {
 export function optimizeNativeAnthropicTrailing(body, settings = {}, runtime = {}) {
   const messages = body?.messages;
   if (!Array.isArray(messages)) return nativeResult(body, body);
-  const names = new Map();
+  const calls = new Map();
   let changed = false;
   const next = messages.map((msg) => {
     if (!Array.isArray(msg?.content)) return msg;
-    for (const block of msg.content) if (block?.type === "tool_use") names.set(block.id, block.name);
+    for (const block of msg.content) if (block?.type === "tool_use") calls.set(block.id, { name: block.name, arguments: block.input });
     if (msg.role !== "user") return msg;
     let touched = false;
     const content = msg.content.map((block) => {
       if (block?.type !== "tool_result") return block;
-      const trimmed = trimNativeContent(block.content, (text) => trimNativeText(text, names.get(block.tool_use_id), settings, runtime));
+      const trimmed = trimNativeContent(block.content, (text) => trimNativeText(text, calls.get(block.tool_use_id), settings, runtime));
       if (trimmed === block.content) return block;
       touched = true;
       return { ...block, content: trimmed };
@@ -1214,12 +1220,12 @@ export function optimizeNativeAnthropicTrailing(body, settings = {}, runtime = {
 export function optimizeNativeResponsesTrailing(body, settings = {}, runtime = {}) {
   const input = body?.input;
   if (!Array.isArray(input)) return nativeResult(body, body);
-  const names = new Map();
+  const calls = new Map();
   let changed = false;
   const next = input.map((item) => {
-    if (item?.type === "function_call" || item?.type === "custom_tool_call") names.set(item.call_id, item.name);
+    if (item?.type === "function_call" || item?.type === "custom_tool_call") calls.set(item.call_id, { name: item.name, arguments: item.arguments ?? item.input });
     if (item?.type !== "function_call_output" && item?.type !== "custom_tool_call_output") return item;
-    const output = trimNativeContent(item.output, (text) => trimNativeText(text, names.get(item.call_id), settings, runtime));
+    const output = trimNativeContent(item.output, (text) => trimNativeText(text, calls.get(item.call_id), settings, runtime));
     if (output === item.output) return item;
     changed = true;
     return { ...item, output };

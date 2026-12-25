@@ -32,6 +32,12 @@ function pinned(key, name, value, now = Date.now()) {
   return entry.values[name];
 }
 
+// Whether outputs may be cut to the size that relies on read_blob. An MCP server that connects late must not re-trim
+// outputs the provider already cached. If the tool goes away, the larger size applies at once, so nothing is lost.
+export function readBlobUsable(body, headers, available) {
+  return pinned(conversationKey(body, headers), "readBlob", available) && available;
+}
+
 // Text only, so a moved cache marker or a string turned into a text block keeps the same key.
 function contentKey(content) {
   if (typeof content === "string") return content;
@@ -120,10 +126,14 @@ export function trackCacheKeyRequest(cacheKey, now = Date.now()) {
   return times.length;
 }
 
-// Sorts by name. A cache_control marker stays at its position, so it still covers the same number of tools.
+// Sorts by name. Deferred tools only trade places with each other, because they are outside the cached prefix and
+// cannot carry a marker. A cache_control marker stays at its position, so it still covers the same number of tools.
 export function sortTools(tools) {
   const marks = tools.map((tool) => tool?.cache_control);
-  const sorted = [...tools].sort(compareToolNames);
+  const deferred = (tool) => tool?.defer_loading === true;
+  const loaded = tools.filter((tool) => !deferred(tool)).sort(compareToolNames);
+  const later = tools.filter(deferred).sort(compareToolNames);
+  const sorted = tools.map((tool) => (deferred(tool) ? later : loaded).shift());
   if (sorted.every((tool, i) => tool === tools[i])) return tools;
   if (!marks.some(Boolean)) return sorted;
   return sorted.map((tool, i) => {

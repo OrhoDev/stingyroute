@@ -4,7 +4,6 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isOpenRouterUrl } from "./adapters/http.js";
-import { DEFAULT_CACHE_KEEP_WARM, normalizeCacheKeepWarm } from "./cache-keep-warm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -18,6 +17,37 @@ export const DEFAULT_CACHE_BOOSTERS = Object.freeze({
   injectPromptCacheKey: true,
   injectPromptCacheKeyPassthrough: false,
 });
+
+export const DEFAULT_CACHE_KEEP_WARM = Object.freeze({
+  // API-key traffic on /v1/messages.
+  enabled: false,
+  // Claude subscription passthrough (OAuth). Pings count against plan limits, so it is a separate opt-in.
+  subscription: false,
+  intervalMs: 270_000,
+  maxPings: 11,
+  // Only applies to traffic that one of the two switches above covers.
+  adaptiveTtl: true,
+});
+
+export function normalizeCacheKeepWarm(value) {
+  const label = "settings.cacheKeepWarm";
+  if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error(`${label} must be an object`);
+  const out = { ...DEFAULT_CACHE_KEEP_WARM };
+  for (const name of Object.keys(out)) {
+    const next = value?.[name];
+    if (next == null) continue;
+    if (typeof next !== typeof out[name]) throw new Error(`${label}.${name} must be a ${typeof out[name]}`);
+    out[name] = next;
+  }
+  // Longer than this and the entry is gone before the ping arrives.
+  if (!Number.isInteger(out.intervalMs) || out.intervalMs < 1 || out.intervalMs > 290_000) {
+    throw new Error(`${label}.intervalMs must be a whole number from 1 to 290000`);
+  }
+  if (!Number.isInteger(out.maxPings) || out.maxPings < 0 || out.maxPings > 100) {
+    throw new Error(`${label}.maxPings must be a whole number from 0 to 100`);
+  }
+  return out;
+}
 
 export function normalizeCacheBoosters(value) {
   if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error("settings.cacheBoosters must be an object");

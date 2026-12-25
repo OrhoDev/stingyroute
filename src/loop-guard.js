@@ -199,7 +199,7 @@ const DEFAULT_REREAD_THRESHOLD = 3;
 const DEFAULT_REREAD_WINDOW = 40;
 
 const READ_TOOLS = new Set(["read", "read_file", "readfile", "read_text_file", "read_multiple_files", "view", "view_file", "open_file", "cat"]);
-const SHELL_TOOLS = new Set(["bash", "shell", "powershell", "terminal", "run_command", "run_terminal_cmd", "execute_command", "exec_command"]);
+const SHELL_TOOLS = new Set(["bash", "shell", "shell_command", "powershell", "terminal", "run_command", "run_terminal_cmd", "execute_command", "exec_command"]);
 const MUTATING_NAME = /edit|write|patch|replace|create|delete|remove|insert|append|move|rename/i;
 const MUTATING_SHELL = /\bsed\s+(-\w*\s+)*-i|\btee\b|(^|[^0-9&>=-])>{1,2}(?!\s*(\/dev\/null|&|\$null))|\b(mv|rm|cp|patch|truncate|Set-Content|Add-Content|Out-File)\b|\bapply_patch\b|\bgit\s+(checkout|restore|reset|apply|pull|merge|rebase|stash|revert|switch)\b|--(write|fix)\b/i;
 const COMPACTION_MARKERS = [
@@ -348,6 +348,11 @@ function classifyCall(call) {
     if (!out.writes.length && /patch/.test(name)) out.writesAll = true;
   }
   return out;
+}
+
+// True for a shell command that prints one file. Logs are not source, so they do not count.
+export function isFileReadCall(call) {
+  return classifyCall(call).reads.some((read) => !/\.(log|out)$/i.test(read.path));
 }
 
 // Tool calls that already have a result, in history order.
