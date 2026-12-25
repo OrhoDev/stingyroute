@@ -6,6 +6,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
+import readline from "node:readline";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { createProxyServer } from "../src/server.js";
@@ -372,17 +373,62 @@ describe("state lock", () => {
   });
   after(() => fs.rmSync(home, { recursive: true, force: true }));
 
-  it("lets only one of two simultaneous starts take the lock", async () => {
-    const script = `const s = await import(${JSON.stringify(STATE_URL)}); try { s.acquireStateLock(); console.log("took"); } catch { console.log("refused"); } process.stdin.on("data", () => {}).on("end", () => process.exit(0));`;
-    const children = [0, 1].map(() => spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, STINGYROUTE_HOME: home }, stdio: ["pipe", "pipe", "inherit"] }));
-    const exits = children.map((child) => new Promise((resolve) => child.on("exit", resolve)));
+  // Each child reports "ready", takes the lock when told to, and holds it until stdin ends.
+  const contender = () => {
+    const script = `const s = await import(${JSON.stringify(STATE_URL)}); process.stdin.once("data", () => { try { s.acquireStateLock(); console.log("took"); } catch { console.log("refused"); } }).on("end", () => process.exit(0)); console.log("ready");`;
+    const child = spawn(process.execPath, ["--input-type=module", "-e", script], { env: { ...process.env, STINGYROUTE_HOME: home }, stdio: ["pipe", "pipe", "inherit"] });
+    const lines = readline.createInterface({ input: child.stdout })[Symbol.asyncIterator]();
+    const exited = new Promise((resolve) => child.on("exit", resolve));
+    return {
+      line: async () => (await lines.next()).value,
+      go: () => child.stdin.write("go\n"),
+      stop: () => { child.stdin.end(); return exited; },
+    };
+  };
+
+  const race = async (count, seed) => {
+    const lock = path.join(home, "state.lock");
+    fs.rmSync(lock, { force: true });
+    if (seed !== undefined) fs.writeFileSync(lock, seed);
+    const children = Array.from({ length: count }, contender);
     try {
-      const answers = await Promise.all(children.map((child) => new Promise((resolve) => child.stdout.once("data", (data) => resolve(String(data).trim())))));
-      assert.deepEqual(answers.sort(), ["refused", "took"]);
+      await Promise.all(children.map((child) => child.line()));
+      for (const child of children) child.go();
+      const answers = await Promise.all(children.map((child) => child.line()));
+      assert.deepEqual(answers.sort(), [...Array(count - 1).fill("refused"), "took"]);
+      assert.deepEqual(fs.readdirSync(home).filter((name) => name.startsWith("state.lock")), ["state.lock"]);
     } finally {
-      for (const child of children) child.stdin.end();
-      await Promise.all(exits);
-      fs.rmSync(path.join(home, "state.lock"), { force: true });
+      await Promise.all(children.map((child) => child.stop()));
+      fs.rmSync(lock, { force: true });
+    }
+  };
+
+  it("lets only one of several simultaneous starts take the lock", async () => {
+    for (let round = 0; round < 5; round += 1) await race(6);
+  });
+
+  it("lets only one of several simultaneous starts replace a stale lock", async () => {
+    for (let round = 0; round < 5; round += 1) await race(6, "999999999");
+  });
+
+  it("replaces a stale lock whose earlier takeover crashed", async () => {
+    fs.writeFileSync(path.join(home, "state.lock.takeover0"), "999999999");
+    await race(3, "999999999");
+  });
+
+  it("does not steal a lock that is still being written", async () => {
+    const lock = path.join(home, "state.lock");
+    fs.writeFileSync(lock, "");
+    const child = contender();
+    try {
+      await child.line();
+      child.go();
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      fs.writeFileSync(lock, String(process.pid));
+      assert.equal(await child.line(), "refused");
+    } finally {
+      await child.stop();
+      fs.rmSync(lock, { force: true });
     }
   });
 
