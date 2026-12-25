@@ -533,6 +533,7 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
         </table>
       </div>
       <p><code>stingyroute hook --target &lt;name&gt; --print-config</code> and <code>stingyroute mcp --print-config</code> print paste-ready snippets. Hook targets are <code>claude</code>, <code>copilot</code>, <code>cursor</code>, <code>codex</code>, <code>antigravity</code>, and <code>gemini-cli</code>. Config still loads from <code>~/.stingyroute/</code> unless <code>--local</code> is passed.</p>
+      <p>The <code>PostToolUse</code> hook compacts <code>git status</code>, <code>git log</code>, <code>grep</code>/<code>rg</code>, <code>ls -l</code>, <code>tree</code>, <code>find</code>, and eslint, tsc, ruff, and clippy output before it enters the transcript. When it drops text, it saves the redacted original as a blob. In Claude Code, reading the same unchanged file again returns a short reference to the earlier read, and the read after that returns the full file. Add the <code>PreCompact</code> hook from <code>--print-config</code> so compaction resets this tracking. Set <code>cliFilters</code> or <code>rereadReferences</code> to <code>false</code> in settings to turn either off. Claude Code runs <code>PostToolUse</code> only for successful tool calls, so output from a failed command is not filtered.</p>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
 
