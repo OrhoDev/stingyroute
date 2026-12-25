@@ -2,11 +2,11 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn, recordCompactionGuard } from "./state.js";
+import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn } from "./state.js";
 import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey, readOpenRouterModelCache } from "./config.js";
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
-import { checkCompactionLivelock, checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
+import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
 import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
@@ -16,6 +16,7 @@ import { handleHookEvent, readHookState } from "./hook.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
 import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
+import { observeCompaction } from "./passthrough-common.js";
 import { redactLogText } from "./redact.js";
 import { savingsSummary } from "./pricing.js";
 import { autoOffloadActive, computePace } from "./pace.js";
@@ -328,7 +329,7 @@ function modelsPayload(config) {
 }
 
 function sessionIdOf(headers, body) {
-  const id = headers["x-stingyroute-session"] || headers["x-claude-code-session-id"] || headers["x-session-id"] || headers.session_id
+  const id = headers["x-stingyroute-session"] || headers["x-claude-code-session-id"] || headers["x-session-id"] || headers.session_id || headers["session-id"]
     || body.metadata?.user_id || body.prompt_cache_key;
   return typeof id === "string" ? id : "";
 }
@@ -399,16 +400,13 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     return json(res, status, { type: "error", error: { type: anthropicErrorType(status), message: err.message } });
   }
   const stream = Boolean(parsed.stream);
-  const livelock = checkCompactionLivelock(openaiBody.messages, config.settings, {
+  const livelock = observeCompaction(openaiBody.messages, config, {
     sessionId: sessionIdOf(req.headers, parsed),
     client: req.headers["user-agent"],
   });
-  recordCompactionGuard(loadState(), livelock);
-  if (livelock.detected) {
-    console.log(`[compaction-guard] repeated re-read after compaction (${livelock.count}x)${livelock.blocked ? " | short-circuited" : ""}`);
-  }
-  if (livelock.blocked && onUnavailable) return onUnavailable();
-  if (livelock.blocked) return sendBlocked(res, openaiBody.model, livelock.message, { anthropic, stream });
+  // Unlike the history check below, this verdict already compared tool results, so an offloaded turn
+  // is answered here too.
+  if (livelock.blocked) return sendBlocked(res, responseModel || openaiBody.model, livelock.message, { anthropic, stream });
   const history = checkHistoryLoop(openaiBody.messages, config.settings);
   // This check ignores tool results. The subscription path also compares those before it blocks a turn.
   if (history.blocked && onUnavailable) return onUnavailable();
@@ -587,9 +585,13 @@ async function handleResponses(req, res, config) {
   }
 
   const stream = Boolean(parsed.stream);
-  const history = checkHistoryLoop(openaiBody.messages, config.settings);
+  const livelock = observeCompaction(openaiBody.messages, config, {
+    sessionId: sessionIdOf(req.headers, parsed),
+    client: req.headers["user-agent"],
+  });
+  const history = livelock.blocked ? livelock : checkHistoryLoop(openaiBody.messages, config.settings);
   if (history.blocked) {
-    recordLoopBlock(loadState());
+    if (!livelock.blocked) recordLoopBlock(loadState());
     const blocked = openaiBlockedJson(openaiBody.model, history.message);
     if (stream) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });

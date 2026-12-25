@@ -6,6 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
 import { createProxyServer } from "../src/server.js";
+import { resetCompactionGuard } from "../src/loop-guard.js";
 import { setStatePath, loadState, flushStateSync, resetMemoryForTests } from "../src/state.js";
 import { DEFAULT_SETTINGS } from "../src/config.js";
 import { codexSubRoute, isCodexSubRequest, codexUpstreamBase, confirmedCodexLoop } from "../src/passthrough-codex.js";
@@ -83,13 +84,14 @@ const RAW_BODY = `{ "model": "gpt-6.3-astra",  "stream": true, "store": false, "
   "previous_response_id": "resp_0", "prompt_cache_key": "s1", "prompt_cache_options": {"mode":"explicit","ttl":"30m"},
   "input": [{"type":"item_reference","id":"msg_0"},{"role":"user","content":"hello"}] }`;
 
-function makeConfig({ sub = {}, runtime = {} } = {}) {
+function makeConfig({ sub = {}, settings = {}, runtime = {} } = {}) {
   return {
     settings: {
       ...DEFAULT_SETTINGS,
       loopThreshold: 3,
       requestTimeoutMs: 5000,
       subscriptionPassthrough: { ...DEFAULT_SETTINGS.subscriptionPassthrough, codex: true, ...sub },
+      ...settings,
     },
     profiles: { auto: { compression: "off", outputStyle: "off", dailyBudgetUsd: 1, waterfall: ["cheap"] } },
     providers: [{
@@ -412,5 +414,48 @@ describe("Codex CLI subscription passthrough", () => {
     assert.match(res.text, /Loop detected/);
     assert.match(res.text, /response\.completed/);
     assert.equal(seen.length, 0);
+  });
+});
+
+describe("Codex CLI passthrough compaction livelock guard", () => {
+  const history = (n) => [
+    { type: "compaction", encrypted_content: `summary-${n}` },
+    { type: "function_call", call_id: `r${n}`, name: "shell", arguments: JSON.stringify({ command: ["bash", "-lc", "cat a.js"] }) },
+    { type: "function_call_output", call_id: `r${n}`, output: `Wall time: 0.${n} seconds\nOutput:\nconst a = 1;` },
+  ];
+  let server;
+  const originalLog = console.log;
+
+  before(async () => {
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-codex-guard-"));
+    setStatePath(path.join(dir, "state.json"));
+    resetMemoryForTests();
+    resetCompactionGuard();
+    server = mock(seen, (req, res) => send(res, 200, { id: "resp_1", output: [], usage: {} }));
+    upstream = { server, port: await listen(server) };
+    provider = { port: upstream.port };
+  });
+
+  after(async () => {
+    console.log = originalLog;
+    await close(proxy);
+    proxy = null;
+    await close(server);
+    resetMemoryForTests();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("answers a re-read loop without calling ChatGPT", async () => {
+    console.log = () => {};
+    seen.length = 0;
+    await start({ settings: { compactionGuard: "hint" } });
+    let res;
+    for (let n = 1; n <= 3; n += 1) {
+      for (const input of [[{ role: "user", content: "x".repeat(60000) }], history(n)]) {
+        res = await request({ headers: codexHeaders(), body: JSON.stringify({ model: "gpt-6.3-astra", input }) });
+      }
+    }
+    assert.match(res.text, /Compaction loop detected/);
+    assert.equal(seen.length, 5);
   });
 });

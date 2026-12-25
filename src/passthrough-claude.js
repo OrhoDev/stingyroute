@@ -6,9 +6,10 @@ import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
+import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
 import { autoOffloadActive } from "./pace.js";
-import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, trimmedPayload } from "./passthrough-common.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
 const ROUTES = {
@@ -167,6 +168,16 @@ export function confirmedLoop(messages, settings) {
   return confirmedViewLoop(loopView(messages), settings);
 }
 
+function compactionVerdict(req, body, config) {
+  try {
+    // For inspection only. The converted history is never sent.
+    return observeCompaction(anthropicRequestToOpenAI(body).messages, config, { sessionId: cacheLane(req, body).session, client: req.headers["user-agent"] });
+  } catch {
+    // A body the adapter cannot read is Anthropic's to judge.
+    return { blocked: false };
+  }
+}
+
 function hasReadBlob(tools) {
   return Array.isArray(tools) && tools.some((tool) => /(^|__)read_blob$/.test(String(tool?.name || "")));
 }
@@ -257,9 +268,10 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
   }
 
   const native = () => {
-    const loop = confirmedLoop(parsed.messages, config.settings);
+    const livelock = compactionVerdict(req, parsed, config);
+    const loop = livelock.blocked ? livelock : confirmedLoop(parsed.messages, config.settings);
     if (loop.blocked) {
-      recordLoopBlock(loadState());
+      if (!livelock.blocked) recordLoopBlock(loadState());
       if (parsed.stream) {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         res.end(anthropicBlockedSse(parsed.model, loop.message));

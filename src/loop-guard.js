@@ -201,7 +201,7 @@ const DEFAULT_REREAD_WINDOW = 40;
 const READ_TOOLS = new Set(["read", "read_file", "readfile", "read_text_file", "read_multiple_files", "view", "view_file", "open_file", "cat"]);
 const SHELL_TOOLS = new Set(["bash", "shell", "powershell", "terminal", "run_command", "run_terminal_cmd", "execute_command", "exec_command"]);
 const MUTATING_NAME = /edit|write|patch|replace|create|delete|remove|insert|append|move|rename/i;
-const MUTATING_SHELL = /\bsed\s+(-\w*\s+)*-i|\btee\b|(^|[^0-9&>=-])>{1,2}(?!\s*(\/dev\/null|&|\$null))|\b(mv|rm|cp|patch|truncate|Set-Content|Add-Content|Out-File)\b|\bgit\s+(checkout|restore|reset|apply|pull|merge|rebase|stash|revert|switch)\b|--(write|fix)\b/i;
+const MUTATING_SHELL = /\bsed\s+(-\w*\s+)*-i|\btee\b|(^|[^0-9&>=-])>{1,2}(?!\s*(\/dev\/null|&|\$null))|\b(mv|rm|cp|patch|truncate|Set-Content|Add-Content|Out-File)\b|\bapply_patch\b|\bgit\s+(checkout|restore|reset|apply|pull|merge|rebase|stash|revert|switch)\b|--(write|fix)\b/i;
 const COMPACTION_MARKERS = [
   /this session is being continued from a previous conversation/i,
   /(conversation|context)( history| window)? (was|has been) (compacted|summari[sz]ed|condensed|truncated)/i,
@@ -252,6 +252,27 @@ function pathsOf(args) {
   return [];
 }
 
+// Codex sends shell calls as an argv such as ["bash", "-lc", "cat a.js"].
+function shellCommand(args) {
+  const command = args.command ?? args.cmd ?? "";
+  if (!Array.isArray(command)) return String(command);
+  const flag = command.findIndex((part) => /^(-l?c|-Command)$/i.test(String(part)));
+  return flag > 0 && flag === command.length - 2 ? String(command[flag + 1]) : command.join(" ");
+}
+
+// Codex prefixes command output with timings, which differ on every run of the same read.
+function stableOutput(text) {
+  if (text.startsWith("{")) {
+    try {
+      const value = JSON.parse(text);
+      if (typeof value?.output === "string" && value.metadata) return value.output;
+    } catch {
+      // Not the JSON wrapper.
+    }
+  }
+  return text.replace(/^(?:(?:Chunk ID|Wall time|Exit code|Process exited|Original token count|Total output lines)\b[^\n]*\n)+(?:Output:\n)?/, "");
+}
+
 // Returns { reads: [{ path, key }], writes: [path], writesAll } for one tool call.
 function classifyCall(call) {
   const full = String(call?.function?.name || call?.name || "");
@@ -260,7 +281,7 @@ function classifyCall(call) {
   const out = { reads: [], writes: [], writesAll: false };
 
   if (SHELL_TOOLS.has(name)) {
-    const command = Array.isArray(args.command) ? args.command.join(" ") : String(args.command ?? args.cmd ?? "");
+    const command = shellCommand(args);
     if (MUTATING_SHELL.test(command)) {
       out.writesAll = true;
       return out;
@@ -269,6 +290,11 @@ function classifyCall(call) {
     if (cat) {
       const path = normalizePath(cat[1].replace(/^["']|["']$/g, ""));
       out.reads.push({ path, key: path });
+    }
+    const sed = command.trim().match(/^sed\s+-n\s+(["']?)(\d+(?:,\d+)?p)\1\s+("[^"]+"|'[^']+'|[^\s|;&<>*-][^\s|;&<>*]*)$/);
+    if (sed) {
+      const path = normalizePath(sed[3].replace(/^["']|["']$/g, ""));
+      out.reads.push({ path, key: `${path}?${sed[2]}` });
     }
     return out;
   }
@@ -393,7 +419,7 @@ export function checkCompactionLivelock(messages, settings = {}, { sessionId = "
     for (const read of reads) {
       // New content means the file changed (or was never seen), so earlier reads do not count.
       // Agents append reminders to read results; those are not file changes.
-      const hash = digest(messageText(item.result.content).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim());
+      const hash = digest(stableOutput(messageText(item.result.content)).replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim());
       const previous = session.hashes.get(read.key);
       session.hashes.delete(read.key);
       session.hashes.set(read.key, hash);

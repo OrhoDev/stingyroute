@@ -5,6 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createProxyServer } from "../src/server.js";
+import { resetCompactionGuard } from "../src/loop-guard.js";
 import { setStatePath, loadState, flushStateSync, resetMemoryForTests } from "../src/state.js";
 import { validateConfig, mergeEditableConfig, DEFAULT_SETTINGS } from "../src/config.js";
 import { claudeSubRoute, isClaudeSubRequest, offloadTarget, confirmedLoop, upstreamOrigin } from "../src/passthrough-claude.js";
@@ -487,6 +488,27 @@ describe("Claude Code subscription passthrough", () => {
     it("lets a repeated command with changing output through", () => {
       assert.equal(confirmedLoop(history(["1/3", "2/3", "3/3"]), { loopThreshold: 3 }).blocked, false);
       assert.equal(confirmedLoop(history(["err", "err"]), { loopThreshold: 3 }).blocked, false);
+    });
+  });
+
+  describe("compaction livelock guard", () => {
+    const history = (n) => [
+      { role: "user", content: `This session is being continued from a previous conversation that ran out of context. Summary ${n}.` },
+      { role: "assistant", content: [{ type: "tool_use", id: `r${n}`, name: "Read", input: { file_path: "a.js" } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: `r${n}`, content: "const a = 1;" }] },
+    ];
+
+    it("answers a re-read loop without calling Anthropic", async () => {
+      resetCompactionGuard();
+      await start({ settings: { compactionGuard: "hint" } });
+      let res;
+      for (let n = 1; n <= 3; n += 1) {
+        for (const messages of [[{ role: "user", content: "x".repeat(60000) }], history(n)]) {
+          res = await request({ headers: claudeHeaders(), body: JSON.stringify({ model: "claude-sonnet-5-6", messages }) });
+        }
+      }
+      assert.match(res.text, /Compaction loop detected/);
+      assert.equal(seen.length, 5);
     });
   });
 
