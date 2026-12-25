@@ -378,6 +378,8 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   }
   const stream = Boolean(parsed.stream);
   const history = checkHistoryLoop(openaiBody.messages, config.settings);
+  // This check ignores tool results. The subscription path also compares those before it blocks a turn.
+  if (history.blocked && onUnavailable) return onUnavailable();
   if (history.blocked) {
     recordLoopBlock(loadState());
     if (anthropic && stream) {
@@ -396,11 +398,16 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
 
   const replyModel = responseModel || parsed.model;
   let result;
+  // The subscription turn can run for minutes, so do not hold the paid budget for it.
+  const fallBack = () => {
+    result?.releaseBudget?.();
+    return onUnavailable();
+  };
   try {
   try {
     result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal });
   } catch (err) {
-    if (onUnavailable && !abort.signal.aborted) return onUnavailable();
+    if (onUnavailable && !abort.signal.aborted) return fallBack();
     throw err;
   }
   // routeChat records spend for any upstream attempt, including client aborts.
@@ -413,7 +420,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   }
   if (!result.stream) {
     if (result.status !== 200) {
-      if (onUnavailable) return onUnavailable();
+      if (onUnavailable) return fallBack();
       if (result.status === 429) {
         const agent = result.agent || "default";
         const profileName = result.profileName || "auto";
@@ -428,6 +435,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
       return json(res, result.status, result.json);
     }
     const loop = checkResponseLoop(openaiBody.messages, result.json, config.settings);
+    if (loop.blocked && onUnavailable) return fallBack();
     if (loop.blocked) {
       recordLoopBlock(loadState());
       if (anthropic && stream) {
@@ -465,7 +473,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
         else res.end();
         return;
       }
-      if (onUnavailable) return onUnavailable();
+      if (onUnavailable) return fallBack();
       if (anthropic) {
         res.writeHead(502, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         res.end(anthropicErrorSse(err.message || "upstream stream failed", 502));
@@ -480,6 +488,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
+  if (loop.blocked && onUnavailable) return fallBack();
   if (loop.blocked) {
     recordLoopBlock(loadState());
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -715,7 +724,7 @@ async function handleProxyRequest(req, res, config) {
           return json(res, 403, { type: "error", error: { type: "permission_error", message: "Subscription passthrough is local-only" } });
         }
         return await handleClaudeSub(req, res, config, subRoute, {
-          readBody,
+          readBodyBytes,
           finishTooLarge,
           offload: (parsed, target, onUnavailable) => offloadClaudeTurn(req, res, config, parsed, target, onUnavailable),
         });

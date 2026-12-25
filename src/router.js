@@ -1,4 +1,5 @@
-import { resolveApiKey, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
+import { resolveApiKey, apiKeyFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
+import { redactLogText } from "./redact.js";
 import { missingFilteredTool } from "./prefix-diet.js";
 import {
   loadState,
@@ -1257,7 +1258,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
               failovers.push({ id: provider.id, reason: `http-${result.status}` });
               continue;
             }
-            return { status: result.status, json: safeError(text) };
+            return { status: result.status, json: safeError(config, text) };
           }
         }
         const contentType = String(result.headers["content-type"] || "");
@@ -1340,7 +1341,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
             failovers.push({ id: provider.id, reason: `http-${result.status}` });
             continue;
           }
-          return { status: result.status, json: safeError(result.text) };
+          return { status: result.status, json: safeError(config, result.text) };
         }
       }
 
@@ -1499,7 +1500,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     status: lastError?.status || 502,
     json: {
       error: {
-        message: lastError?.text || "All providers failed",
+        message: scrubKeys(config, lastError?.text || "All providers failed"),
         type: "upstream_error",
         skipped: [...skipped, ...failovers],
       },
@@ -1550,11 +1551,21 @@ export function routePath(waterfall, skipped, failovers, winner) {
   return path;
 }
 
-function safeError(text) {
+// Some providers quote the rejected key in their error, and that error goes to the client.
+function scrubKeys(config, text) {
+  let out = String(text);
+  for (const provider of config.providers || []) {
+    const key = apiKeyFor(provider);
+    if (key.length >= 8) out = out.split(key).join("[REDACTED_SECRET]");
+  }
+  return redactLogText(out);
+}
+
+function safeError(config, text) {
   try {
-    return JSON.parse(text);
+    return JSON.parse(text, (key, value) => (typeof value === "string" ? scrubKeys(config, value) : value));
   } catch {
-    return { error: { message: String(text || "upstream error") } };
+    return { error: { message: scrubKeys(config, text || "upstream error") } };
   }
 }
 

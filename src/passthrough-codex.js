@@ -7,7 +7,7 @@ import { openaiBlockedJson } from "./loop-guard.js";
 import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
-import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, loopbackOrigin, relay } from "./passthrough-common.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
 
 const CHATGPT_ORIGIN = "https://chatgpt.com";
 const CODEX_BASE_PATH = "/backend-api/codex";
@@ -32,11 +32,27 @@ function chatgptToken(req) {
   return auth.toLowerCase().startsWith("bearer ") ? auth.slice(7).trim() : "";
 }
 
-const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/;
+const JWT_SHAPE = /^eyJ[A-Za-z0-9_-]*\.([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+$/;
+const OPENAI_ISSUER = "https://auth.openai.com";
 
-// Other local clients send opaque bearer tokens, so require something only a ChatGPT sign-in carries.
+// The issuer named in a JWT, or "" when the token is not a readable JWT. The signature is not checked here: this only
+// decides where the token may go, and ChatGPT verifies it.
+function jwtIssuer(token) {
+  const payload = JWT_SHAPE.exec(token)?.[1];
+  if (!payload) return "";
+  try {
+    return String(JSON.parse(Buffer.from(payload, "base64url").toString("utf8"))?.iss || "").replace(/\/+$/, "");
+  } catch {
+    return "";
+  }
+}
+
+// Other local clients send opaque tokens and JWTs from their own login, so require something only a ChatGPT sign-in
+// carries. A JWT that names another issuer is never sent to ChatGPT, whatever headers come with it.
 function looksLikeChatgpt(req, token) {
-  return Boolean(req.headers["x-inference-authorization"] || req.headers["chatgpt-account-id"]) || JWT_SHAPE.test(token);
+  const issuer = jwtIssuer(token);
+  if (issuer) return issuer === OPENAI_ISSUER;
+  return Boolean(req.headers["x-inference-authorization"] || req.headers["chatgpt-account-id"]);
 }
 
 // "" means this is not subscription traffic. Loopback is checked separately, so the server can answer 403.
@@ -49,8 +65,8 @@ export function codexSubRoute(req, pathname, config) {
   const token = chatgptToken(req);
   const proxyKey = config.runtime?.proxyApiKey;
   // An sk- key is an API key, which belongs on the routed API path.
-  if (!token || token.startsWith("sk-") || !looksLikeChatgpt(req, token)) return "";
-  if (keysMatch(token, proxyKey) || keysMatch(String(req.headers["x-api-key"] || "").trim(), proxyKey)) return "";
+  if (!token || /\s/.test(token) || token.startsWith("sk-") || isOtherKey(token, config) || !looksLikeChatgpt(req, token)) return "";
+  if (keysMatch(String(req.headers["x-api-key"] || "").trim(), proxyKey)) return "";
   return route;
 }
 
@@ -188,12 +204,11 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
     return;
   }
 
-  const trimmed = trimBody(parsed, config);
+  const { payload, tokensStripped } = trimmedPayload(raw, parsed, trimBody(parsed, config));
   return forward(req, res, config, {
     route,
-    // An untrimmed request goes out exactly as it arrived.
-    payload: trimmed.body === parsed ? raw : JSON.stringify(trimmed.body),
+    payload,
     stream: Boolean(parsed.stream),
-    onDone: (usage) => record(parsed.model, usage, trimmed.tokensStripped),
+    onDone: (usage) => record(parsed.model, usage, tokensStripped),
   });
 }
