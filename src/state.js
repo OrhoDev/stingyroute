@@ -56,6 +56,12 @@ const EMPTY = () => ({
     claudeSubCacheWriteTokens: 0,
     claudeSubOutputTokens: 0,
     claudeSubTokensStripped: 0,
+    codexSubRequests: 0,
+    codexSubInputTokens: 0,
+    codexSubCacheReadTokens: 0,
+    codexSubCacheWriteTokens: 0,
+    codexSubOutputTokens: 0,
+    codexSubTokensStripped: 0,
     subOffloadedCount: 0,
     subOffloadedTokens: 0,
   },
@@ -743,15 +749,16 @@ export function reconcileRecentCost(state, { generationId, actualCost, now = new
 // Subscription turns cost no API money and stay out of the request, spend and cache-rate totals.
 export function recordSubscriptionTurn(state, entry, now = new Date()) {
   const totals = state.totals;
-  const add = (key, value) => {
-    totals[key] = (totals[key] || 0) + (value || 0);
+  const prefix = entry.mode === "codex-sub" ? "codexSub" : "claudeSub";
+  const add = (name, value) => {
+    totals[prefix + name] = (totals[prefix + name] || 0) + (value || 0);
   };
-  add("claudeSubRequests", 1);
-  add("claudeSubInputTokens", entry.inputTokens);
-  add("claudeSubCacheReadTokens", entry.cacheReadTokens);
-  add("claudeSubCacheWriteTokens", entry.cacheWriteTokens);
-  add("claudeSubOutputTokens", entry.outputTokens);
-  add("claudeSubTokensStripped", entry.tokensStripped);
+  add("Requests", 1);
+  add("InputTokens", entry.inputTokens);
+  add("CacheReadTokens", entry.cacheReadTokens);
+  add("CacheWriteTokens", entry.cacheWriteTokens);
+  add("OutputTokens", entry.outputTokens);
+  add("TokensStripped", entry.tokensStripped);
   const prompt = (entry.inputTokens || 0) + (entry.cacheReadTokens || 0) + (entry.cacheWriteTokens || 0);
   pushRecent(state, {
     at: now.toISOString(),

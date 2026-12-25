@@ -1,36 +1,20 @@
 // Claude Code subscription passthrough: the native Anthropic protocol, straight to api.anthropic.com.
 // The caller's Authorization header is used for the one upstream request and is never stored or logged.
-import http from "node:http";
-import https from "node:https";
 import path from "node:path";
-import { StringDecoder } from "node:string_decoder";
 import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
-import { checkHistoryLoop, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
+import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, loopbackOrigin, relay } from "./passthrough-common.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
-// Long thinking turns can be silent for minutes before the first byte of a non-streamed reply.
-const UPSTREAM_IDLE_MS = 10 * 60 * 1000;
-// Anthropic accepts requests up to 32 MB, more than the routed API default.
-const MIN_BODY_BYTES = 32 * 1024 * 1024;
-const NO_READ_BLOB_MAX_CHARS = 48000;
-const MAX_USAGE_BUFFER = 8 * 1024 * 1024;
-
 const ROUTES = {
   "POST /v1/messages": "messages",
   "POST /messages": "messages",
   "POST /v1/messages/count_tokens": "count_tokens",
   "GET /v1/models": "models",
 };
-
-// Headers that belong to this hop or to StingyRoute. Everything else reaches Anthropic unchanged.
-const LOCAL_REQUEST_HEADERS = new Set([
-  "host", "connection", "keep-alive", "content-length", "transfer-encoding", "te", "trailer", "upgrade", "expect",
-  "proxy-authorization", "proxy-connection", "accept-encoding", "cookie", "origin", "referer",
-  "x-api-key", "x-inference-authorization",
-]);
 
 const RESPONSE_HEADERS = new Set(["content-type", "content-encoding", "content-length", "retry-after", "x-should-retry", "request-id"]);
 
@@ -84,25 +68,13 @@ export function offloadHeaders(headers) {
 }
 
 export function upstreamOrigin(config) {
-  // Test seam, set in code only. It may point at this machine and nowhere else.
-  const override = config.runtime?.anthropicPassthroughUrl;
-  if (override) {
-    const url = new URL(override);
-    if (url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]") return url.origin;
-  }
-  return ANTHROPIC_ORIGIN;
+  return loopbackOrigin(config.runtime?.anthropicPassthroughUrl) || ANTHROPIC_ORIGIN;
 }
 
 function upstreamHeaders(req, stream) {
-  const headers = {};
-  for (const [name, value] of Object.entries(req.headers)) {
-    if (LOCAL_REQUEST_HEADERS.has(name) || name.startsWith("x-stingy-") || name.startsWith("sec-")) continue;
-    headers[name] = value;
-  }
+  const headers = clientHeaders(req);
   headers["anthropic-version"] ||= "2023-06-01";
   headers.accept ||= stream ? "text/event-stream" : "application/json";
-  // Plain bytes, so usage can be read and streamed events are not held back by compression.
-  headers["accept-encoding"] = "identity";
   return headers;
 }
 
@@ -112,52 +84,6 @@ function responseHeaders(headers) {
     if (RESPONSE_HEADERS.has(name) || name.startsWith("anthropic-")) out[name] = value;
   }
   return out;
-}
-
-// Reads token counts from a copy of the response. It never changes what the client receives.
-function usageReader(headers) {
-  const usage = {};
-  const sse = /text\/event-stream/i.test(headers["content-type"] || "");
-  const encoded = headers["content-encoding"] && headers["content-encoding"] !== "identity";
-  const decoder = new StringDecoder("utf8");
-  let buffer = "";
-  const merge = (next) => {
-    if (!next || typeof next !== "object") return;
-    for (const key of ["input_tokens", "output_tokens", "cache_read_input_tokens", "cache_creation_input_tokens"]) {
-      if (typeof next[key] === "number") usage[key] = next[key];
-    }
-  };
-  const readLine = (line) => {
-    if (!line.startsWith("data:") || !line.includes('"usage"')) return;
-    try {
-      const event = JSON.parse(line.slice(5));
-      merge(event.message?.usage);
-      merge(event.usage);
-    } catch {
-      // A malformed event only costs telemetry.
-    }
-  };
-  return {
-    push(chunk) {
-      if (encoded || buffer.length > MAX_USAGE_BUFFER) return;
-      buffer += decoder.write(chunk);
-      if (!sse) return;
-      const lines = buffer.split("\n");
-      buffer = lines.pop();
-      lines.forEach(readLine);
-    },
-    finish() {
-      if (sse) readLine(buffer);
-      else {
-        try {
-          merge(JSON.parse(buffer).usage);
-        } catch {
-          // Not JSON, or too large to keep.
-        }
-      }
-      return usage;
-    },
-  };
 }
 
 function blockText(content) {
@@ -183,16 +109,9 @@ function loopView(messages) {
   return view;
 }
 
-// Blocking replaces the model's reply, so require identical results as well as identical calls.
-// A repeated command whose output keeps changing is progress, such as polling a build.
 export function confirmedLoop(messages, settings) {
   if (!Array.isArray(messages)) return { blocked: false };
-  const view = loopView(messages);
-  const history = checkHistoryLoop(view, settings);
-  if (!history.blocked) return history;
-  const results = view.filter((msg) => msg.role === "tool").slice(-history.count);
-  const same = results.length === history.count && results.every((msg) => msg.content === results[0].content);
-  return same ? history : { blocked: false, count: history.count };
+  return confirmedViewLoop(loopView(messages), settings);
 }
 
 function hasReadBlob(tools) {
@@ -238,58 +157,15 @@ function sendError(res, status, type, message) {
 function forward(req, res, config, { route, payload, stream, onDone }) {
   const search = new URL(req.url || "/", "http://127.0.0.1").search;
   const apiPath = route === "messages" ? "/v1/messages" : route === "count_tokens" ? "/v1/messages/count_tokens" : "/v1/models";
-  const url = new URL(`${upstreamOrigin(config)}${apiPath}${search}`);
-  const headers = upstreamHeaders(req, stream);
-  if (payload != null) headers["content-length"] = Buffer.byteLength(payload);
-
-  return new Promise((resolve) => {
-    if (res.destroyed) return resolve();
-    let upstream;
-    const fail = (err) => {
-      sendError(res, 502, "api_error", `Could not reach Anthropic: ${redactLogText(err.code || err.message)}`);
-      resolve();
-    };
-    try {
-      upstream = (url.protocol === "https:" ? https : http).request(url, { method: req.method, headers });
-    } catch (err) {
-      return fail(err);
-    }
-    res.on("close", () => {
-      if (!res.writableFinished) upstream.destroy();
-      resolve();
-    });
-    upstream.setTimeout(config.runtime?.passthroughIdleMs || UPSTREAM_IDLE_MS, () => upstream.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })));
-    upstream.on("error", fail);
-    upstream.on("response", (reply) => {
-      const status = reply.statusCode || 502;
-      const reader = onDone && status === 200 ? usageReader(reply.headers) : null;
-      let settled = false;
-      const done = () => {
-        if (settled) return;
-        settled = true;
-        if (reader) onDone(reader.finish());
-      };
-      res.writeHead(status, responseHeaders(reply.headers));
-      res.flushHeaders();
-      reply.on("data", (chunk) => {
-        reader?.push(chunk);
-        if (!res.write(chunk)) {
-          reply.pause();
-          res.once("drain", () => reply.resume());
-        }
-      });
-      reply.on("end", () => {
-        done();
-        res.end(resolve);
-      });
-      // A cut upstream stream must look cut to the client, not like a finished answer.
-      reply.on("error", () => res.destroy());
-      reply.on("close", () => {
-        done();
-        if (!reply.complete) res.destroy();
-      });
-    });
-    upstream.end(payload ?? undefined);
+  return relay(req, res, config, {
+    url: new URL(`${upstreamOrigin(config)}${apiPath}${search}`),
+    headers: upstreamHeaders(req, stream),
+    payload,
+    stream,
+    responseHeaders,
+    pickUsage: (event) => [event.message?.usage, event.usage],
+    onDone,
+    onUnreachable: (err) => sendError(res, 502, "api_error", `Could not reach Anthropic: ${redactLogText(err.code || err.message)}`),
   });
 }
 

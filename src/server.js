@@ -15,6 +15,7 @@ import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, readHookState } from "./hook.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders } from "./passthrough-claude.js";
+import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
 import { redactLogText } from "./redact.js";
 
 export { parseHostHeader, hostIsLocal } from "./net-guard.js";
@@ -166,7 +167,11 @@ function normalizedProfilePathAllowed(pathname) {
   return scopedApiPath(match[2] || "/");
 }
 
-function readBody(req, limit) {
+async function readBody(req, limit) {
+  return (await readBodyBytes(req, limit)).toString("utf8");
+}
+
+function readBodyBytes(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
     let size = 0;
@@ -183,7 +188,7 @@ function readBody(req, limit) {
       chunks.push(chunk);
     });
     req.on("end", () => {
-      if (!tooLarge) resolve(Buffer.concat(chunks).toString("utf8"));
+      if (!tooLarge) resolve(Buffer.concat(chunks));
     });
     req.on("error", (err) => {
       if (!tooLarge) reject(err);
@@ -707,6 +712,13 @@ async function handleProxyRequest(req, res, config) {
           finishTooLarge,
           offload: (parsed, target, onUnavailable) => offloadClaudeTurn(req, res, config, parsed, target, onUnavailable),
         });
+      }
+      const codexRoute = scoped.profile ? "" : codexSubRoute(req, pathname, config);
+      if (codexRoute) {
+        if (!isDirectLoopback(req, config)) {
+          return json(res, 403, { error: { type: "permission_error", message: "Subscription passthrough is local-only" } });
+        }
+        return await handleCodexSub(req, res, config, codexRoute, { readBodyBytes, finishTooLarge });
       }
       if (authRequired(config, pathname) && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
         return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
