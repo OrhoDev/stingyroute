@@ -6,6 +6,7 @@ import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
+import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
 import { autoOffloadActive } from "./pace.js";
@@ -209,7 +210,10 @@ function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
   recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
   if (body) {
     recordHintTurn(hintHeaders(req), { tokens: input + cacheRead + cacheWrite + output }, at);
-    recordCacheTurn({ ...cacheLane(req, body), fingerprint: prefixFingerprint("claude-sub", body), inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
+    recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
+    const { agentType, requestClass } = hintHeaders(req);
+    const subagent = !["auxiliary", "compaction"].includes(requestClass) && Boolean(header(req, "x-claude-code-agent-id") || agentType || requestClass === "subagent" || requestClass === "workflow");
+    recordCacheTurn({ ...cacheLane(req, body), subagent, fingerprint: prefixFingerprint("claude-sub", body), inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
   }
   console.log(`[claude-sub] ${name} | in:${input + cacheRead + cacheWrite}(cached:${cacheRead}) out:${output} | trimmed:${tokensStripped} | $0.00`);
 }
