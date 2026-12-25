@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
@@ -160,23 +161,50 @@ export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSu
   return { env, args: [...overrides.flatMap((value) => ["-c", value]), ...args] };
 }
 
+// Resolves to { status, text }, with text null if the body was cut short. Rejects if no reply arrives in time.
+// Not fetch: on Node 20 and 22 it can stay pending forever when the port drops the connection, and an
+// AbortSignal.timeout does not keep the process alive, so the wrapper would exit without a message.
+function getHealth(port, headers, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    let status = 0;
+    let text = "";
+    const settle = (err) => {
+      clearTimeout(timer);
+      req.destroy();
+      if (status) resolve({ status, text: err ? null : text });
+      else reject(err);
+    };
+    const req = http.get({ host: "127.0.0.1", port, path: "/health", headers, agent: false }, (res) => {
+      status = res.statusCode;
+      res.setEncoding("utf8");
+      res.on("data", (chunk) => { text += chunk; });
+      res.on("end", () => settle());
+      res.on("error", settle);
+    });
+    // Covers the whole exchange, and keeps the process alive until it is over.
+    const timer = setTimeout(() => settle(new Error("timeout")), timeoutMs);
+    req.on("error", settle);
+    req.on("close", () => settle(new Error("closed")));
+  });
+}
+
 // "up", "down", or "foreign" when something other than StingyRoute answers.
 export async function probeHealth(port, proxyApiKey, timeoutMs = PROBE_TIMEOUT_MS) {
-  const request = (headers) => fetch(`http://127.0.0.1:${port}/health`, {
-    headers,
-    redirect: "manual",
-    signal: AbortSignal.timeout(timeoutMs),
-  });
   try {
-    let res = await request({});
+    let res = await getHealth(port, {}, timeoutMs);
     // A tunnel-mode proxy protects /health. Send the key only when asked.
-    if (res.status === 401 && proxyApiKey) res = await request({ authorization: `Bearer ${proxyApiKey}` });
-    const body = await res.json().catch(() => null);
-    if (res.ok && body?.ok === true && body.totals && body.quotas) return "up";
+    if (res.status === 401 && proxyApiKey) res = await getHealth(port, { authorization: `Bearer ${proxyApiKey}` }, timeoutMs);
+    let body = null;
+    try {
+      body = JSON.parse(res.text);
+    } catch {
+      // Not JSON, so not StingyRoute.
+    }
+    if (res.status === 200 && body?.ok === true && body.totals && body.quotas) return "up";
     return "foreign";
   } catch (err) {
     // A reply that is not HTTP means the port is taken by something else.
-    return String(err?.cause?.code || "").startsWith("HPE_") ? "foreign" : "down";
+    return String(err?.code || "").startsWith("HPE_") ? "foreign" : "down";
   }
 }
 
