@@ -19,6 +19,7 @@ import {
   recordBudgetCap,
   recordCacheBooster,
   recordCacheKeyRpm,
+  recordKeepWarmSpend,
 } from "./state.js";
 import { boostForProvider, conversationKey, hasConversationAnchor, stabilizeToolOrder, trackCacheKeyRequest, wantsAutoCache } from "./cache-boosters.js";
 import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./optimizer.js";
@@ -636,11 +637,15 @@ function applyCooldown(state, provider, settings, status, headers, text) {
   setCooldown(state, quotaKey(provider), Date.now() + seconds * 1000, provider.resetUtcHour ?? 0);
 }
 
-async function invokeProvider(provider, body, profile, config, stream, signal) {
+async function invokeProvider(provider, body, profile, config, stream, signal, warm) {
   const apiKey = resolveApiKey(provider) || "ollama";
   const timeoutMs = config.settings.requestTimeoutMs || 60000;
   if (provider.dialect === "gemini") return callGemini(provider, body, { apiKey, timeoutMs, stream, signal });
-  if (provider.dialect === "anthropic") return callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal });
+  if (provider.dialect === "anthropic") {
+    const reply = await callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, prepare: warm ? (payload) => warm.promote(payload) : undefined });
+    if (reply.status < 200 || reply.status >= 300) warm?.failed(reply.status);
+    return reply;
+  }
   const prepared = prepareOpenAIBody(body, provider, profile);
   let result = await callOpenAI(provider, prepared, { apiKey, timeoutMs, stream, signal });
   if (stream && result.status === 400 && prepared.stream_options) {
@@ -1000,10 +1005,51 @@ function fleetTurn(model, usage, billed, optimized, offloaded) {
   };
 }
 
+// Hands a successful Anthropic turn to keep-warm. Its pings are paid traffic, so they respect the same limits.
+function armKeepWarm(warm, { config, state, provider, profile, profileName, agent, sent, usage }) {
+  if (!warm || provider.dialect !== "anthropic" || !sent) return;
+  const isFree = requestUsesFreeModel(provider, config);
+  try {
+    warm.done(usage, {
+      url: sent.url,
+      headers: sent.headers,
+      body: sent.payload,
+      payload: sent.payload,
+      allow: () => {
+        const live = (config.providers || []).find((item) => item.id === provider.id);
+        if (!live || live.enabled === false) return "provider_disabled";
+        if (quotaBucket(state, quotaKey(provider), provider.resetUtcHour ?? 0, Date.now()).cooldownUntil > Date.now()) return "cooldown";
+        if (isFree) return "";
+        if (config.settings?.globalFreeTierMode === "free-only") return "free_only";
+        const budget = profile.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault;
+        return paidSpendToday(state, agent, profileName) >= budget ? "budget" : "";
+      },
+      onPing: (raw) => {
+        const billed = parseUsage(anthropicToOpenAI({ usage: raw }, provider.model).usage);
+        const { costUsd, costSource } = resolveCost(provider, billed, config);
+        recordKeepWarmSpend(state, { isFree, costUsd, costSource, agent, profile: profileName });
+      },
+    });
+  } catch (err) {
+    console.log(`[keep-warm] not armed: ${redactLogText(err.message)}`);
+  }
+}
+
+function sseStartUsage(sseText) {
+  const start = iterateSse(sseText).find((block) => block.event === "message_start");
+  try {
+    return JSON.parse(start.data).message?.usage;
+  } catch {
+    return null;
+  }
+}
+
 // `clientBody` and `inbound` describe the request as the client sent it, for the cache boosters.
-export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "" }) {
+export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null }) {
   const state = loadState();
   const sidecar = isSidecar === true;
+  // Cancels the session's pending ping before anything else, even if this turn ends up with another provider.
+  const warm = inbound === "anthropic" && !sidecar ? keepWarm?.begin({ mode: "api", headers, body: clientBody }) : null;
   // The vision sidecar is an internal call, not a turn of anyone's session.
   const fleet = sidecar ? null : fleetIdentity(headers, body);
   const headerFreeOnly = headerHasFlag(headers, "x-stingy-free-only");
@@ -1116,7 +1162,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     }
     const cacheKey = boost?.responses && (provider.extraBody?.prompt_cache_key ?? extra.body.prompt_cache_key);
     if (cacheKey) recordCacheKeyRpm(state, cacheKey, trackCacheKeyRequest(cacheKey));
-    return invokeProvider(provider, extra.body, profile, config, stream, signal);
+    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm);
   };
 
   const rawEstimate = estimateInputTokens(body, 1);
@@ -1358,6 +1404,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           failovers.push({ id: provider.id, reason: streamFail });
           continue;
         }
+      armKeepWarm(warm, { config, state, provider, profile, profileName, agent, sent: result.sent, usage: warm ? sseStartUsage(sseText) : null });
       const heldBudget = releaseBudget;
       releaseBudget = () => {};
       return {
@@ -1436,7 +1483,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           continue;
         }
         try {
-          result = await invokeProvider(provider, optimized.body, profile, config, false, signal);
+          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm);
         } catch (err) {
           chargeBrokenAttempt(err);
           if (signal?.aborted || err?.code === "ABORT_ERR") {
@@ -1552,6 +1599,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           route: routePath(profile.waterfall, skipped, failovers, provider.id),
         });
       }
+      armKeepWarm(warm, { config, state, provider, profile, profileName, agent, sent: result.sent, usage: result.json?.usage });
       return {
         status: 200,
         json: openai,

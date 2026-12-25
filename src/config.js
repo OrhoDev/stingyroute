@@ -4,6 +4,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isOpenRouterUrl } from "./adapters/http.js";
+import { DEFAULT_CACHE_KEEP_WARM, normalizeCacheKeepWarm } from "./cache-keep-warm.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -62,6 +63,7 @@ export const DEFAULT_SETTINGS = {
   passthroughOutputStyle: "off",
   cacheSafeMode: "auto",
   cacheBoosters: DEFAULT_CACHE_BOOSTERS,
+  cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   subscriptionPassthrough: {
     claude: false,
     codex: false,
@@ -479,6 +481,7 @@ export function validateConfig(raw) {
   settings.subscriptionPassthrough = normalizeSubscriptionPassthrough(settings.subscriptionPassthrough);
   checkCompactionSettings(settings);
   settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
+  settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -775,6 +778,10 @@ export function mergeEditableConfig(live, payload) {
   settings.cacheBoosters = normalizeCacheBoosters({
     ...live.settings?.cacheBoosters,
     ...plainObject(payload.settings?.cacheBoosters, "settings.cacheBoosters"),
+  });
+  settings.cacheKeepWarm = normalizeCacheKeepWarm({
+    ...live.settings?.cacheKeepWarm,
+    ...plainObject(payload.settings?.cacheKeepWarm, "settings.cacheKeepWarm"),
   });
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');

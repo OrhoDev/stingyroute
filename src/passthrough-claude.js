@@ -1,5 +1,6 @@
 // Claude Code subscription passthrough: the native Anthropic protocol, straight to api.anthropic.com.
-// The caller's Authorization header is used for the one upstream request and is never stored or logged.
+// The caller's Authorization header is used for the upstream request and is never logged or written to disk. Only when
+// settings.cacheKeepWarm.subscription is on is it also held in memory, for the warming pings of that session.
 import path from "node:path";
 import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
@@ -10,7 +11,7 @@ import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
 import { autoOffloadActive } from "./pace.js";
-import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, trimmedPayload } from "./passthrough-common.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
 const ROUTES = {
@@ -226,11 +227,16 @@ function sendError(res, status, type, message) {
   res.end(payload);
 }
 
-function forward(req, res, config, { route, payload, stream, onDone }) {
+function upstreamUrl(req, config, route) {
   const search = new URL(req.url || "/", "http://127.0.0.1").search;
   const apiPath = route === "messages" ? "/v1/messages" : route === "count_tokens" ? "/v1/messages/count_tokens" : "/v1/models";
+  return new URL(`${upstreamOrigin(config)}${apiPath}${search}`);
+}
+
+function forward(req, res, config, { route, payload, stream, onDone, onStatus }) {
   return relay(req, res, config, {
-    url: new URL(`${upstreamOrigin(config)}${apiPath}${search}`),
+    url: upstreamUrl(req, config, route),
+    onStatus,
     headers: upstreamHeaders(req, stream),
     payload,
     stream,
@@ -246,7 +252,7 @@ function forward(req, res, config, { route, payload, stream, onDone }) {
 
 // `offload(parsed, target, onUnavailable)` runs the routed pipeline and calls onUnavailable
 // instead of writing a failure, so the turn can still go to the subscription.
-export async function handleClaudeSub(req, res, config, route, { readBodyBytes, finishTooLarge, offload }) {
+export async function handleClaudeSub(req, res, config, route, { readBodyBytes, finishTooLarge, offload, keepWarm }) {
   if (route === "models") return forward(req, res, config, { route });
 
   let raw;
@@ -271,6 +277,8 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
     return forward(req, res, config, { route, payload: raw, stream: false, onDone });
   }
 
+  // A new request cancels this thread's pending ping at once, wherever the turn ends up going.
+  const warm = keepWarm?.begin({ mode: "sub", headers: req.headers, body: parsed });
   const native = () => {
     const livelock = compactionVerdict(req, parsed, config);
     const loop = livelock.blocked ? livelock : confirmedLoop(parsed.messages, config.settings);
@@ -287,14 +295,38 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       return;
     }
     const trimmed = trimBody(parsed, config);
-    const { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
+    let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
+    let sent = payload === raw ? parsed : trimmed.body;
+    const promoted = warm ? warm.promote(sent) : sent;
+    if (promoted !== sent) {
+      const text = spliceJson(payload.toString("utf8"), sent, promoted, { addKeys: true });
+      if (text != null) [payload, sent] = [text, promoted];
+    }
     // Hash what Anthropic receives, which is what its cache sees.
-    const turn = { req, body: payload === raw ? parsed : trimmed.body, at: Date.now() };
+    const turn = { req, body: sent, at: Date.now() };
     return forward(req, res, config, {
       route,
       payload,
       stream: Boolean(parsed.stream),
-      onDone: (usage) => record(config, parsed.model, usage, tokensStripped, turn),
+      onStatus: (status) => {
+        if (status !== 200) warm?.failed(status);
+      },
+      onDone: (usage) => {
+        record(config, parsed.model, usage, tokensStripped, turn);
+        if (!warm) return;
+        try {
+          warm.done(usage, {
+            url: upstreamUrl(req, config, route),
+            headers: upstreamHeaders(req, false),
+            body: sent,
+            payload,
+            onResponse: (headers) => noteRateLimit(config, headers),
+          });
+        } catch (err) {
+          // Warming is optional and must not break a turn that already succeeded.
+          console.log(`[keep-warm] not armed: ${redactLogText(err.message)}`);
+        }
+      },
     });
   };
 
