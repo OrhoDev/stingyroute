@@ -6,14 +6,15 @@ import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { heldChoice, laneKey, noteChoice, notePrimaryCache } from "./affinity.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
-import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn } from "./state.js";
+import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn, recordOutput } from "./state.js";
+import { injectLedger } from "./ledger.js";
 import { readBlobUsable } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
 import { fallbackPrice, priceFor, subscriptionSavings } from "./pricing.js";
 import { autoOffloadActive } from "./pace.js";
-import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
 const ROUTES = {
@@ -173,13 +174,19 @@ export function confirmedLoop(messages, settings) {
   return confirmedViewLoop(loopView(messages), settings);
 }
 
-function compactionVerdict(req, body, config) {
+// Runs the guard and the session ledger on one converted history, which is never sent.
+function inspect(req, body, config) {
   try {
-    // For inspection only. The converted history is never sent.
-    return observeCompaction(anthropicRequestToOpenAI(body).messages, config, { sessionId: cacheLane(req, body).session, client: req.headers["user-agent"] });
+    const view = anthropicRequestToOpenAI(body).messages;
+    const { session, lane } = cacheLane(req, body);
+    const meta = { sessionId: session, client: req.headers["user-agent"] };
+    return {
+      livelock: observeCompaction(view, config, meta),
+      ledger: observeSessionLedger(view, config, { ...meta, lane, requestClass: hintHeaders(req).requestClass }),
+    };
   } catch {
     // A body the adapter cannot read is Anthropic's to judge.
-    return { blocked: false };
+    return { livelock: { blocked: false }, ledger: null };
   }
 }
 
@@ -218,6 +225,7 @@ function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
   const output = usage.output_tokens || 0;
   const name = redactLogText(model || "").slice(0, 200);
   recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
+  recordOutput(loadState(), body ? fleetIdentity(req.headers, body) : null, { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output }, config);
   if (body) {
     recordHintTurn(hintHeaders(req), { tokens: input + cacheRead + cacheWrite + output }, at);
     recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
@@ -293,7 +301,7 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
   const native = () => {
     // Also covers a failed offload: the rest of the turn stays on the subscription.
     noteChoice(lane, parsed.messages, "native");
-    const livelock = compactionVerdict(req, parsed, config);
+    const { livelock, ledger } = inspect(req, parsed, config);
     const loop = livelock.blocked ? livelock : confirmedLoop(parsed.messages, config.settings);
     if (loop.blocked) {
       if (!livelock.blocked) recordLoopBlock(loadState());
@@ -310,6 +318,11 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
     const trimmed = trimBody(parsed, req.headers, config);
     let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
     let sent = payload === raw ? parsed : trimmed.body;
+    const noted = injectLedger(sent, ledger, { enabled: config.settings?.sessionLedgerInject === true });
+    if (noted !== sent) {
+      const text = spliceJson(payload.toString("utf8"), sent, noted);
+      if (text != null) [payload, sent] = [text, noted];
+    }
     const promoted = warm ? warm.promote(sent) : sent;
     if (promoted !== sent) {
       const text = spliceJson(payload.toString("utf8"), sent, promoted, { addKeys: true });

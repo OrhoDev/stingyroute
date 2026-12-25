@@ -83,6 +83,15 @@ export function routedSavings({ rawTokens, forwardedTokens, completionTokens, co
   };
 }
 
+// List-price estimate of one reply, split so the output share is visible. `inputTokens` is uncached input only.
+export function replyCost({ model, isFree, providers, fallback, inputTokens, cacheReadTokens, cacheWriteTokens, outputTokens }) {
+  if (isFree) return { outputUsd: 0, totalUsd: 0 };
+  const price = priceFor(model, providers) || fallback || fallbackPrice();
+  const outputUsd = usd(outputTokens, price.output);
+  // Cache writes are billed at 1.25x input on the short TTL.
+  return { outputUsd, totalUsd: outputUsd + usd(inputTokens, price.input) + usd(cacheReadTokens, price.cacheRead) + usd(cacheWriteTokens, price.input * 1.25) };
+}
+
 export function subscriptionSavings({ model, tokensStripped, cacheReadTokens, providers, fallback }) {
   const price = priceFor(model, providers) || fallback;
   return {

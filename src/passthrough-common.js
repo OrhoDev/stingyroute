@@ -5,6 +5,7 @@ import { StringDecoder } from "node:string_decoder";
 import { checkCompactionLivelock, checkHistoryLoop } from "./loop-guard.js";
 import { loadState, recordCompactionGuard } from "./state.js";
 import { apiKeyFor } from "./config.js";
+import { observeLedger } from "./ledger.js";
 import { keysMatch } from "./net-guard.js";
 
 // Long thinking turns can be silent for minutes before the first byte of a non-streamed reply.
@@ -277,6 +278,15 @@ export function confirmedViewLoop(view, settings) {
   const results = view.filter((msg) => msg.role === "tool").slice(-history.count);
   const same = results.length === history.count && results.every((msg) => msg.content === results[0].content);
   return same ? history : { blocked: false, count: history.count };
+}
+
+// The ledger is a helper: a history it cannot read must never fail the turn.
+export function observeSessionLedger(view, config, meta) {
+  try {
+    return observeLedger(view, { ...meta, coldAfterMs: config.settings?.sessionLedgerColdAfterMs });
+  } catch {
+    return null;
+  }
 }
 
 // Runs the compaction livelock guard on one request and records what it saw.

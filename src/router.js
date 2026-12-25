@@ -16,6 +16,7 @@ import {
   paidRequestInFlight,
   reserveBudget,
   recordCompletion,
+  recordOutput,
   recordFailedAttempt,
   recordBudgetCap,
   recordCacheBooster,
@@ -1587,6 +1588,8 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const roi = cacheRoi(provider, usage);
       const cliff = cliffMultipliers(provider, optimized.forwardedTokens);
       recordFleetTurn(fleet, fleetTurn(provider.model, usage, billed, optimized, offloaded));
+      // The vision sidecar is an internal call, not a reply anyone asked for.
+      if (!sidecar) recordOutput(state, fleet, { ...fleetTurn(provider.model, usage, billed, optimized, offloaded), isFree: requestUsesFreeModel(provider, config) }, config);
       recordCompletion(state, {
         isFree: requestUsesFreeModel(provider, config),
         cachedTokens: usage.cached,
@@ -1778,6 +1781,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   const roi = cacheRoi(result.provider, parsed);
   const cliff = cliffMultipliers(result.provider, result.optimized.forwardedTokens);
   recordFleetTurn(result.fleet, fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded));
+  recordOutput(state, result.fleet, { ...fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded), isFree: requestUsesFreeModel(result.provider, config) }, config);
   recordCompletion(state, {
     isFree: requestUsesFreeModel(result.provider, config),
     cachedTokens: parsed.cached,

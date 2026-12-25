@@ -103,6 +103,9 @@ export const DEFAULT_SETTINGS = {
   allowFreeVisionSidecarOnPaidOnly: false,
   unknownModelBehavior: "error",
   passthroughRouting: true,
+  // Off by default: adds the session ledger to the first turn after a compaction or a long idle gap.
+  sessionLedgerInject: false,
+  sessionLedgerColdAfterMs: 3_600_000,
   passthroughCompression: "light",
   passthroughOutputStyle: "off",
   cacheSafeMode: "auto",
@@ -456,6 +459,17 @@ function checkCompactionSettings(settings) {
   }
 }
 
+function checkLedgerSettings(settings) {
+  if (typeof settings.sessionLedgerInject !== "boolean" && settings.sessionLedgerInject != null) {
+    throw new Error("settings.sessionLedgerInject must be a boolean");
+  }
+  const after = settings.sessionLedgerColdAfterMs;
+  // Below five minutes the provider cache is still warm, so the turn is not cold.
+  if (after != null && !(Number.isFinite(after) && after >= 300_000)) {
+    throw new Error("settings.sessionLedgerColdAfterMs must be a number of at least 300000");
+  }
+}
+
 export function validateConfig(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("providers.json must be an object");
   if (raw.settings && typeof raw.settings === "object" && !Array.isArray(raw.settings)) {
@@ -524,6 +538,7 @@ export function validateConfig(raw) {
     throw new Error('settings.cacheSafeMode must be "auto", "always", or "off"');
   }
   settings.subscriptionPassthrough = normalizeSubscriptionPassthrough(settings.subscriptionPassthrough);
+  checkLedgerSettings(settings);
   checkCompactionSettings(settings);
   settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
@@ -821,6 +836,7 @@ export function mergeEditableConfig(live, payload) {
     offloadHints: { ...liveSub.offloadHints, ...plainObject(nextSub.offloadHints, "settings.subscriptionPassthrough.offloadHints") },
   });
   checkCompactionSettings(settings);
+  checkLedgerSettings(settings);
   settings.cacheBoosters = normalizeCacheBoosters({
     ...live.settings?.cacheBoosters,
     ...plainObject(payload.settings?.cacheBoosters, "settings.cacheBoosters"),
