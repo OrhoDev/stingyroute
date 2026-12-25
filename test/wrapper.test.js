@@ -90,6 +90,13 @@ describe("wrapper helpers", () => {
     assert.deepEqual(env, { ANTHROPIC_BASE_URL: "http://127.0.0.1:9000", CLAUDE_CODE_GATEWAY_HINT_HEADERS: "1" });
   });
 
+  it("drops ANTHROPIC_MODEL=auto only in subscription mode", () => {
+    const model = (value, claudeSub) => gatewayLaunch("claude", { baseEnv: { ANTHROPIC_MODEL: value }, args: [], port: 1, claudeSub, platform: "linux" }).env.ANTHROPIC_MODEL;
+    assert.equal(model("auto", true), undefined);
+    assert.equal(model("claude-opus-5-6", true), "claude-opus-5-6");
+    assert.equal(model("auto", false), "auto");
+  });
+
   it("lets codex keep its ChatGPT login with subscription passthrough", () => {
     const run = (codexSub) => gatewayLaunch("codex", { baseEnv: { STINGYROUTE_API_KEY: "stale" }, args: ["exec"], port: 9000, proxyApiKey: "sr_test", codexSub, platform: "linux" });
     const sub = run(true);

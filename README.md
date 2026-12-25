@@ -40,6 +40,8 @@ node ./bin/stingyroute.js setup codex-sub   # prints the ~/.codex/config.toml sn
 node ./bin/stingyroute.js start
 ```
 
+Instead of editing config.toml you can run `node ./bin/stingyroute.js codex` (below).
+
 ### 3. API keys / OpenRouter (direct model passthrough)
 
 ```bash
@@ -49,6 +51,15 @@ node ./bin/stingyroute.js start
 
 Point your client at `http://127.0.0.1:8787/v1` and ask for a real model name such as `claude-sonnet-5-6`.
 
+### One-command launch
+
+```bash
+node ./bin/stingyroute.js claude [args...]
+node ./bin/stingyroute.js codex [args...]
+```
+
+Starts the proxy if none is running and launches the CLI pointed at it, changing the environment of that CLI only. `--port` and `--local` go before `claude` or `codex`; everything after is passed to the CLI. After `setup claude-sub` or `setup codex-sub`, the CLI keeps your subscription login. A proxy already on the port is reused, so restart it after updating StingyRoute.
+
 Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/install.txt) and it can do the install and client setup in one go.
 
 ## What it does
@@ -56,6 +67,7 @@ Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/insta
 - Routes **free-first**, locks to **free-only**, or stays **paid-only** on the same paid model.
 - Keeps prompt prefixes cache-stable and slims bulky tool output.
 - Stops identical tool-call loops before they burn quota.
+- Spots an agent re-reading the same file after each context compaction.
 - Caps daily paid spend per agent and per profile.
 - Shows spend, cache, and a request feed on a local dashboard. Your keys stay on your machine.
 
