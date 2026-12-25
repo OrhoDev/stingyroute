@@ -5,6 +5,9 @@ import { execFileSync } from "node:child_process";
 import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
 import { redactLogText } from "./redact.js";
 import { resetFleet } from "./fleet.js";
+import { resetLedger } from "./ledger.js";
+import { emptyOutput, outputStats, recordOutputTurn, resetOutputRows } from "./output-waste.js";
+import { fallbackPrice } from "./pricing.js";
 import { CACHE_KEY_RPM_LIMIT, resetCacheBoosterPins } from "./cache-boosters.js";
 
 const EMPTY = () => ({
@@ -85,6 +88,7 @@ const EMPTY = () => ({
   },
   cacheKeyWarnings: [],
   prefixAnatomy: null,
+  output: emptyOutput(),
   days: {},
   quotas: {},
   calibration: {},
@@ -356,6 +360,7 @@ function readDisk() {
     ...base,
     ...parsed,
     totals: { ...base.totals, ...(parsed.totals && typeof parsed.totals === "object" ? parsed.totals : {}) },
+    output: { ...base.output, ...(parsed.output && typeof parsed.output === "object" ? parsed.output : {}) },
     days: parsed.days && typeof parsed.days === "object" ? fillDayBuckets(parsed.days) : {},
     quotas: parsed.quotas && typeof parsed.quotas === "object" ? parsed.quotas : {},
     calibration: parsed.calibration && typeof parsed.calibration === "object" ? parsed.calibration : {},
@@ -675,6 +680,11 @@ function rememberEstimate(state, entry, now) {
     reconciled: false,
     atMs: now.getTime(),
   };
+}
+
+export function recordOutput(state, identity, turn, config) {
+  state.output = state.output || emptyOutput();
+  if (recordOutputTurn(state.output, identity, turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) })) scheduleSave();
 }
 
 // Spend from an attempt that produced no answer. It counts against budgets but is
@@ -1125,6 +1135,8 @@ function resetDiagnostics() {
   promptGroups.clear();
   agentTypes.clear();
   resetFleet();
+  resetLedger();
+  resetOutputRows();
 }
 
 export function snapshotHealth(state, config, now = Date.now()) {
@@ -1158,6 +1170,7 @@ export function snapshotHealth(state, config, now = Date.now()) {
     cacheBusts: [...cacheBusts],
     cacheBoosters: Object.fromEntries(BOOSTER_NAMES.map((name) => [name, totals[boosterTotal(name)] || 0])),
     subagents: subagentStats(),
+    output: outputStats(state.output),
     cacheKeyWarnings: Array.isArray(state.cacheKeyWarnings) ? state.cacheKeyWarnings : [],
   };
 }

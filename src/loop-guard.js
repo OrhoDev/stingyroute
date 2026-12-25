@@ -199,7 +199,7 @@ const DEFAULT_REREAD_THRESHOLD = 3;
 const DEFAULT_REREAD_WINDOW = 40;
 
 const READ_TOOLS = new Set(["read", "read_file", "readfile", "read_text_file", "read_multiple_files", "view", "view_file", "open_file", "cat"]);
-const SHELL_TOOLS = new Set(["bash", "shell", "shell_command", "powershell", "terminal", "run_command", "run_terminal_cmd", "execute_command", "exec_command"]);
+export const SHELL_TOOLS = new Set(["bash", "shell", "shell_command", "powershell", "terminal", "run_command", "run_terminal_cmd", "execute_command", "exec_command"]);
 const MUTATING_NAME = /edit|write|patch|replace|create|delete|remove|insert|append|move|rename/i;
 const MUTATING_SHELL = /\bsed\s+(-\w*\s+)*-i|\btee\b|(^|[^0-9&>=-])>{1,2}(?!\s*(\/dev\/null|&|\$null))|\b(mv|rm|cp|patch|truncate|Set-Content|Add-Content|Out-File)\b|\bapply_patch\b|\bgit\s+(checkout|restore|reset|apply|pull|merge|rebase|stash|revert|switch)\b|--(write|fix)\b/i;
 const COMPACTION_MARKERS = [
@@ -221,13 +221,13 @@ function digest(value) {
   return crypto.createHash("sha256").update(String(value)).digest("hex").slice(0, 16);
 }
 
-function messageText(content) {
+export function messageText(content) {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content.map((part) => (typeof part === "string" ? part : part?.text || "")).join("\n");
 }
 
-function parseArgs(call) {
+export function parseArgs(call) {
   const raw = call?.function?.arguments ?? call?.arguments;
   let value = raw;
   if (typeof raw === "string") {
@@ -244,7 +244,7 @@ function normalizePath(value) {
   return String(value).trim().replace(/\\/g, "/").replace(/^\.\//, "");
 }
 
-function pathsOf(args) {
+export function pathsOf(args) {
   for (const key of PATH_KEYS) {
     if (typeof args[key] === "string" && args[key].trim()) return [normalizePath(args[key])];
   }
@@ -253,7 +253,7 @@ function pathsOf(args) {
 }
 
 // Codex sends shell calls as an argv such as ["bash", "-lc", "cat a.js"].
-function shellCommand(args) {
+export function shellCommand(args) {
   const command = args.command ?? args.cmd ?? "";
   if (!Array.isArray(command)) return String(command);
   const flag = command.findIndex((part) => /^(-l?c|-Command)$/i.test(String(part)));
@@ -261,7 +261,7 @@ function shellCommand(args) {
 }
 
 // Codex prefixes command output with timings, which differ on every run of the same read.
-function stableOutput(text) {
+export function stableOutput(text) {
   if (text.startsWith("{")) {
     try {
       const value = JSON.parse(text);
@@ -377,7 +377,7 @@ function completedCalls(messages) {
 
 // Hash of the newest compaction summary. Tool output is ignored so that a file
 // which merely quotes a marker phrase cannot fake a compaction.
-function compactionMarker(messages) {
+export function compactionMarker(messages) {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const role = messages[i]?.role;
     if (role !== "user" && role !== "system" && role !== "developer") continue;

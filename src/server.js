@@ -16,7 +16,8 @@ import { handleHookEvent, readHookState } from "./hook.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
 import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
-import { observeCompaction } from "./passthrough-common.js";
+import { observeCompaction, observeSessionLedger } from "./passthrough-common.js";
+import { injectLedger, ledgerSnapshot } from "./ledger.js";
 import { redactLogText } from "./redact.js";
 import { fleetRows, prefixTax } from "./fleet.js";
 import { savingsSummary } from "./pricing.js";
@@ -151,6 +152,7 @@ function authRequired(config, pathname) {
     || pathname === "/health"
     || pathname === "/api/stats"
     || pathname === "/api/balances"
+    || pathname === "/api/ledger"
   )) return true;
   if (!bindIsLoopback(config.runtime.host) && (
     pathname === "/"
@@ -379,6 +381,16 @@ function scopedPath(pathname, config) {
   return { pathname: rest, profile };
 }
 
+function ledgerMeta(req, body) {
+  const header = (name) => String(req.headers[name] || "").trim();
+  return {
+    sessionId: sessionIdOf(req.headers, body),
+    client: req.headers["user-agent"],
+    lane: header("x-claude-code-agent-id") || header("x-claude-code-agent-type") || header("x-claude-code-request-class") || "main",
+    requestClass: header("x-claude-code-request-class"),
+  };
+}
+
 // `parsed`, `headers` and `onUnavailable` are used for offloaded subscription turns: the body is already
 // read, the headers carry no subscription credential, and a failure goes to onUnavailable unwritten.
 async function handleChat(req, res, config, { anthropic, parsed: preParsed, headers = req.headers, responseModel, onUnavailable, keepWarm }) {
@@ -440,6 +452,11 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   }
 
   const replyModel = responseModel || parsed.model;
+  // An offloaded side request is not this session's own conversation.
+  if (!onUnavailable) {
+    const ledger = observeSessionLedger(openaiBody.messages, config, ledgerMeta(req, parsed));
+    openaiBody = injectLedger(openaiBody, ledger, { enabled: config.settings?.sessionLedgerInject === true });
+  }
   let result;
   // The subscription turn can run for minutes, so do not hold the paid budget for it.
   const fallBack = () => {
@@ -626,6 +643,8 @@ async function handleResponses(req, res, config) {
     return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
   }
 
+  const ledger = observeSessionLedger(openaiBody.messages, config, ledgerMeta(req, parsed));
+  openaiBody = injectLedger(openaiBody, ledger, { enabled: config.settings?.sessionLedgerInject === true });
   let result;
   try {
   // The chat body has no prompt_cache_key, so hand it on for the session view.
@@ -817,6 +836,12 @@ async function handleProxyRequest(req, res, config, keepWarm) {
 
       if (req.method === "GET" && (pathname === "/health" || pathname === "/api/stats")) {
         return json(res, 200, healthPayload(config, keepWarm));
+      }
+      // Holds commands and file paths, so a forwarded request needs the key even without --tunnel.
+      if (req.method === "GET" && pathname === "/api/ledger") {
+        const keyed = config.runtime.proxyApiKey && keysMatch(extractKey(req), config.runtime.proxyApiKey);
+        if (!keyed && !isDirectLoopback(req, config)) return json(res, 403, { error: { message: "Session ledger is local-only" } });
+        return json(res, 200, { inject: config.settings?.sessionLedgerInject === true, sessions: ledgerSnapshot() });
       }
       if (req.method === "GET" && pathname === "/api/balances") {
         return json(res, 200, await readOpenRouterBalance(config));

@@ -5,12 +5,13 @@ import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { optimizeNativeResponsesTrailing } from "./optimizer.js";
 import { openaiBlockedJson } from "./loop-guard.js";
 import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
-import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordCacheBooster, recordCacheKeyRpm } from "./state.js";
+import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordCacheBooster, recordCacheKeyRpm, recordOutput } from "./state.js";
+import { injectLedger } from "./ledger.js";
 import { injectPassthroughCacheKey, promotePassthroughInstructions, trackCacheKeyRequest } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
-import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, trimmedPayload } from "./passthrough-common.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
 const CHATGPT_ORIGIN = "https://chatgpt.com";
 const CODEX_BASE_PATH = "/backend-api/codex";
@@ -167,6 +168,7 @@ function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
   // OpenAI's input_tokens includes the cached and written tokens. State keeps the three apart.
   const uncached = Math.max(0, total - cacheRead - cacheWrite);
   recordSubscriptionTurn(loadState(), { mode: "codex-sub", model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
+  recordOutput(loadState(), body ? fleetIdentity(req.headers, body) : null, { model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output }, config);
   if (body) {
     recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
     const session = String(body.prompt_cache_key || req.headers.session_id || req.headers["session-id"] || "");
@@ -221,10 +223,13 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
     return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage) => record(config, "", usage, 0) });
   }
 
-  const livelock = observeCompaction(compactionView(parsed), config, {
+  const view = compactionView(parsed);
+  const meta = {
     sessionId: String(parsed.prompt_cache_key || req.headers.session_id || req.headers["session-id"] || ""),
     client: req.headers["user-agent"],
-  });
+  };
+  const livelock = observeCompaction(view, config, meta);
+  const ledger = observeSessionLedger(view, config, meta);
   const loop = livelock.blocked ? livelock : confirmedCodexLoop(parsed.input, config.settings);
   if (loop.blocked) {
     if (!livelock.blocked) recordLoopBlock(loadState());
@@ -242,6 +247,11 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   const trimmed = trimBody(parsed, config);
   let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
   let sent = payload === raw ? parsed : trimmed.body;
+  const noted = injectLedger(sent, ledger, { enabled: config.settings?.sessionLedgerInject === true });
+  if (noted !== sent) {
+    const text = spliceJson(String(payload), sent, noted);
+    if (text != null) [payload, sent] = [text, noted];
+  }
   const promoted = promotePassthroughInstructions(String(payload), sent, req.headers, config.settings);
   if (promoted) {
     ({ payload, body: sent } = promoted);

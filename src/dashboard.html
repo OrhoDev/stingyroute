@@ -51,6 +51,7 @@
     .sub-toggles { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px; }
     .sub-toggles button[aria-pressed="true"] { border-color: #8fbf8f; color: #8fbf8f; }
     .sub-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; padding: 0 12px 12px; }
+    .output-stats { grid-template-columns: repeat(4, 1fr); padding-top: 12px; }
     .sub-line { margin: 0; padding: 0 12px 12px; color: var(--text-muted); font-size: 12px; }
     .sub-line[hidden] { display: none; }
     #subStatus.err, #cacheWarn { color: #e7b4b4; }
@@ -159,7 +160,7 @@
       header { align-items: flex-start; }
       .kpis { grid-template-columns: repeat(2, 1fr); gap: 14px 12px; }
       .hero { grid-template-columns: 1fr; }
-      .sub-stats { grid-template-columns: repeat(2, 1fr); }
+      .sub-stats, .output-stats { grid-template-columns: repeat(2, 1fr); }
       .cfg-grid { grid-template-columns: 1fr; }
       .feed .route { max-width: 220px; }
     }
@@ -271,6 +272,20 @@
     </section>
     <div class="hero" id="hero"></div>
     <div class="kpis" id="kpis"></div>
+    <section>
+      <h2>Output Tokens</h2>
+      <div class="panel">
+        <div class="sub-stats output-stats" id="outputStats"></div>
+        <div class="scroll">
+          <table class="feed">
+            <thead>
+              <tr><th>Session</th><th>Agent</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Output</th><th class="num">Output / input</th><th class="num">Est. output cost</th><th class="num">Spikes</th><th class="num">Largest reply</th></tr>
+            </thead>
+            <tbody id="outputRows"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
     <section>
       <h2>Subscription Mode</h2>
       <div class="panel">
@@ -1148,6 +1163,29 @@
         ? "Tip: " + data.ttlIdleBusts + " recent subagent cache bust(s) after more than 5 idle minutes. Consider subagentPromptCacheTtl: \"1h\" in Claude Code settings for new sessions (1h cache writes cost more)."
         : "";
     }
+    function renderOutput(data) {
+      const output = data.output || { totals: {}, sessions: [] };
+      const total = output.totals || {};
+      const share = (value) => value == null ? "n/a" : (value * 100).toFixed(value < 0.1 ? 1 : 0) + "%";
+      const stats = document.getElementById("outputStats");
+      stats.replaceChildren();
+      for (const [label, value, sub, title] of [
+        ["Output tokens", tokens(total.outputTokens), tokens(total.turns) + " replies", "Tokens the models wrote back, including reasoning when the provider counts it."],
+        ["Output / input", share(total.outputPerInput), "of all input, cached or not", "Output tokens divided by all input tokens."],
+        ["Est. output cost", "≈" + money(total.outputUsd), share(total.outputCostShare) + " of estimated spend", "At API list prices. Free tiers count as zero. Subscription plans are not billed per token."],
+        ["Verbosity spikes", tokens(total.spikes), "unusually long replies", "A reply of at least 2,000 tokens that is over 3 times the session average."]
+      ]) {
+        const card = el("div", { className: "kpi", title });
+        card.append(el("span", null, label), el("b", null, value), el("small", null, sub));
+        stats.append(card);
+      }
+      fillRows("outputRows", (output.sessions || []).slice(0, 10).map((row) => [
+        [row.session.slice(0, 8)],
+        [row.agent + (row.agentId ? " " + row.agentId.slice(0, 12) : ""), row.model],
+        [tokens(row.turns)], [tokens(row.inputTokens)], [tokens(row.outputTokens)],
+        [share(row.outputPerInput)], ["≈" + money(row.outputUsd)], [tokens(row.spikes)], [tokens(row.maxOutputTokens)]
+      ]), "No replies seen since the proxy started", 9);
+    }
     function renderDiagnostics(data) {
       fillRows("cacheBusts", (data.cacheBusts || []).slice(0, 10).map((event) => [
         [new Date(event.at).toLocaleTimeString()],
@@ -1362,6 +1400,7 @@
       }
       clock.textContent = new Date().toLocaleTimeString();
       renderSubscription(data);
+      renderOutput(data);
       renderDiagnostics(data);
       renderFleet(data);
       updateModeSwitch(data);
