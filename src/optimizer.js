@@ -116,6 +116,12 @@ function transformToolParts(content, fn) {
   });
 }
 
+export function compareToolNames(a, b) {
+  const an = a?.function?.name || a?.name || "";
+  const bn = b?.function?.name || b?.name || "";
+  return an.localeCompare(bn);
+}
+
 export function alignTools(tools) {
   if (!Array.isArray(tools)) return tools;
   return tools
@@ -125,11 +131,7 @@ export function alignTools(tools) {
       if (copy?.parameters) copy.parameters = sortKeysDeep(copy.parameters);
       return copy;
     })
-    .sort((a, b) => {
-      const an = a?.function?.name || a?.name || "";
-      const bn = b?.function?.name || b?.name || "";
-      return an.localeCompare(bn);
-    });
+    .sort(compareToolNames);
 }
 
 function extractVolatile(text) {
