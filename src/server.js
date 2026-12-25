@@ -14,6 +14,7 @@ import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, readHookState } from "./hook.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
+import { laneKey, noteStall } from "./affinity.js";
 import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
 import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
 import { observeCompaction } from "./passthrough-common.js";
@@ -435,6 +436,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   // This check ignores tool results. The subscription path also compares those before it blocks a turn.
   if (history.blocked && onUnavailable) return onUnavailable();
   if (history.blocked) {
+    noteStall(laneKey(parsed, headers));
     recordLoopBlock(loadState());
     return sendBlocked(res, openaiBody.model, history.message, { anthropic, stream });
   }
@@ -481,6 +483,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     const loop = checkResponseLoop(openaiBody.messages, result.json, config.settings);
     if (loop.blocked && onUnavailable) return fallBack();
     if (loop.blocked) {
+      noteStall(laneKey(parsed, headers));
       recordLoopBlock(loadState());
       if (anthropic && stream) {
         res.writeHead(200, { "content-type": "text/event-stream" });
@@ -534,6 +537,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
   if (loop.blocked && onUnavailable) return fallBack();
   if (loop.blocked) {
+    noteStall(laneKey(parsed, headers));
     recordLoopBlock(loadState());
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     res.end(anthropic ? anthropicBlockedSse(openaiBody.model, loop.message) : openaiBlockedSse(openaiBody.model, loop.message));
@@ -616,7 +620,10 @@ async function handleResponses(req, res, config) {
   });
   const history = livelock.blocked ? livelock : checkHistoryLoop(openaiBody.messages, config.settings);
   if (history.blocked) {
-    if (!livelock.blocked) recordLoopBlock(loadState());
+    if (!livelock.blocked) {
+      noteStall(laneKey(parsed, req.headers));
+      recordLoopBlock(loadState());
+    }
     const blocked = openaiBlockedJson(openaiBody.model, history.message);
     if (stream) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -655,6 +662,7 @@ async function handleResponses(req, res, config) {
     }
     const loop = checkResponseLoop(openaiBody.messages, result.json, config.settings);
     if (loop.blocked) {
+      noteStall(laneKey(parsed, req.headers));
       recordLoopBlock(loadState());
       const blocked = openaiBlockedJson(openaiBody.model, loop.message);
       if (stream) {
@@ -689,6 +697,7 @@ async function handleResponses(req, res, config) {
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
   if (loop.blocked) {
+    noteStall(laneKey(parsed, req.headers));
     recordLoopBlock(loadState());
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     res.end(streamChatToResponsesSse(openaiBlockedJson(openaiBody.model, loop.message), parsed.model || openaiBody.model));

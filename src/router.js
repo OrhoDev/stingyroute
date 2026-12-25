@@ -1,4 +1,5 @@
 import { fleetIdentity, recordFleetTurn } from "./fleet.js";
+import { laneKey, noteCacheRead, noteServed, planRoute } from "./affinity.js";
 import { fallbackPrice, normalizeModel, priceFor, routedSavings } from "./pricing.js";
 import { resolveApiKey, apiKeyFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
 import { redactLogText } from "./redact.js";
@@ -494,6 +495,14 @@ function requestSavings(config, { provider, requestedModel, offloaded, rawTokens
 
 export function computeShadow(runtime, rawTokens, outputTokens) {
   return ((rawTokens || 0) * (runtime.shadowBillInputPer1M || 0) + (outputTokens || 0) * (runtime.shadowBillOutputPer1M || 0)) / 1_000_000;
+}
+
+// List price per 1M tokens as the break-even check and the tier ladder see it. A free route costs nothing.
+function routePrice(provider, config) {
+  if (requestUsesFreeModel(provider, config)) return { input: 0, cacheRead: 0 };
+  const priced = pricingProvider(provider, config);
+  const input = Number(priced.inputCostPer1M || 0);
+  return { input, cacheRead: Number(priced.cachedInputCostPer1M ?? input * (priced.cacheReadMultiplier ?? 0.1)) };
 }
 
 function quotaKey(provider) {
@@ -1138,6 +1147,25 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     if (routeInfo.unknownFallback) skipped = [{ id: routeInfo.unknownFallback, reason: "unknown_model_fallback" }, ...skipped];
   }
   const freeOnly = routingMode === "free-only";
+  // Only the proxy's own picks are pinned or reordered. A model the client named is left as asked.
+  let ticket = null;
+  if (routeInfo.routeType === "profile" && !sidecar && selected.length) {
+    const raw = estimateInputTokens(body, 1);
+    const plan = planRoute({
+      lane: laneKey(clientBody, headers),
+      scope: JSON.stringify([profileName, agent]),
+      messages: Array.isArray(body.messages) ? body.messages : [],
+      candidates: selected,
+      settings: config.settings,
+      offloaded,
+      price: (provider) => routePrice(provider, config),
+      promptTokens: (provider) => Math.ceil(raw * calibrationFactor(state, provider.id)),
+      findProvider: (id) => providerById(config, id),
+    });
+    selected = plan.selected;
+    skipped = [...skipped, ...plan.bypassed];
+    ticket = plan.ticket;
+  }
   if (!selected.length) {
     const budgetHit = skipped.some((s) => s.reason === "budget");
     const costHit = skipped.some((s) => s.reason === "max-request-cost");
@@ -1432,6 +1460,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           failovers.push({ id: provider.id, reason: streamFail });
           continue;
         }
+      noteServed(ticket, provider.id);
       armKeepWarm(warm, { config, state, provider, profile, profileName, agent, sent: result.sent, usage: warm ? sseStartUsage(sseText) : null });
       const heldBudget = releaseBudget;
       releaseBudget = () => {};
@@ -1439,6 +1468,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         status: 200,
         stream: true,
         provider,
+        ticket,
         profileName,
         agent,
         optimized,
@@ -1543,10 +1573,12 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         continue;
       }
       captureThoughtSignaturesFromResponse(openai, provider);
+      noteServed(ticket, provider.id);
       const reported = parseUsage(openai.usage || {});
       if (openai.id) reported.id = openai.id;
       if (reported.prompt) updateCalibration(state, provider.id, estimated, billedUsageParts(reported).promptTokens);
       const usage = withEstimatedUsage(reported, estimated, messageChars(openai.choices?.[0]?.message));
+      noteCacheRead(ticket, provider.id, usage.cached);
       const billed = billedUsageParts(usage);
       const resolved = resolveCost(provider, usage, config);
       const costUsd = resolved.costUsd;
@@ -1737,6 +1769,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   const sseText = String(result.sseText || "");
   const assembled = sseToOpenAIResponse(result.provider, sseText, result.provider.model);
   const parsed = withEstimatedUsage(reported, result.estimated, streamOutputChars(result.provider, assembled, sseText));
+  noteCacheRead(result.ticket, result.provider.id, parsed.cached);
   const billed = billedUsageParts(parsed);
   const resolved = resolveCost(result.provider, parsed, config);
   const costUsd = resolved.costUsd;

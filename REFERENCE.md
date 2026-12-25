@@ -164,6 +164,23 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - `/api/stats` reports `cacheBoosters`: requests each booster changed.
 - A `prompt_cache_key` with more than 15 `/v1/responses` requests in a minute (OpenAI providers and Codex passthrough) is listed in `cacheKeyWarnings` on `/api/stats` (newest first, 20 keys, kept in `state.json`). It is advisory: nothing is delayed or changed.
 
+### Cache-aware offload (`settings.cacheAwareRouting`, `src/affinity.js`)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `classificationMode` | `"user_turn"` | The model is picked when a new user prompt arrives and held for its tool rounds. `"per_request"` picks again on every request. |
+| `breakEven` | `true` | A new turn stays on the warm model when `warm cache-read price * last cache-read tokens` is less than `cheap input price * estimated prompt tokens`. |
+| `stallEscalation` | `true` | After 2 identical tool calls or 2 tool errors in a row, the next attempt moves one tier up. |
+
+- Applies to profile routes (`auto` and named profiles) and to offloaded Claude subscription turns. A model the client named itself is never reordered.
+- Only the provider order changes. Request bytes are not rewritten.
+- Budget, quota, cooldown, free-only and paid-only rules run first. A held or escalated provider that is not eligible is skipped, and escalation can spend paid budget if the waterfall has a paid provider.
+- Tiers are the eligible providers sorted by list input price, with waterfall order breaking ties.
+- On the subscription the tier above the last offload provider is your plan model. A turn that started on the plan stays there even if the automatic offload threshold is crossed mid-turn.
+- A cache read counts as warm for 5 minutes. Only cache reads count, so the first turn after a cache write is not protected.
+- Tool errors are only visible on Anthropic-format requests (`is_error`). OpenAI and Responses clients are escalated on repeated calls only.
+- A reply blocked by the loop guard also moves the next attempt up. State is held in memory, one entry per conversation and subagent, and resets on restart.
+
 ### Anthropic cache keep-warm (`settings.cacheKeepWarm`, `src/cache-keep-warm.js`)
 
 | Setting | Default | Effect |

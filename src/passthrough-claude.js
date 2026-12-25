@@ -3,6 +3,7 @@
 // settings.cacheKeepWarm.subscription is on is it also held in memory, for the warming pings of that session.
 import path from "node:path";
 import { isDirectLoopback, keysMatch } from "./net-guard.js";
+import { heldChoice, laneKey, noteChoice, notePrimaryCache } from "./affinity.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn } from "./state.js";
@@ -10,7 +11,7 @@ import { readBlobUsable } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
-import { fallbackPrice, subscriptionSavings } from "./pricing.js";
+import { fallbackPrice, priceFor, subscriptionSavings } from "./pricing.js";
 import { autoOffloadActive } from "./pace.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
@@ -76,11 +77,12 @@ function cacheLane(req, body) {
   return { session, lane: header(req, "x-claude-code-agent-id") || agentType || requestClass || "main" };
 }
 
-// The offload model for this request, or "" when it must stay on the subscription.
-export function offloadTarget(req, config, now = Date.now()) {
+// The offload model for this request, or "" when it must stay on the subscription. `held` means this turn was already
+// offloaded, so it stays there even if plan utilization has since dropped under the automatic threshold.
+export function offloadTarget(req, config, now = Date.now(), held = false) {
   const hints = config.settings?.subscriptionPassthrough?.offloadHints;
   // Past the utilization threshold the same turns are offloaded even with offloadHints switched off.
-  if (!hints || (hints.enabled !== true && !autoOffloadActive(config, now))) return "";
+  if (!hints || (!held && hints.enabled !== true && !autoOffloadActive(config, now))) return "";
   const requestClass = String(req.headers["x-claude-code-request-class"] || "").trim();
   if (!requestClass || requestClass === "main") return "";
   const listed = (hints.classes || []).includes(requestClass);
@@ -221,6 +223,7 @@ function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
     recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
     const { agentType, requestClass } = hintHeaders(req);
     const subagent = !["auxiliary", "compaction"].includes(requestClass) && Boolean(header(req, "x-claude-code-agent-id") || agentType || requestClass === "subagent" || requestClass === "workflow");
+    notePrimaryCache(laneKey(body, req.headers), { price: priceFor(model, config.providers), cacheReadTokens: cacheRead }, at);
     recordCacheTurn({ ...cacheLane(req, body), subagent, fingerprint: prefixFingerprint("claude-sub", body), inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
   }
   console.log(`[claude-sub] ${name} | in:${input + cacheRead + cacheWrite}(cached:${cacheRead}) out:${output} | trimmed:${tokensStripped} | $0.00`);
@@ -286,7 +289,10 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
 
   // A new request cancels this thread's pending ping at once, wherever the turn ends up going.
   const warm = keepWarm?.begin({ mode: "sub", headers: req.headers, body: parsed });
+  const lane = laneKey(parsed, req.headers);
   const native = () => {
+    // Also covers a failed offload: the rest of the turn stays on the subscription.
+    noteChoice(lane, parsed.messages, "native");
     const livelock = compactionVerdict(req, parsed, config);
     const loop = livelock.blocked ? livelock : confirmedLoop(parsed.messages, config.settings);
     if (loop.blocked) {
@@ -339,8 +345,11 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
     });
   };
 
-  const target = offloadTarget(req, config);
+  const held = heldChoice(lane, parsed.messages, config.settings);
+  if (held === "native") return native();
+  const target = offloadTarget(req, config, Date.now(), held === "offload");
   if (target && canOffload(parsed)) {
+    noteChoice(lane, parsed.messages, "offload");
     return offload(parsed, target, native);
   }
   return native();

@@ -1,3 +1,4 @@
+import { resetAffinity } from "./affinity.js";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -1171,6 +1172,7 @@ export function resetMemoryForTests() {
   resetPrefixCache();
   resetDiagnostics();
   resetCacheBoosterPins();
+  resetAffinity();
   if (timer) {
     clearTimeout(timer);
     timer = null;

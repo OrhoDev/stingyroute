@@ -61,6 +61,20 @@ export function normalizeCacheBoosters(value) {
   return out;
 }
 
+export const DEFAULT_CACHE_AWARE_ROUTING = Object.freeze({ classificationMode: "user_turn", breakEven: true, stallEscalation: true });
+const CLASSIFICATION_MODES = new Set(["user_turn", "per_request"]);
+
+export function normalizeCacheAwareRouting(value) {
+  const label = "settings.cacheAwareRouting";
+  if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error(`${label} must be an object`);
+  const out = { ...DEFAULT_CACHE_AWARE_ROUTING, ...(value || {}) };
+  if (!CLASSIFICATION_MODES.has(out.classificationMode)) throw new Error(`${label}.classificationMode must be "user_turn" or "per_request"`);
+  for (const name of ["breakEven", "stallEscalation"]) {
+    if (typeof out[name] !== "boolean") throw new Error(`${label}.${name} must be a boolean`);
+  }
+  return out;
+}
+
 export const DEFAULT_SETTINGS = {
   redactSecretsOnFreeTiers: true,
   historyTruncation: "free-only",
@@ -94,6 +108,7 @@ export const DEFAULT_SETTINGS = {
   cacheSafeMode: "auto",
   cacheBoosters: DEFAULT_CACHE_BOOSTERS,
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
+  cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
   subscriptionPassthrough: {
     claude: false,
     codex: false,
@@ -512,6 +527,7 @@ export function validateConfig(raw) {
   checkCompactionSettings(settings);
   settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
+  settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -812,6 +828,10 @@ export function mergeEditableConfig(live, payload) {
   settings.cacheKeepWarm = normalizeCacheKeepWarm({
     ...live.settings?.cacheKeepWarm,
     ...plainObject(payload.settings?.cacheKeepWarm, "settings.cacheKeepWarm"),
+  });
+  settings.cacheAwareRouting = normalizeCacheAwareRouting({
+    ...live.settings?.cacheAwareRouting,
+    ...plainObject(payload.settings?.cacheAwareRouting, "settings.cacheAwareRouting"),
   });
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');
