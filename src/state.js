@@ -708,6 +708,12 @@ export function recordFailedAttempt(state, entry, now = new Date()) {
   scheduleSave();
 }
 
+// A cache warming ping is billed but is not a request anyone made, so it only counts against budgets.
+export function recordKeepWarmSpend(state, entry, now = new Date()) {
+  addSpend(state, entry, now);
+  scheduleSave();
+}
+
 export function recordCompletion(state, entry, now = new Date()) {
   const totals = state.totals;
   totals.requests += 1;
