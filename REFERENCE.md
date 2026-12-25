@@ -1,8 +1,8 @@
-# StingyRoute — Official Provider, Protocol & Harness Reference (Dec 2026)
+# StingyRoute: Official Provider, Protocol & Harness Reference (Dec 2026)
 
 Every adapter, billing path, MCP RPC, and hook contract MUST follow these verified specs.
 
-When updating code, check the linked official doc or `llms.txt` first—do not guess schemas.
+When updating code, check the linked official doc or `llms.txt` first. Do not guess schemas.
 
 ---
 
@@ -123,11 +123,20 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 ### Wrapper commands and the compaction guard
 
-- `stingyroute claude` sets `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_GATEWAY_HINT_HEADERS` for the child. With `claude-sub` on it removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_MODEL=auto`; otherwise it sets the auth token to `PROXY_API_KEY`.
+- `stingyroute [--port N] [--local] claude|codex [args...]` probes `/health`, starts the proxy in the background when nothing answers (log: `~/.stingyroute/proxy.log`), and runs the CLI from PATH. No client config file is written. The proxy keeps running after the CLI exits. A port held by something else is an error.
+- `stingyroute claude` sets `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_GATEWAY_HINT_HEADERS` for the child. With `claude-sub` on it removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_MODEL=auto`; otherwise it removes `ANTHROPIC_API_KEY` and sets the auth token to `PROXY_API_KEY`.
 - `stingyroute codex` selects a `stingyroute` provider with `-c` overrides. With `codex-sub` on it uses `requires_openai_auth`; otherwise `env_key=STINGYROUTE_API_KEY`. An `env_key` or `model = "auto"` left in `~/.codex/config.toml` still applies, so remove them for subscription use.
 - The compaction guard fires when the same file read returns the same content `settings.compactionRereadThreshold` times (default 3, 0 disables) within the last `compactionRereadWindow` reads (default 40) after a compaction.
 - `settings.compactionGuard`: `observe` (default) only counts, `hint` also answers the turn locally without calling upstream, `off` disables. Counters are `compaction*` in `/health` totals. History is held in memory and resets on restart.
 - Shell reads it recognizes: `cat`, `type`, `Get-Content`, `head`, `tail` and `sed -n` on one file, optionally after `cd`.
+
+### Native tool-output trimming (subscription passthrough, `src/optimizer.js`)
+
+- `trimNativeText` is a function of the output text, tool name, settings and compression level only. The same input gives the same bytes on every turn, wherever the message sits.
+- File-read tools, unified diffs and unnamed tools are not rewritten. Only the size cap applies to them.
+- Other outputs lose ANSI codes and repeated log lines. Above 1,500 characters: runs of 5 or more passing test lines or build/install lines become a count, and `\r` progress frames resolve to the last one. `aggressive` also strips trailing spaces and extra blank lines.
+- JSON arrays of 12 or more objects above 3,000 characters keep the first 3, the last 2 and any item mentioning error, warn, fail or exception, with `{"_omitted": N}` in the gaps. Applied only if at least 30% smaller.
+- The result is never empty and never longer than the input. `singleToolMaxChars` (default 12000) truncates and saves the full text as a blob. `passthroughCompression: "off"` disables all of it.
 
 ### Turn-0 prefix tax and session leaderboard
 
@@ -150,6 +159,7 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 | `injectPromptCacheKeyPassthrough` | `false` | Opt-in for Codex passthrough: adds the derived `prompt_cache_key` when the client sent none. |
 
 - Subscription passthrough stays byte-faithful unless `promoteGpt62InstructionsPassthrough` or `injectPromptCacheKeyPassthrough` is on. Check that the Codex backend accepts a request without `instructions` before relying on it.
+- Subscription passthrough bytes can also change through `cacheKeepWarm.subscription` with `adaptiveTtl` (1h TTL), described below.
 - Each choice is fixed per conversation (in memory, 1h idle), so editing settings does not rewrite a cached prefix. A restart forgets it.
 - `/api/stats` reports `cacheBoosters`: requests each booster changed.
 - A `prompt_cache_key` with more than 15 `/v1/responses` requests in a minute (OpenAI providers and Codex passthrough) is listed in `cacheKeyWarnings` on `/api/stats` (newest first, 20 keys, kept in `state.json`). It is advisory: nothing is delayed or changed.
@@ -159,7 +169,7 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `enabled` | `false` | API-key `/v1/messages` turns served by an `anthropic` dialect provider. |
-| `subscription` | `false` | Claude subscription passthrough. Pings count against your plan limits. |
+| `subscription` | `false` | Claude subscription passthrough. Off by default because pings spend your plan's rate limits while you send nothing, and the OAuth header stays in memory between turns. |
 | `intervalMs` | `270000` | Idle time before a ping (at most 290000). |
 | `maxPings` | `11` | Pings per idle period, about 50 minutes. |
 | `adaptiveTtl` | `true` | After a cache expires during a pause over 5 minutes, use `ttl: "1h"` for the rest of that session. 1h writes cost more. Only covers traffic switched on above. |
@@ -222,7 +232,7 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 | **Cursor / Grok Build** | `~/.cursor/hooks.json` | **Local MCP only:** `{ updated_mcp_tool_output: ... }` *(cloud HTTP MCP sends* `{"redacted": true}`*)* | Exit `0` + `{ permission: "deny", agent_message }` or exit `2` | Permission hooks are **fail-closed** on invalid JSON / schema mismatch! Windows desktop runs hooks via PowerShell. Docs: [https://cursor.com/docs/agent/hooks](https://cursor.com/docs/agent/hooks) · [https://docs.grok.com](https://docs.grok.com) |
 
-| **OpenAI Codex** | `~/.codex/hooks.json` `%USERPROFILE%\.codex\hooks.json`), `.codex/hooks.json` | **NO** `additionalProperties: false` — rejects `updatedToolOutput`!) | `{ decision: "block", reason }` (or `permissionDecision: "deny"` + non-empty `permissionDecisionReason`; trust via `/hooks`) | One unknown key marks hook `Failed` and proceeds! Hook output capped ~2,500 tokens. Known Windows enforce gap `openai/codex#27833`). Docs: [https://learn.chatgpt.com/docs/hooks](https://learn.chatgpt.com/docs/hooks) |
+| **OpenAI Codex** | `~/.codex/hooks.json` `%USERPROFILE%\.codex\hooks.json`), `.codex/hooks.json` | **NO** `additionalProperties: false`, rejects `updatedToolOutput`!) | `{ decision: "block", reason }` (or `permissionDecision: "deny"` + non-empty `permissionDecisionReason`; trust via `/hooks`) | One unknown key marks hook `Failed` and proceeds! Hook output capped ~2,500 tokens. Known Windows enforce gap `openai/codex#27833`). Docs: [https://learn.chatgpt.com/docs/hooks](https://learn.chatgpt.com/docs/hooks) |
 
 | **Antigravity CLI `agy`)** | `.agents/hooks.json` or `~/.gemini/config/hooks.json` *(NOT* `antigravity-cli/settings.json`*!)* | **NO** `PostToolUse` has no output payload rewrite) | **Exit `0` + `{ "decision": "deny", "reason": "..." }`** | Non-zero exit / invalid JSON **fails open**! Env vars are sanitized. Remote MCP needs **Streamable HTTP** (no legacy SSE). ACP `overwrite` ignored. Docs: `antigravity.google` Hooks & Migration pages |
 
