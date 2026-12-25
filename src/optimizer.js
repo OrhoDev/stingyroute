@@ -1037,6 +1037,111 @@ export function detectCapabilities(body) {
   return { hasImages, hasTools };
 }
 
+// Content-aware rules for large non-file outputs. Each one looks only at the text it is given.
+const CONTENT_AWARE_MIN_CHARS = 1500;
+const MIN_COLLAPSE_RUN = 5;
+const JSON_ARRAY_MIN_CHARS = 3000;
+const JSON_ARRAY_MIN_ITEMS = 12;
+const JSON_ARRAY_MAX_RATIO = 0.7;
+
+// Marks used by node:test, jest, vitest, and TAP, then the pytest, cargo, and go equivalents.
+const PASSING_LINE = /^\s*(?:✔|✓|PASS |ok |--- PASS: |=== (?:RUN|PAUSE|CONT) )|^test \S.* \.\.\. ok$|\sPASSED(?:\s+\[\s*\d+%\])?$/;
+// `ok  <package> 0.2s` is go's per-package summary, not a single test.
+const GO_PACKAGE_SUMMARY = /^ok\s+\S+\s+(?:\d+(?:\.\d+)?s\b|\(cached\))/;
+const BUILD_NOISE_LINE = /^\s*(?:(?:Compiling|Checking|Documenting|Downloading|Downloaded|Fetching|Installing|Collecting|Unpacking|Resolving|Updating|Locking|Adding|Building wheel|Using cached|Requirement already satisfied:|Setting up|Preparing to unpack|Selecting previously|Get:\d|Hit:\d|npm (?:http|timing|sill|verb)) |[0-9a-f]{12}: (?:Pulling fs layer|Waiting|Downloading|Extracting|Verifying Checksum|Download complete|Pull complete|Already exists))/;
+const PROBLEM_LINE = /\b(?:warn(?:ing)?|errors?|err!|fail(?:ed|ure|s)?|exception|fatal|panic|deprecated|vulnerabilit(?:y|ies))\b/i;
+const PROBLEM_TEXT = /error|warn|fail|exception/i;
+
+// `--- PASS: TestX` is go test output, not the header of a diff.
+function isUnifiedDiff(text) {
+  return looksLikeDiff(stripAnsi(text).replace(/^--- (?:PASS|FAIL|SKIP): .*$/gm, ""));
+}
+
+// Progress bars redraw one line with `\r`. Only the last frame was ever visible.
+function resolveProgressFrames(text) {
+  return text
+    .split("\n")
+    .map((line) => {
+      const body = line.replace(/\r+$/, "");
+      if (!body.includes("\r")) return line;
+      return `${body.slice(body.lastIndexOf("\r") + 1)}${line.endsWith("\r") ? "\r" : ""}`;
+    })
+    .join("\n");
+}
+
+function collapseLineRuns(text, matches, label) {
+  const lines = text.split("\n");
+  const out = [];
+  let i = 0;
+  while (i < lines.length) {
+    let j = i;
+    while (j < lines.length && matches(lines[j].trimEnd())) j += 1;
+    if (j - i >= MIN_COLLAPSE_RUN) out.push(`[... ${j - i} ${label} omitted ...]`);
+    else for (let k = i; k < Math.max(j, i + 1); k += 1) out.push(lines[k]);
+    i = Math.max(j, i + 1);
+  }
+  return out.join("\n");
+}
+
+const isPassingTestLine = (line) => PASSING_LINE.test(line) && !GO_PACKAGE_SUMMARY.test(line);
+const isBuildNoiseLine = (line) => BUILD_NOISE_LINE.test(line) && !PROBLEM_LINE.test(line);
+
+function mentionsProblem(value) {
+  if (typeof value === "string") return PROBLEM_TEXT.test(value);
+  if (!value || typeof value !== "object") return false;
+  return Object.entries(value).some(([key, child]) => (!Array.isArray(value) && PROBLEM_TEXT.test(key)) || mentionsProblem(child));
+}
+
+// Returns null when the text is not a large array of objects.
+function parseLargeObjectArray(text) {
+  const trimmed = text.trim();
+  if (trimmed.length <= JSON_ARRAY_MIN_CHARS || !trimmed.startsWith("[") || jsonRawHasUnsafeInteger(trimmed)) return null;
+  let items;
+  try {
+    items = JSON.parse(trimmed);
+  } catch {
+    return null;
+  }
+  if (!Array.isArray(items) || items.length < JSON_ARRAY_MIN_ITEMS) return null;
+  if (!items.every((item) => item && typeof item === "object" && !Array.isArray(item))) return null;
+  return jsonUnsafeToRewrite(trimmed, items) ? null : items;
+}
+
+// Keeps the first 3 items, the last 2, and any that mention a problem. Each gap becomes a count.
+function sampleJsonArray(text, items) {
+  const out = [];
+  let omitted = 0;
+  items.forEach((item, index) => {
+    if (index < 3 || index >= items.length - 2 || mentionsProblem(item)) {
+      if (omitted) out.push({ _omitted: omitted });
+      omitted = 0;
+      out.push(item);
+    } else {
+      omitted += 1;
+    }
+  });
+  const next = JSON.stringify(out);
+  return next.length <= text.length * JSON_ARRAY_MAX_RATIO ? next : text;
+}
+
+// Lossless-enough cleanup for tool output that is neither a file read nor a diff.
+function compressNativeOutput(text, compression) {
+  const large = text.length > CONTENT_AWARE_MIN_CHARS;
+  const items = large ? parseLargeObjectArray(text) : null;
+  if (items) {
+    const sampled = sampleJsonArray(text, items);
+    if (sampled !== text) return sampled;
+  }
+  let next = large && !items ? resolveProgressFrames(text) : text;
+  next = stripLogNoise(next, compression).text;
+  if (compression === "aggressive") next = next.replace(/(?<=[^ \t\n])[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
+  if (large && !items) {
+    next = collapseLineRuns(next, isPassingTestLine, "passing test lines");
+    next = collapseLineRuns(next, isBuildNoiseLine, "build/install lines");
+  }
+  return next;
+}
+
 // Same-protocol trimmers. Clients resend the whole history, so every tool output is trimmed on every turn, wherever
 // it sits relative to cache breakpoints. The result depends only on the output, its tool name, and the settings,
 // which keeps the bytes a provider cached on one turn identical on the next.
@@ -1044,20 +1149,20 @@ function trimNativeText(text, toolName, settings, runtime) {
   const compression = runtime.compression || "aggressive";
   if (compression === "off") return text;
   let next = text;
-  // File contents must stay exact for later edits, and an unknown tool may have read a file.
-  const kind = classifyContentKind(toolName);
-  if (toolName && kind !== "file") {
-    next = stripLogNoise(next, compression).text;
-    if (compression === "aggressive" && !looksLikeDiff(next)) {
-      next = next.replace(/(?<=[^ \t\n])[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
-    }
+  // File contents and diffs must stay exact for later edits, and an unknown tool may have read a file.
+  if (toolName && classifyContentKind(toolName) !== "file" && !isUnifiedDiff(text)) {
+    next = compressNativeOutput(text, compression);
   }
   // Anthropic rejects an empty text block, so output that is only escape codes stays as it was.
-  if (!next.trim()) next = text;
+  if (!next.trim() || next.length > text.length) next = text;
   const max = Number(settings?.singleToolMaxChars ?? 12000);
   if (max > 0 && next.length > max) {
-    const id = spillBlob(text, runtime.blobSpilloverDir || path.join(process.cwd(), "blobs"), runtime.writeBlobs);
-    next = `${sliceText(next, max)}\n[truncated; full raw output saved: blob:${id}]`;
+    const kept = sliceText(next, max);
+    const marker = (id) => `\n[truncated; full raw output saved: blob:${id}]`;
+    // A cap close to the output size would otherwise make it longer.
+    if (kept.length + marker("0".repeat(16)).length < next.length) {
+      next = `${kept}${marker(spillBlob(text, runtime.blobSpilloverDir || path.join(process.cwd(), "blobs"), runtime.writeBlobs))}`;
+    }
   }
   return next;
 }
