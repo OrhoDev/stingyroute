@@ -11,6 +11,16 @@ export function joinUrl(base, suffix) {
   return `${left}/${right}`;
 }
 
+// Includes regional hosts such as eu.api.openai.com.
+export function isOpenAIUrl(url) {
+  try {
+    const host = new URL(String(url || "")).hostname;
+    return host === "api.openai.com" || host.endsWith(".api.openai.com");
+  } catch {
+    return false;
+  }
+}
+
 export function isOpenRouterUrl(url) {
   try {
     const host = new URL(String(url || "")).hostname;

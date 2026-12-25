@@ -29,7 +29,9 @@
       "promoteGpt62InstructionsPassthrough": false,
       "stabilizeToolOrder": true,
       "anthropicAutoCache": true,
-      "openrouterSessionPin": true
+      "openrouterSessionPin": true,
+      "injectPromptCacheKey": true,
+      "injectPromptCacheKeyPassthrough": false
     }
   },
   "profiles": {

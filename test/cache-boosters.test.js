@@ -1,7 +1,7 @@
 // Imported first on purpose: this module sits in an import cycle with config, optimizer and state.
 import {
-  boostForProvider, conversationKey, hasCacheControl, promoteInstructions, promotePassthroughInstructions,
-  resetCacheBoosterPins, sortTools, stabilizeToolOrder, wantsAutoCache,
+  boostForProvider, conversationKey, hasCacheControl, injectPassthroughCacheKey, promoteInstructions, promotePassthroughInstructions,
+  resetCacheBoosterPins, trackCacheKeyRequest, sortTools, stabilizeToolOrder, wantsAutoCache,
 } from "../src/cache-boosters.js";
 import { describe, it, before, after, beforeEach, afterEach, mock } from "node:test";
 import assert from "node:assert/strict";
@@ -38,6 +38,31 @@ describe("cache booster settings", () => {
     const next = mergeEditableConfig(live, { settings: { cacheBoosters: { openrouterSessionPin: false } } });
     assert.equal(next.settings.cacheBoosters.anthropicAutoCache, false);
     assert.equal(next.settings.cacheBoosters.openrouterSessionPin, false);
+  });
+});
+
+describe("prompt_cache_key helpers", () => {
+  const on = settings({ injectPromptCacheKeyPassthrough: true });
+  const inject = (body, options = on) => injectPassthroughCacheKey(JSON.stringify(body), body, {}, options);
+
+  it("guards passthrough injection", () => {
+    const body = { model: "gpt-6.2", input: "hi" };
+    assert.equal(inject(body, settings()), null);
+    resetCacheBoosterPins();
+    assert.equal(inject({ ...body, prompt_cache_key: "k" }), null);
+    assert.equal(inject({ ...body, previous_response_id: "resp_1" }), null);
+    assert.equal(inject({ ...body, conversation: "conv_1" }), null);
+    assert.equal(inject({ model: "gpt-6.2", input: [] }), null);
+    const text = `{"input":"hi","metadata":{"n":12345678901234567890}}`;
+    assert.equal(injectPassthroughCacheKey(text, JSON.parse(text), {}, on), null);
+    assert.match(inject(body).body.prompt_cache_key, /^sr-[0-9a-f]{32}$/);
+  });
+
+  it("counts only the last minute of requests for a key", () => {
+    for (let i = 0; i < 20; i += 1) trackCacheKeyRequest("k", 1000 + i);
+    assert.equal(trackCacheKeyRequest("other", 1020), 1);
+    assert.equal(trackCacheKeyRequest("k", 1020), 21);
+    assert.equal(trackCacheKeyRequest("k", 1000 + 2 * 60_000), 1);
   });
 });
 
@@ -296,6 +321,81 @@ describe("cache boosters through the proxy", () => {
     assert.equal(seen[1].body.session_id, seen[0].body.session_id);
     assert.equal(seen[0].body.provider, undefined);
     assert.equal((await stats(port)).openrouterSessionPin, 2);
+  });
+
+  // OpenAI is recognised by hostname, so its HTTPS calls are redirected to the mock here.
+  const redirectHttps = () => {
+    const real = http.request;
+    mock.method(https, "request", (options, callback) => real({ ...options, protocol: "http:", hostname: "127.0.0.1", port: upstreamPort }, callback));
+  };
+  const openai = { baseUrl: "https://api.openai.com/v1" };
+  const codexHeaders = { authorization: "Bearer opaque-chatgpt-token", "chatgpt-account-id": "acct" };
+  const codexSub = (extra) => ({ subscriptionPassthrough: { ...DEFAULT_SETTINGS.subscriptionPassthrough, codex: true }, ...extra });
+  const full = async (port) => (await fetch(`http://127.0.0.1:${port}/api/stats`)).json();
+
+  it("adds one prompt_cache_key per conversation on API-key /v1/responses", async () => {
+    redirectHttps();
+    const port = await start(openai);
+    await call(port, "/v1/responses", { model: "auto", input: [user] });
+    await call(port, "/v1/responses", { model: "auto", input: [user, { role: "assistant", content: "ok" }, { role: "user", content: "more" }] });
+    await call(port, "/v1/responses", { model: "auto", input: "another conversation" });
+    await call(port, "/v1/responses", { model: "auto", input: "hi", prompt_cache_key: "mine" });
+    await call(port, "/v1/chat/completions", { model: "auto", messages: [user] });
+    const keys = seen.map((request) => request.body.prompt_cache_key);
+    assert.match(keys[0], /^sr-[0-9a-f]{32}$/);
+    assert.equal(keys[1], keys[0]);
+    assert.notEqual(keys[2], keys[0]);
+    assert.equal(keys[3], "mine");
+    assert.equal(keys[4], undefined);
+    assert.equal((await stats(port)).injectPromptCacheKey, 3);
+  });
+
+  it("adds no key for other providers or when switched off", async () => {
+    let port = await start();
+    await call(port, "/v1/responses", { model: "auto", input: "hi", prompt_cache_key: "mine" });
+    assert.equal(seen[0].body.prompt_cache_key, undefined);
+    await close(proxy);
+    redirectHttps();
+    port = await start(openai, settings({ injectPromptCacheKey: false }));
+    await call(port, "/v1/responses", { model: "auto", input: "hi" });
+    assert.equal(seen[1].body.prompt_cache_key, undefined);
+  });
+
+  it("leaves Codex passthrough byte-faithful unless key injection is opted in", async () => {
+    const body = { model: "gpt-6.1", input: [{ role: "user", content: "hi" }] };
+    let port = await start({}, codexSub());
+    await call(port, "/v1/responses", body, codexHeaders);
+    assert.deepEqual(seen[0].body, body);
+    await close(proxy);
+    resetCacheBoosterPins();
+    port = await start({}, codexSub(settings({ injectPromptCacheKeyPassthrough: true })));
+    await call(port, "/v1/responses", body, codexHeaders);
+    assert.match(seen[1].body.prompt_cache_key, /^sr-[0-9a-f]{32}$/);
+    await call(port, "/v1/responses", { ...body, prompt_cache_key: "codex-own" }, codexHeaders);
+    assert.equal(seen[2].body.prompt_cache_key, "codex-own");
+    assert.equal((await stats(port)).injectPromptCacheKey, 1);
+  });
+
+  it("warns once a key passes 15 requests a minute", async () => {
+    const port = await start({}, codexSub());
+    const body = { model: "gpt-6.1", input: "hi", prompt_cache_key: "busy" };
+    for (let i = 0; i < 15; i += 1) await call(port, "/v1/responses", body, codexHeaders);
+    assert.deepEqual((await full(port)).cacheKeyWarnings, []);
+    await call(port, "/v1/responses", body, codexHeaders);
+    await call(port, "/v1/responses", body, codexHeaders);
+    await call(port, "/v1/responses", { ...body, prompt_cache_key: "quiet" }, codexHeaders);
+    const warnings = (await full(port)).cacheKeyWarnings;
+    assert.equal(warnings.length, 1);
+    assert.deepEqual([warnings[0].key, warnings[0].rpm, warnings[0].peakRpm, warnings[0].limit], ["busy", 17, 17, 15]);
+  });
+
+  it("warns for injected keys on the API path too", async () => {
+    redirectHttps();
+    const port = await start(openai);
+    for (let i = 0; i < 16; i += 1) await call(port, "/v1/responses", { model: "auto", input: "same opening" });
+    const [warning] = (await full(port)).cacheKeyWarnings;
+    assert.equal(warning.key, seen[0].body.prompt_cache_key);
+    assert.equal(warning.rpm, 16);
   });
 
   it("promotes instructions on Codex passthrough only when opted in", async () => {

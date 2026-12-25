@@ -1,7 +1,7 @@
 // Cross-provider prompt-cache boosters. Each one only changes how a request is laid out, never what it asks for.
 import crypto from "node:crypto";
 import { DEFAULT_CACHE_BOOSTERS } from "./config.js";
-import { isOpenRouterUrl } from "./adapters/http.js";
+import { isOpenAIUrl, isOpenRouterUrl } from "./adapters/http.js";
 import { compareToolNames } from "./optimizer.js";
 import { jsonUnsafeToRewrite } from "./prefix-diet.js";
 
@@ -18,6 +18,7 @@ const pins = new Map();
 
 export function resetCacheBoosterPins() {
   pins.clear();
+  keyTimes.clear();
 }
 
 function pinned(key, name, value, now = Date.now()) {
@@ -44,14 +45,25 @@ function contentKey(content) {
     .join("");
 }
 
+function openingContent(body) {
+  const history = Array.isArray(body?.messages) ? body.messages : body?.input;
+  return typeof history === "string" ? history : (Array.isArray(history) ? history : []).find((item) => item?.role === "user")?.content;
+}
+
+function sessionSignal(body, headers) {
+  return body?.prompt_cache_key || body?.session_id || headers["x-claude-code-session-id"]
+    || headers.session_id || headers["session-id"] || headers["x-session-id"] || body?.metadata?.user_id || "";
+}
+
 // One id per conversation: the client's own session id when it sends one, plus the opening user message, which
 // every later turn repeats. System prompts are left out because some carry the date or time.
 export function conversationKey(body, headers = {}) {
-  const session = body?.prompt_cache_key || body?.session_id || headers["x-claude-code-session-id"]
-    || headers.session_id || headers["session-id"] || headers["x-session-id"] || body?.metadata?.user_id || "";
-  const history = Array.isArray(body?.messages) ? body.messages : body?.input;
-  const first = typeof history === "string" ? history : (Array.isArray(history) ? history : []).find((item) => item?.role === "user")?.content;
-  return crypto.createHash("sha256").update(JSON.stringify([String(session), contentKey(first)])).digest("hex").slice(0, 32);
+  return crypto.createHash("sha256").update(JSON.stringify([String(sessionSignal(body, headers)), contentKey(openingContent(body))])).digest("hex").slice(0, 32);
+}
+
+// With neither a session id nor a user message, unrelated conversations would share one key.
+export function hasConversationAnchor(body, headers = {}) {
+  return Boolean(sessionSignal(body, headers)) || openingContent(body) != null;
 }
 
 const GPT_APPENDS_INSTRUCTIONS = /^(?:openai\/)?gpt-6\.[23](?!\d)/i;
@@ -76,6 +88,36 @@ export function promotePassthroughInstructions(text, body, headers, settings) {
   // Writing the body out again would corrupt integers that do not fit a double.
   if (next === body || jsonUnsafeToRewrite(text, body)) return null;
   return { body: next, payload: JSON.stringify(next) };
+}
+
+// The passthrough side of prompt_cache_key injection. Returns the bytes to send, or null to leave the request as it is.
+export function injectPassthroughCacheKey(text, body, headers, settings) {
+  if (body.prompt_cache_key != null || !hasConversationAnchor(body, headers)) return null;
+  // With server-side history the opening message differs every turn, so no key would stay the same.
+  if (body.previous_response_id != null || body.conversation != null) return null;
+  const key = conversationKey(body, headers);
+  if (!pinned(key, "cacheKeyPassthrough", boosterSettings(settings).injectPromptCacheKeyPassthrough)) return null;
+  if (jsonUnsafeToRewrite(text, body)) return null;
+  const next = { ...body, prompt_cache_key: `sr-${key}` };
+  return { body: next, payload: JSON.stringify(next) };
+}
+
+// OpenAI spills a prefix and key to more machines above about this many requests a minute, which misses the cache.
+export const CACHE_KEY_RPM_LIMIT = 15;
+const RPM_WINDOW_MS = 60 * 1000;
+const RPM_SAMPLES_MAX = 1000;
+const keyTimes = new Map();
+
+// Counts one request for a key and returns how many it has had in the last minute.
+export function trackCacheKeyRequest(cacheKey, now = Date.now()) {
+  const id = crypto.createHash("sha256").update(String(cacheKey)).digest("hex");
+  const times = (keyTimes.get(id) || []).filter((at) => now - at < RPM_WINDOW_MS);
+  times.push(now);
+  if (times.length > RPM_SAMPLES_MAX) times.shift();
+  keyTimes.delete(id);
+  keyTimes.set(id, times);
+  while (keyTimes.size > PIN_MAX) keyTimes.delete(keyTimes.keys().next().value);
+  return times.length;
 }
 
 // Sorts by name. A cache_control marker stays at its position, so it still covers the same number of tools.
@@ -128,7 +170,7 @@ function takesCacheControl(provider) {
 }
 
 // Adds the per-provider fields to a routed request. Returns the body to send and the names of the boosters used.
-export function boostForProvider(body, provider, { key, autoCache, settings }) {
+export function boostForProvider(body, provider, { key, autoCache, settings, responses }) {
   let next = body;
   const applied = [];
   const blocked = (field) => (provider.stripFields || []).includes(field) || provider.extraBody?.[field] !== undefined;
@@ -142,6 +184,14 @@ export function boostForProvider(body, provider, { key, autoCache, settings }) {
     && pinned(key, "sessionPin", boosterSettings(settings).openrouterSessionPin)) {
     next = { ...next, session_id: `sr-${key}` };
     applied.push("openrouterSessionPin");
+  }
+  // `responses` is set for /v1/responses, whose conversion to chat drops the client's own prompt_cache_key.
+  if (responses && provider.dialect === "openai" && isOpenAIUrl(provider.baseUrl) && !blocked("prompt_cache_key") && !next.prompt_cache_key) {
+    if (responses.clientKey) next = { ...next, prompt_cache_key: responses.clientKey };
+    else if (responses.anchored && pinned(key, "cacheKey", boosterSettings(settings).injectPromptCacheKey)) {
+      next = { ...next, prompt_cache_key: `sr-${key}` };
+      applied.push("injectPromptCacheKey");
+    }
   }
   return { body: next, applied };
 }

@@ -146,10 +146,13 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 | `openrouterSessionPin` | `true` | OpenRouter requests: adds `session_id` derived from the conversation. `provider.order` is never added. |
 | `promoteGpt62Instructions` | `true` | `gpt-6.2*`/`gpt-6.3*`: `instructions` goes first. Routed `/v1/responses` already sends it as the first system message. |
 | `promoteGpt62InstructionsPassthrough` | `false` | Opt-in for Codex passthrough (needs the flag above too): moves `instructions` into the first `developer` item of `input`. |
+| `injectPromptCacheKey` | `true` | API-key `/v1/responses` sent to `api.openai.com` providers: forwards the client's `prompt_cache_key`, or adds one derived from the conversation when it sent none. The flag controls only the added key. |
+| `injectPromptCacheKeyPassthrough` | `false` | Opt-in for Codex passthrough: adds the derived `prompt_cache_key` when the client sent none. |
 
-- Subscription passthrough stays byte-faithful unless `promoteGpt62InstructionsPassthrough` is on. Check that the Codex backend accepts a request without `instructions` before relying on it.
+- Subscription passthrough stays byte-faithful unless `promoteGpt62InstructionsPassthrough` or `injectPromptCacheKeyPassthrough` is on. Check that the Codex backend accepts a request without `instructions` before relying on it.
 - Each choice is fixed per conversation (in memory, 1h idle), so editing settings does not rewrite a cached prefix. A restart forgets it.
 - `/api/stats` reports `cacheBoosters`: requests each booster changed.
+- A `prompt_cache_key` with more than 15 `/v1/responses` requests in a minute (OpenAI providers and Codex passthrough) is listed in `cacheKeyWarnings` on `/api/stats` (newest first, 20 keys, kept in `state.json`). It is advisory: nothing is delayed or changed.
 
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
@@ -159,7 +162,7 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 - StingyRoute NEVER reads `~/.codex/auth.json`, never stores or logs the token, and never sends `sk-` keys, provider keys, `PROXY_API_KEY`, or a JWT from another issuer to `chatgpt.com`.
 
-- The body stays in native Responses format. Only tool output text is trimmed, and every other byte is sent as received (see the opt-in cache booster above).
+- The body stays in native Responses format. Only tool output text is trimmed, and every other byte is sent as received (see the opt-in cache boosters above).
 
 ### OpenAI `Sign in with ChatGPT` for StingyRoute itself (SIWC, v2.0 roadmap, not implemented)
 
