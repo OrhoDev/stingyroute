@@ -927,13 +927,18 @@
       const headers = limit.headers;
       const parts = [];
       for (const [name, value] of Object.entries(headers)) {
-        if (!name.endsWith("-utilization") || !Number.isFinite(Number(value))) continue;
+        if (!name.endsWith("-utilization") || !String(value).trim() || !Number.isFinite(Number(value))) continue;
         const span = name.slice(0, -"-utilization".length);
-        const reset = Number(headers[span + "-reset"]) * 1000;
+        const resetText = String(headers[span + "-reset"] || "").trim();
+        // Epoch seconds today. The other anthropic-ratelimit headers use ISO dates.
+        const reset = /^\d+(\.\d+)?$/.test(resetText) ? Number(resetText) * 1000 : Date.parse(resetText);
+        // The window has started over since this reading, so its number no longer applies.
+        if (reset <= Date.now()) continue;
         const until = reset > Date.now() ? ", " + resetCountdown(reset) : "";
         parts.push(span + " " + Math.round(Number(value) * 100) + "%" + until);
       }
-      if (headers.status && headers.status !== "allowed") parts.push("status " + headers.status);
+      const statusReset = Number(headers.reset) * 1000;
+      if (headers.status && headers.status !== "allowed" && !(statusReset && statusReset <= Date.now())) parts.push("status " + headers.status);
       if (!parts.length) return "";
       return "Claude plan utilization: " + parts.join(" · ") + " (as of " + new Date(limit.at).toLocaleTimeString() + ")";
     }
@@ -1165,7 +1170,7 @@
           if (row.nearCliff) addReceipt(dl, "Cliff", "LONG-CTX CLIFF");
           addReceipt(dl, "Shadow", money(row.shadowUsd), moneyTitle(row.shadowUsd));
           addReceipt(dl, "Cost source", row.costSource || "estimated");
-          addReceipt(dl, "Tier", row.status === "budget_capped" ? "capped" : row.isFree ? "free" : "paid");
+          addReceipt(dl, "Tier", row.status === "budget_capped" ? "capped" : row.status === "subscription" ? "subscription" : row.isFree ? "free" : "paid");
           if (row.routingMode) {
             const modeTag = el("span", { className: "mode-tag " + row.routingMode }, row.routingMode);
             const modeDd = document.createElement("dd");

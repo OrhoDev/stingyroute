@@ -3,6 +3,8 @@ import http from "node:http";
 import https from "node:https";
 import { StringDecoder } from "node:string_decoder";
 import { checkHistoryLoop } from "./loop-guard.js";
+import { apiKeyFor } from "./config.js";
+import { keysMatch } from "./net-guard.js";
 
 // Long thinking turns can be silent for minutes before the first byte of a non-streamed reply.
 const UPSTREAM_IDLE_MS = 10 * 60 * 1000;
@@ -30,6 +32,16 @@ export function clientHeaders(req) {
   return headers;
 }
 
+// Keys that belong to StingyRoute or to another provider, which a first-party subscription host must never see.
+// A leftover PROXY_API_KEY from an earlier install is recognized by its generated shape.
+const OTHER_KEY_SHAPE = /^(sr_[0-9a-f]{32}$|sk-(?!ant-)|sk-ant-api|gsk_|AIza|xai-|vaaya_sk_|gh[pousr]_|github_pat_|AKIA)/;
+
+export function isOtherKey(token, config) {
+  return OTHER_KEY_SHAPE.test(token)
+    || keysMatch(token, config.runtime?.proxyApiKey)
+    || (config.providers || []).some((provider) => keysMatch(token, apiKeyFor(provider)));
+}
+
 // A test seam, set in code only. It may point at this machine and nowhere else.
 export function loopbackOrigin(override) {
   if (!override) return "";
@@ -47,7 +59,9 @@ function usageReader(headers, stream, pick) {
   let buffer = "";
   const merge = (payload) => {
     for (const next of pick(payload)) {
-      if (next && typeof next === "object") Object.assign(usage, next);
+      if (!next || typeof next !== "object") continue;
+      // Anthropic's message_delta may send null for counts it already gave in message_start.
+      for (const [name, value] of Object.entries(next)) if (value != null) usage[name] = value;
     }
   };
   const readLine = (line) => {
@@ -79,6 +93,118 @@ function usageReader(headers, stream, pick) {
       return usage;
     },
   };
+}
+
+// Rewrites only the strings that differ between `before` and `after` and keeps every other byte of `text`.
+// Serializing the whole body again would round large integers and reorder numeric keys in earlier turns.
+// Returns null when the text cannot be followed safely.
+export function spliceJson(text, before, after) {
+  const edits = [];
+  let pos = 0;
+  const fail = () => {
+    throw new Error("unexpected JSON");
+  };
+  const space = () => {
+    while (pos < text.length && " \t\r\n".includes(text[pos])) pos += 1;
+  };
+  const expect = (char) => {
+    space();
+    if (text[pos] !== char) fail();
+    pos += 1;
+  };
+  const skipString = () => {
+    for (let at = pos; ;) {
+      at = text.indexOf('"', at + 1);
+      if (at === -1) fail();
+      let slashes = 0;
+      while (text[at - 1 - slashes] === "\\") slashes += 1;
+      if (slashes % 2 === 0) {
+        pos = at + 1;
+        return;
+      }
+    }
+  };
+  const skipValue = () => {
+    space();
+    if (text[pos] === '"') return skipString();
+    let depth = 0;
+    while (pos < text.length) {
+      const char = text[pos];
+      if (char === '"') {
+        skipString();
+        continue;
+      }
+      if (char === "{" || char === "[") depth += 1;
+      else if (char === "}" || char === "]") {
+        if (depth === 0) return;
+        depth -= 1;
+        if (depth === 0) {
+          pos += 1;
+          return;
+        }
+      } else if (char === "," && depth === 0) return;
+      pos += 1;
+    }
+  };
+  const walk = (from, to) => {
+    if (from === to) return skipValue();
+    space();
+    if (typeof from === "string" && typeof to === "string") {
+      const start = pos;
+      if (text[pos] !== '"') fail();
+      skipString();
+      edits.push([start, pos, JSON.stringify(to)]);
+      return;
+    }
+    if (Array.isArray(from) && Array.isArray(to) && from.length === to.length && from.length) {
+      expect("[");
+      from.forEach((item, index) => {
+        if (index) expect(",");
+        walk(item, to[index]);
+      });
+      return expect("]");
+    }
+    if (!from || !to || typeof from !== "object" || typeof to !== "object" || Array.isArray(from) || Array.isArray(to)) fail();
+    const seen = new Set();
+    expect("{");
+    for (;;) {
+      space();
+      if (text[pos] !== '"') fail();
+      const start = pos;
+      skipString();
+      const key = JSON.parse(text.slice(start, pos));
+      // JSON.parse keeps the last duplicate, so the parsed value would not match this position.
+      if (seen.has(key) || !Object.hasOwn(from, key) || !Object.hasOwn(to, key)) fail();
+      seen.add(key);
+      expect(":");
+      walk(from[key], to[key]);
+      space();
+      if (text[pos] !== ",") break;
+      pos += 1;
+    }
+    expect("}");
+    if (seen.size !== Object.keys(to).length) fail();
+  };
+  try {
+    walk(before, after);
+  } catch {
+    return null;
+  }
+  const parts = [];
+  let last = 0;
+  for (const [start, end, value] of edits) {
+    parts.push(text.slice(last, start), value);
+    last = end;
+  }
+  parts.push(text.slice(last));
+  return parts.join("");
+}
+
+// The bytes to send for a parsed body and its trimmed version. An untrimmed request goes out exactly as it arrived.
+export function trimmedPayload(raw, parsed, trimmed) {
+  if (trimmed.body === parsed) return { payload: raw, tokensStripped: 0 };
+  const payload = spliceJson(raw.toString("utf8"), parsed, trimmed.body);
+  return payload == null ? { payload: raw, tokensStripped: 0 } : { payload, tokensStripped: trimmed.tokensStripped };
 }
 
 // Sends one request upstream and relays status, headers and bytes as they arrive.

@@ -197,10 +197,12 @@ function lockPayload() {
 export function acquireStateLock() {
   const file = stateLockPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
+  // Reading the start time can take a second, and a rival would take an empty lock file for a stale one.
+  const payload = lockPayload();
   for (let attempt = 0; attempt < 2; attempt += 1) {
     try {
       const fd = fs.openSync(file, "wx");
-      fs.writeSync(fd, lockPayload());
+      fs.writeSync(fd, payload);
       fs.closeSync(fd);
       return;
     } catch (err) {

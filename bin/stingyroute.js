@@ -323,9 +323,16 @@ async function cmdStart(args) {
     console.error(cloudflaredInstallHelp());
     process.exit(1);
   }
-  // Fail before listening if the ledger is damaged, rather than on the first request.
-  loadState();
+  // Take the lock before reading the ledger. Loading it also saves it on exit, so a refused second start would
+  // overwrite the running proxy's file, and a quick restart could miss the old process's last save.
   acquireStateLock();
+  try {
+    // Fail before listening if the ledger is damaged, rather than on the first request.
+    loadState({ reload: true });
+  } catch (err) {
+    releaseStateLock();
+    throw err;
+  }
   process.on("exit", releaseStateLock);
   const server = await listenProxy(config);
   console.log(`StingyRoute listening on http://${config.runtime.host}:${config.runtime.port}`);

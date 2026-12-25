@@ -16,6 +16,7 @@ import {
   jsonUnsafeToRewrite,
   packJsonTables,
   pruneToolsDynamically,
+  sliceText,
   trimOlderNarration,
 } from "./prefix-diet.js";
 
@@ -374,7 +375,7 @@ export function optimizeText(text, options = {}) {
     const marker = blobId
       ? `\n[truncated; blob:${blobId} — use read_blob to inspect]`
       : "\n[truncated]";
-    next = `${next.slice(0, maxChars)}${marker}`;
+    next = `${sliceText(next, maxChars)}${marker}`;
   }
   return {
     text: next,
@@ -916,11 +917,11 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
       const isOlder = !protectedTools.has(index);
       if (allowOlderTruncation && isOlder && text.length > (settings.olderToolMaxChars ?? 600)) {
         const id = spillBlob(blobSafe(original), blobDir, runtime.writeBlobs);
-        text = `${text.slice(0, settings.olderToolMaxChars ?? 600)}\n[truncated older tool output; full raw output saved: blob:${id}]`;
+        text = `${sliceText(text, Number(settings.olderToolMaxChars ?? 600))}\n[truncated older tool output; full raw output saved: blob:${id}]`;
       }
       if (compression === "aggressive" && text.length > (settings.singleToolMaxChars ?? 12000)) {
         const id = spillBlob(blobSafe(original), blobDir, runtime.writeBlobs);
-        text = `${text.slice(0, settings.singleToolMaxChars ?? 12000)}\n[truncated; full raw output saved: blob:${id}]`;
+        text = `${sliceText(text, Number(settings.singleToolMaxChars ?? 12000))}\n[truncated; full raw output saved: blob:${id}]`;
       }
       if (text === original) return msg;
       return { ...msg, content: replaceToolText(msg.content, text) };
@@ -961,6 +962,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
   } else {
     body.messages = stripCacheControl(body.messages);
     body.tools = stripCacheControl(body.tools);
+    delete body.cache_control;
   }
 
   const forwardedTokens = promptTokenEstimate(body);
@@ -1048,10 +1050,12 @@ function trimNativeText(text, toolName, settings, runtime) {
       next = next.replace(/(?<=[^ \t\n])[ \t]+$/gm, "").replace(/\n{3,}/g, "\n\n");
     }
   }
-  const max = settings?.singleToolMaxChars ?? 12000;
+  // Anthropic rejects an empty text block, so output that is only escape codes stays as it was.
+  if (!next.trim()) next = text;
+  const max = Number(settings?.singleToolMaxChars ?? 12000);
   if (max > 0 && next.length > max) {
     const id = spillBlob(text, runtime.blobSpilloverDir || path.join(process.cwd(), "blobs"), runtime.writeBlobs);
-    next = `${next.slice(0, max)}\n[truncated; full raw output saved: blob:${id}]`;
+    next = `${sliceText(next, max)}\n[truncated; full raw output saved: blob:${id}]`;
   }
   return next;
 }
