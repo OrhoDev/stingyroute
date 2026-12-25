@@ -283,6 +283,7 @@ describe("subscription passthrough audit", () => {
         { ...hello, mcp_servers: [{ url: "https://x" }] },
         { ...hello, messages: [{ role: "user", content: [{ type: "search_result", content: [] }] }] },
         { ...hello, messages: [{ role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: [{ type: "tool_reference" }] }] }] },
+        { ...hello, tools: [{ name: "ToolSearch", input_schema: {} }, { name: "mcp__x__y", input_schema: {}, defer_loading: true }] },
       ];
       for (const turn of turns) await post("/v1/messages", auxiliary(), JSON.stringify(turn));
       assert.equal(routed.length, 0);

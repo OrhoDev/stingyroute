@@ -2,7 +2,8 @@
 import http from "node:http";
 import https from "node:https";
 import { StringDecoder } from "node:string_decoder";
-import { checkHistoryLoop } from "./loop-guard.js";
+import { checkCompactionLivelock, checkHistoryLoop } from "./loop-guard.js";
+import { loadState, recordCompactionGuard } from "./state.js";
 import { apiKeyFor } from "./config.js";
 import { keysMatch } from "./net-guard.js";
 
@@ -24,7 +25,7 @@ const LOCAL_REQUEST_HEADERS = new Set([
 export function clientHeaders(req) {
   const headers = {};
   for (const [name, value] of Object.entries(req.headers)) {
-    if (LOCAL_REQUEST_HEADERS.has(name) || name.startsWith("x-stingy-") || name.startsWith("sec-")) continue;
+    if (LOCAL_REQUEST_HEADERS.has(name) || /^x-stingy(route)?-/.test(name) || name.startsWith("sec-")) continue;
     headers[name] = value;
   }
   // Plain bytes, so usage can be read and streamed events are not held back by compression.
@@ -98,7 +99,7 @@ function usageReader(headers, stream, pick) {
 // Rewrites only the strings that differ between `before` and `after` and keeps every other byte of `text`.
 // Serializing the whole body again would round large integers and reorder numeric keys in earlier turns.
 // Returns null when the text cannot be followed safely.
-export function spliceJson(text, before, after) {
+export function spliceJson(text, before, after, { addKeys = false } = {}) {
   const edits = [];
   let pos = 0;
   const fail = () => {
@@ -182,8 +183,12 @@ export function spliceJson(text, before, after) {
       if (text[pos] !== ",") break;
       pos += 1;
     }
+    // With addKeys, keys only the new version has go in just before the closing brace.
+    const added = addKeys ? Object.keys(to).filter((key) => !Object.hasOwn(from, key)) : [];
+    if (seen.size + added.length !== Object.keys(to).length) fail();
+    space();
+    if (added.length) edits.push([pos, pos, added.map((key) => `,${JSON.stringify(key)}:${JSON.stringify(to[key])}`).join("")]);
     expect("}");
-    if (seen.size !== Object.keys(to).length) fail();
   };
   try {
     walk(before, after);
@@ -208,7 +213,7 @@ export function trimmedPayload(raw, parsed, trimmed) {
 }
 
 // Sends one request upstream and relays status, headers and bytes as they arrive.
-export function relay(req, res, config, { url, headers, payload, stream, responseHeaders, pickUsage, onDone, onUnreachable }) {
+export function relay(req, res, config, { url, headers, payload, stream, responseHeaders, pickUsage, onDone, onStatus, onUnreachable }) {
   if (payload != null) headers["content-length"] = Buffer.byteLength(payload);
 
   return new Promise((resolve) => {
@@ -231,6 +236,7 @@ export function relay(req, res, config, { url, headers, payload, stream, respons
     upstream.on("error", fail);
     upstream.on("response", (reply) => {
       const status = reply.statusCode || 502;
+      onStatus?.(status);
       const reader = onDone && status === 200 ? usageReader(reply.headers, stream, pickUsage) : null;
       let settled = false;
       const done = () => {
@@ -271,4 +277,14 @@ export function confirmedViewLoop(view, settings) {
   const results = view.filter((msg) => msg.role === "tool").slice(-history.count);
   const same = results.length === history.count && results.every((msg) => msg.content === results[0].content);
   return same ? history : { blocked: false, count: history.count };
+}
+
+// Runs the compaction livelock guard on one request and records what it saw.
+export function observeCompaction(view, config, meta) {
+  const verdict = checkCompactionLivelock(view, config.settings, meta);
+  recordCompactionGuard(loadState(), verdict);
+  if (verdict.detected) {
+    console.log(`[compaction-guard] repeated re-read after compaction (${verdict.count}x)${verdict.blocked ? " | short-circuited" : ""}`);
+  }
+  return verdict;
 }

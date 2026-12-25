@@ -1,8 +1,8 @@
-# StingyRoute — Official Provider, Protocol & Harness Reference (Dec 2026)
+# StingyRoute: Official Provider, Protocol & Harness Reference (Dec 2026)
 
 Every adapter, billing path, MCP RPC, and hook contract MUST follow these verified specs.
 
-When updating code, check the linked official doc or `llms.txt` first—do not guess schemas.
+When updating code, check the linked official doc or `llms.txt` first. Do not guess schemas.
 
 ---
 
@@ -108,10 +108,77 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 ### Cache Bust X-Ray and subagent grouping (subscription passthrough)
 
-- `GET /api/stats` returns the same payload as `/health`, including `cacheBusts` and `subagents`. Both are held in memory and reset on restart.
+- `cacheBusts` and `subagents` are part of the `/api/stats` payload. Both are held in memory and reset on restart.
 - A turn is a bust when it reads at least 1,024 tokens and 20% less from cache than the previous turn of that conversation read plus wrote.
 - Reasons, first match wins: `model_changed`, `tools_changed`, `system_changed`, `prefix_mutated`, `ttl_expired` (gap over 5m, or 1h when the request asks for `ttl: "1h"`; 10m for Codex), else `unknown`.
 - `subagents` groups Claude Code turns by `x-claude-code-prompt-id` and `x-claude-code-agent-type`. Routed API requests are not covered by either view.
+
+### Savings figures and the pace meter
+
+- `GET /api/stats` returns the `/health` payload, including `savings` and `pace`.
+- `savings.netSaved` is tokens StingyRoute stripped plus input tokens it moved to a free or cheaper tier. `savings.cachePreserved` is provider cache reads, which are not StingyRoute compression.
+- Dollar values are estimates at API list price (`src/pricing.js`, or prices in `providers.json`). Unknown models use `shadowBillInputPer1M` / `shadowBillOutputPer1M`. Offload savings are counted only from this version on.
+- `pace` covers the Claude 5h and 7d windows from the last `anthropic-ratelimit-unified-*` headers. It is empty after a restart until Claude answers a turn.
+- `settings.subscriptionPassthrough.autoOffloadAtUtilization` (above 0, at most 1; default `null`, off) offloads the turns named by `offloadHints.classes` and `agentTypes` once 5h utilization reaches it, even with `offloadHints.enabled` false. Turns with deferred tools (Claude Code tool search) are never offloaded. It needs `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`. The offload target may be a paid provider if your waterfall has one.
+
+### Wrapper commands and the compaction guard
+
+- `stingyroute [--port N] [--local] claude|codex [args...]` probes `/health`, starts the proxy in the background when nothing answers (log: `~/.stingyroute/proxy.log`), and runs the CLI from PATH. No client config file is written. The proxy keeps running after the CLI exits. A port held by something else is an error.
+- `stingyroute claude` sets `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_GATEWAY_HINT_HEADERS` for the child. With `claude-sub` on it removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_MODEL=auto`; otherwise it removes `ANTHROPIC_API_KEY` and sets the auth token to `PROXY_API_KEY`.
+- `stingyroute codex` selects a `stingyroute` provider with `-c` overrides. With `codex-sub` on it uses `requires_openai_auth`; otherwise `env_key=STINGYROUTE_API_KEY`. An `env_key` or `model = "auto"` left in `~/.codex/config.toml` still applies, so remove them for subscription use.
+- The compaction guard fires when the same file read returns the same content `settings.compactionRereadThreshold` times (default 3, 0 disables) within the last `compactionRereadWindow` reads (default 40) after a compaction.
+- `settings.compactionGuard`: `observe` (default) only counts, `hint` also answers the turn locally without calling upstream, `off` disables. Counters are `compaction*` in `/health` totals. History is held in memory and resets on restart.
+- Shell reads it recognizes: `cat`, `type`, `Get-Content`, `head`, `tail` and `sed -n` on one file, optionally after `cd`.
+
+### Native tool-output trimming (subscription passthrough, `src/optimizer.js`)
+
+- `trimNativeText` is a function of the output text, tool name, settings and compression level only. The same input gives the same bytes on every turn, wherever the message sits.
+- File-read tools, unified diffs and unnamed tools are not rewritten. Only the size cap applies to them.
+- Other outputs lose ANSI codes and repeated log lines. Above 1,500 characters: runs of 5 or more passing test lines or build/install lines become a count, and `\r` progress frames resolve to the last one. `aggressive` also strips trailing spaces and extra blank lines.
+- JSON arrays of 12 or more objects above 3,000 characters keep the first 3, the last 2 and any item mentioning error, warn, fail or exception, with `{"_omitted": N}` in the gaps. Applied only if at least 30% smaller, and never to the output of a shell or code runner, which may be a file.
+- The result is never empty and never longer than the input. `singleToolMaxChars` (default 12000) truncates and saves the full text as a blob. `passthroughCompression: "off"` disables all of it.
+
+### Turn-0 prefix tax and session leaderboard
+
+- `GET /api/stats` adds `fleet`, `prefixTax` and `ttlIdleBusts`. Read-only, in memory, last 50 session/agent rows, reset on restart. Requests are never changed by it.
+- Rows are keyed by `x-claude-code-session-id` and `x-claude-code-agent-id`; other clients by `prompt_cache_key`, else a hash of the first user message.
+- `prefixTax` comes from the newest main agent that sent tools. Token counts are estimates. Costs are cache reads at API list price, not subscription charges.
+- The concurrent figure multiplies that one prefix by the rows seen in the last 5 minutes. Subagents with smaller prefixes make it an overestimate.
+- Prompt sections are found by markers such as `Contents of .../CLAUDE.md` and "The following skills are available". Unmatched text is counted as base prompt or other context.
+
+### Cache boosters (`settings.cacheBoosters`, `src/cache-boosters.js`)
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `stabilizeToolOrder` | `true` | Routed requests: sorts `tools` by name. A `cache_control` marker keeps its position. |
+| `anthropicAutoCache` | `true` | API-key `/v1/messages`, not Claude Code, no `cache_control` anywhere, at least 1,024 estimated tokens: adds top-level `cache_control: {type:"ephemeral"}`. Sent to Anthropic-dialect providers and OpenRouter Claude models only. |
+| `openrouterSessionPin` | `true` | OpenRouter requests: adds `session_id` derived from the conversation. `provider.order` is never added. |
+| `promoteGpt62Instructions` | `true` | `gpt-6.2*`/`gpt-6.3*`: `instructions` goes first. Routed `/v1/responses` already sends it as the first system message. |
+| `promoteGpt62InstructionsPassthrough` | `false` | Opt-in for Codex passthrough (needs the flag above too): moves `instructions` into the first `developer` item of `input`. |
+| `injectPromptCacheKey` | `true` | API-key `/v1/responses` sent to `api.openai.com` providers: forwards the client's `prompt_cache_key`, or adds one derived from the conversation when it sent none. The flag controls only the added key. |
+| `injectPromptCacheKeyPassthrough` | `false` | Opt-in for Codex passthrough: adds the derived `prompt_cache_key` when the client sent none. |
+
+- Subscription passthrough stays byte-faithful unless `promoteGpt62InstructionsPassthrough` or `injectPromptCacheKeyPassthrough` is on. Check that the Codex backend accepts a request without `instructions` before relying on it.
+- Subscription passthrough bytes can also change through `cacheKeepWarm.subscription` with `adaptiveTtl` (1h TTL), described below.
+- Each choice is fixed per conversation (in memory, 1h idle), so editing settings does not rewrite a cached prefix. A restart forgets it.
+- `/api/stats` reports `cacheBoosters`: requests each booster changed.
+- A `prompt_cache_key` with more than 15 `/v1/responses` requests in a minute (OpenAI providers and Codex passthrough) is listed in `cacheKeyWarnings` on `/api/stats` (newest first, 20 keys, kept in `state.json`). It is advisory: nothing is delayed or changed.
+
+### Anthropic cache keep-warm (`settings.cacheKeepWarm`, `src/cache-keep-warm.js`)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `false` | API-key `/v1/messages` turns served by an `anthropic` dialect provider. |
+| `subscription` | `false` | Claude subscription passthrough. Off by default because pings spend your plan's rate limits while you send nothing, and the OAuth header stays in memory between turns. |
+| `intervalMs` | `270000` | Idle time before a ping (at most 290000). |
+| `maxPings` | `11` | Pings per idle period, about 50 minutes. |
+| `adaptiveTtl` | `true` | After a cache expires during a pause over 5 minutes, use `ttl: "1h"` for the rest of that session. 1h writes cost more. Only covers traffic switched on above. |
+
+- A ping replays the last cache-marked request with `max_tokens: 1` and no streaming. It is billed: API-key pings count toward the daily budget and stop when the next one would pass it. A ping waits while a paid request is in flight, and a cancelled ping is charged at its estimated cost.
+- A thread stops pinging on the first HTTP or network error, a ping that reads nothing from cache, or `maxPings`. A new turn cancels the pending ping.
+- Not pinged: requests with only `1h` markers, `thinking.type: "enabled"` (a thinking budget cannot fit in 1 token), auxiliary and compaction calls.
+- While a ping is pending, that request and its auth header are held in memory (16 threads, 64 MB at most). They are never logged or written to disk.
+- `/api/stats` reports `keepWarm`, and fleet rows carry `keepWarmPings`, `keepWarmStoppedReason` and `adaptiveTtlPromotions`.
 
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
@@ -121,7 +188,7 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 - StingyRoute NEVER reads `~/.codex/auth.json`, never stores or logs the token, and never sends `sk-` keys, provider keys, `PROXY_API_KEY`, or a JWT from another issuer to `chatgpt.com`.
 
-- The body stays in native Responses format. Only tool output text is trimmed, and every other byte is sent as received.
+- The body stays in native Responses format. Only tool output text is trimmed, and every other byte is sent as received (see the opt-in cache boosters above).
 
 ### OpenAI `Sign in with ChatGPT` for StingyRoute itself (SIWC, v2.0 roadmap, not implemented)
 
@@ -165,7 +232,7 @@ When updating code, check the linked official doc or `llms.txt` first—do not g
 
 | **Cursor / Grok Build** | `~/.cursor/hooks.json` | **Local MCP only:** `{ updated_mcp_tool_output: ... }` *(cloud HTTP MCP sends* `{"redacted": true}`*)* | Exit `0` + `{ permission: "deny", agent_message }` or exit `2` | Permission hooks are **fail-closed** on invalid JSON / schema mismatch! Windows desktop runs hooks via PowerShell. Docs: [https://cursor.com/docs/agent/hooks](https://cursor.com/docs/agent/hooks) · [https://docs.grok.com](https://docs.grok.com) |
 
-| **OpenAI Codex** | `~/.codex/hooks.json` `%USERPROFILE%\.codex\hooks.json`), `.codex/hooks.json` | **NO** `additionalProperties: false` — rejects `updatedToolOutput`!) | `{ decision: "block", reason }` (or `permissionDecision: "deny"` + non-empty `permissionDecisionReason`; trust via `/hooks`) | One unknown key marks hook `Failed` and proceeds! Hook output capped ~2,500 tokens. Known Windows enforce gap `openai/codex#27833`). Docs: [https://learn.chatgpt.com/docs/hooks](https://learn.chatgpt.com/docs/hooks) |
+| **OpenAI Codex** | `~/.codex/hooks.json` `%USERPROFILE%\.codex\hooks.json`), `.codex/hooks.json` | **NO** `additionalProperties: false`, rejects `updatedToolOutput`!) | `{ decision: "block", reason }` (or `permissionDecision: "deny"` + non-empty `permissionDecisionReason`; trust via `/hooks`) | One unknown key marks hook `Failed` and proceeds! Hook output capped ~2,500 tokens. Known Windows enforce gap `openai/codex#27833`). Docs: [https://learn.chatgpt.com/docs/hooks](https://learn.chatgpt.com/docs/hooks) |
 
 | **Antigravity CLI `agy`)** | `.agents/hooks.json` or `~/.gemini/config/hooks.json` *(NOT* `antigravity-cli/settings.json`*!)* | **NO** `PostToolUse` has no output payload rewrite) | **Exit `0` + `{ "decision": "deny", "reason": "..." }`** | Non-zero exit / invalid JSON **fails open**! Env vars are sanitized. Remote MCP needs **Streamable HTTP** (no legacy SSE). ACP `overwrite` ignored. Docs: `antigravity.google` Hooks & Migration pages |
 

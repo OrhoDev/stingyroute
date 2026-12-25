@@ -16,7 +16,12 @@ import { handleHookEvent, readHookState } from "./hook.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
 import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
+import { observeCompaction } from "./passthrough-common.js";
 import { redactLogText } from "./redact.js";
+import { fleetRows, prefixTax } from "./fleet.js";
+import { savingsSummary } from "./pricing.js";
+import { autoOffloadActive, computePace } from "./pace.js";
+import { createKeepWarm } from "./cache-keep-warm.js";
 
 export { parseHostHeader, hostIsLocal } from "./net-guard.js";
 
@@ -68,14 +73,26 @@ function json(res, status, body, onDone) {
 }
 
 function finishTooLarge(req, res) {
-  // Keep reading and discarding the rest of the body so the client receives the
-  // 413 instead of a connection reset; give up only if the client keeps sending.
+  // Send the 413 at once, but end the response only after the rest of the body has been read.
+  // Ending it earlier closes the socket with unread data, and the client gets a reset instead.
+  const payload = JSON.stringify({ error: { message: "payload too large" } });
+  res.writeHead(413, securityHeaders({
+    "content-type": "application/json; charset=utf-8",
+    "content-length": Buffer.byteLength(payload),
+    "cache-control": "no-store",
+  }));
+  res.write(payload);
+  // Give up only if the client keeps sending.
   const timer = setTimeout(() => req.destroy(), 5000);
   if (typeof timer.unref === "function") timer.unref();
-  req.on("end", () => clearTimeout(timer));
-  req.on("error", () => clearTimeout(timer));
-  req.resume();
-  json(res, 413, { error: { message: "payload too large" } });
+  const finish = () => {
+    clearTimeout(timer);
+    res.end();
+  };
+  req.on("end", finish);
+  req.on("error", finish);
+  if (req.readableEnded) finish();
+  else req.resume();
 }
 
 function anthropicErrorType(status) {
@@ -236,7 +253,7 @@ async function collectUpstreamText(stream) {
   }
 }
 
-function healthPayload(config) {
+function healthPayload(config, keepWarm) {
   const snap = snapshotHealth(loadState(), config);
   for (const provider of config.providers) {
     const quota = snap.quotas[provider.id];
@@ -271,7 +288,20 @@ function healthPayload(config) {
     codex: sub?.codex === true,
     offload: sub?.offloadHints?.enabled === true,
   };
+  snap.autoOffload = { at: sub?.autoOffloadAtUtilization ?? null, active: autoOffloadActive(config) };
+  snap.pace = computePace(config.runtime.claudeRateLimit);
+  snap.savings = savingsSummary(snap.totals, config.runtime);
   snap.claudeRateLimit = config.runtime.claudeRateLimit || null;
+  snap.keepWarm = keepWarm.stats();
+  const warmth = new Map(snap.keepWarm.sessions.map((row) => [`${row.session}|${row.agentId}`, row]));
+  snap.fleet = fleetRows().map((row) => {
+    const warm = warmth.get(`${row.session}|${row.agentId}`);
+    if (!warm) return row;
+    const { keepWarmPings, keepWarmStoppedReason, adaptiveTtlPromotions } = warm;
+    return { ...row, keepWarmPings, keepWarmStoppedReason, adaptiveTtlPromotions };
+  });
+  snap.prefixTax = prefixTax(config);
+  snap.ttlIdleBusts = snap.cacheBusts.filter((bust) => bust.subagent && bust.reason === "ttl_expired").length;
   snap.imageCacheSize = imageCacheSize();
   snap.totals.imageCacheSize = snap.imageCacheSize;
   return snap;
@@ -322,6 +352,21 @@ function modelsPayload(config) {
   return { object: "list", data };
 }
 
+function sessionIdOf(headers, body) {
+  const id = headers["x-stingyroute-session"] || headers["x-claude-code-session-id"] || headers["x-session-id"] || headers.session_id || headers["session-id"]
+    || body.metadata?.user_id || body.prompt_cache_key;
+  return typeof id === "string" ? id : "";
+}
+
+function sendBlocked(res, model, message, { anthropic, stream }) {
+  if (stream) {
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    res.end(anthropic ? anthropicBlockedSse(model, message) : openaiBlockedSse(model, message));
+    return;
+  }
+  return json(res, 200, anthropic ? anthropicBlockedJson(model, message) : openaiBlockedJson(model, message));
+}
+
 function scopedPath(pathname, config) {
   const match = /^\/p\/([^/]+)(\/.*)?$/.exec(pathname);
   if (!match) return { pathname, profile: "" };
@@ -336,7 +381,7 @@ function scopedPath(pathname, config) {
 
 // `parsed`, `headers` and `onUnavailable` are used for offloaded subscription turns: the body is already
 // read, the headers carry no subscription credential, and a failure goes to onUnavailable unwritten.
-async function handleChat(req, res, config, { anthropic, parsed: preParsed, headers = req.headers, responseModel, onUnavailable }) {
+async function handleChat(req, res, config, { anthropic, parsed: preParsed, headers = req.headers, responseModel, onUnavailable, keepWarm }) {
   const abort = new AbortController();
   const onClose = () => {
     if (!res.writableEnded) abort.abort();
@@ -379,23 +424,19 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     return json(res, status, { type: "error", error: { type: anthropicErrorType(status), message: err.message } });
   }
   const stream = Boolean(parsed.stream);
+  const livelock = observeCompaction(openaiBody.messages, config, {
+    sessionId: sessionIdOf(req.headers, parsed),
+    client: req.headers["user-agent"],
+  });
+  // Unlike the history check below, this verdict already compared tool results, so an offloaded turn
+  // is answered here too.
+  if (livelock.blocked) return sendBlocked(res, responseModel || openaiBody.model, livelock.message, { anthropic, stream });
   const history = checkHistoryLoop(openaiBody.messages, config.settings);
   // This check ignores tool results. The subscription path also compares those before it blocks a turn.
   if (history.blocked && onUnavailable) return onUnavailable();
   if (history.blocked) {
     recordLoopBlock(loadState());
-    if (anthropic && stream) {
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-      res.end(anthropicBlockedSse(openaiBody.model, history.message));
-      return;
-    }
-    if (anthropic) return json(res, 200, anthropicBlockedJson(openaiBody.model, history.message));
-    if (stream) {
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
-      res.end(openaiBlockedSse(openaiBody.model, history.message));
-      return;
-    }
-    return json(res, 200, openaiBlockedJson(openaiBody.model, history.message));
+    return sendBlocked(res, openaiBody.model, history.message, { anthropic, stream });
   }
 
   const replyModel = responseModel || parsed.model;
@@ -407,7 +448,8 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   };
   try {
   try {
-    result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal });
+    const inbound = anthropic && !onUnavailable ? "anthropic" : "";
+    result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound, keepWarm });
   } catch (err) {
     if (onUnavailable && !abort.signal.aborted) return fallBack();
     throw err;
@@ -568,9 +610,13 @@ async function handleResponses(req, res, config) {
   }
 
   const stream = Boolean(parsed.stream);
-  const history = checkHistoryLoop(openaiBody.messages, config.settings);
+  const livelock = observeCompaction(openaiBody.messages, config, {
+    sessionId: sessionIdOf(req.headers, parsed),
+    client: req.headers["user-agent"],
+  });
+  const history = livelock.blocked ? livelock : checkHistoryLoop(openaiBody.messages, config.settings);
   if (history.blocked) {
-    recordLoopBlock(loadState());
+    if (!livelock.blocked) recordLoopBlock(loadState());
     const blocked = openaiBlockedJson(openaiBody.model, history.message);
     if (stream) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -582,7 +628,9 @@ async function handleResponses(req, res, config) {
 
   let result;
   try {
-  result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
+  // The chat body has no prompt_cache_key, so hand it on for the session view.
+  const headers = typeof parsed.prompt_cache_key === "string" ? { ...req.headers, "x-stingy-conversation": parsed.prompt_cache_key } : req.headers;
+  result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound: "responses" });
   // routeChat records spend for any upstream attempt, including client aborts.
   // A fully buffered stream is only accounted below, so account it here if the client already left.
   if (abort.signal.aborted) {
@@ -658,6 +706,7 @@ async function handleResponses(req, res, config) {
 // Runs one Claude Code side request on StingyRoute's own providers instead of the subscription.
 async function offloadClaudeTurn(req, res, config, parsed, target, onUnavailable) {
   const headers = offloadHeaders(req.headers);
+  headers["x-stingy-baseline-model"] = String(parsed.model || "unknown");
   if (Object.hasOwn(config.profiles || {}, target)) headers["x-stingy-profile"] = target;
   else delete headers["x-stingy-profile"];
   let fellBack = false;
@@ -680,19 +729,32 @@ async function offloadClaudeTurn(req, res, config, parsed, target, onUnavailable
 }
 
 export function createProxyServer(config) {
+  // `runtime.keepWarmClock` is a test seam, set in code only.
+  const keepWarm = createKeepWarm({
+    ...config.runtime?.keepWarmClock,
+    getSettings: () => config.settings?.cacheKeepWarm,
+    log: (line) => console.log(line),
+  });
   const server = http.createServer(async (req, res) => {
     server.activeRequests = (server.activeRequests || 0) + 1;
     try {
-      await handleProxyRequest(req, res, config);
+      await handleProxyRequest(req, res, config, keepWarm);
     } finally {
       server.activeRequests -= 1;
     }
   });
   server.activeRequests = 0;
+  server.keepWarm = keepWarm;
+  // Stop at once, not on "close", which waits for open connections.
+  const close = server.close.bind(server);
+  server.close = (callback) => {
+    keepWarm.shutdown();
+    return close(callback);
+  };
   return server;
 }
 
-async function handleProxyRequest(req, res, config) {
+async function handleProxyRequest(req, res, config, keepWarm) {
     try {
       if (!originAllowed(req.headers.origin, config)) {
         return json(res, 403, { error: { message: "Forbidden origin" } });
@@ -712,6 +774,7 @@ async function handleProxyRequest(req, res, config) {
       const pathname = scoped.pathname;
       if (scoped.profile) req.headers["x-stingy-profile"] = scoped.profile;
       delete req.headers["x-stingy-sidecar"];
+      delete req.headers["x-stingy-baseline-model"];
 
       if (!config.runtime.tunnel && bindIsLoopback(config.runtime.host) && !hostIsLocal(req.headers.host)) {
         return json(res, 403, { error: { message: "Forbidden host" } });
@@ -732,6 +795,7 @@ async function handleProxyRequest(req, res, config) {
         return await handleClaudeSub(req, res, config, subRoute, {
           readBodyBytes,
           finishTooLarge,
+          keepWarm,
           offload: (parsed, target, onUnavailable) => offloadClaudeTurn(req, res, config, parsed, target, onUnavailable),
         });
       }
@@ -752,7 +816,7 @@ async function handleProxyRequest(req, res, config) {
       }
 
       if (req.method === "GET" && (pathname === "/health" || pathname === "/api/stats")) {
-        return json(res, 200, healthPayload(config));
+        return json(res, 200, healthPayload(config, keepWarm));
       }
       if (req.method === "GET" && pathname === "/api/balances") {
         return json(res, 200, await readOpenRouterBalance(config));
@@ -842,7 +906,7 @@ async function handleProxyRequest(req, res, config) {
         }
         clearCooldowns(loadState());
         flushStateSync();
-        return json(res, 200, healthPayload(config));
+        return json(res, 200, healthPayload(config, keepWarm));
       }
       if (req.method === "GET" && pathname === "/v1/models") {
         return json(res, 200, modelsPayload(config));
@@ -891,7 +955,7 @@ async function handleProxyRequest(req, res, config) {
         return await handleChat(req, res, config, { anthropic: false });
       }
       if (req.method === "POST" && (pathname === "/v1/messages" || pathname === "/messages")) {
-        return await handleChat(req, res, config, { anthropic: true });
+        return await handleChat(req, res, config, { anthropic: true, keepWarm });
       }
       if (req.method === "POST" && pathname === "/v1/responses") {
         return await handleResponses(req, res, config);

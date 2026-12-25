@@ -3,6 +3,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
+import { redactLogText } from "./redact.js";
+import { resetFleet } from "./fleet.js";
+import { CACHE_KEY_RPM_LIMIT, resetCacheBoosterPins } from "./cache-boosters.js";
 
 const EMPTY = () => ({
   version: 1,
@@ -28,6 +31,9 @@ const EMPTY = () => ({
     base64Cuts: 0,
     secretsRedacted: 0,
     loopsBlocked: 0,
+    compactionEvents: 0,
+    compactionLivelocks: 0,
+    compactionShortCircuits: 0,
     logNoiseStrippedTokens: 0,
     tailDedupTextTokens: 0,
     tailDedupImagesCount: 0,
@@ -65,7 +71,19 @@ const EMPTY = () => ({
     codexSubTokensStripped: 0,
     subOffloadedCount: 0,
     subOffloadedTokens: 0,
+    strippedSavedUsd: 0,
+    strippedPricedTokens: 0,
+    offloadedTokens: 0,
+    offloadedSavedUsd: 0,
+    subCacheSavedUsd: 0,
+    subCachePricedTokens: 0,
+    boosterPromoteGpt62Instructions: 0,
+    boosterStabilizeToolOrder: 0,
+    boosterAnthropicAutoCache: 0,
+    boosterOpenrouterSessionPin: 0,
+    boosterInjectPromptCacheKey: 0,
   },
+  cacheKeyWarnings: [],
   prefixAnatomy: null,
   days: {},
   quotas: {},
@@ -343,6 +361,7 @@ function readDisk() {
     calibration: parsed.calibration && typeof parsed.calibration === "object" ? parsed.calibration : {},
     recent: Array.isArray(parsed.recent) ? parsed.recent : [],
     prefixAnatomy: parsed.prefixAnatomy && typeof parsed.prefixAnatomy === "object" ? parsed.prefixAnatomy : null,
+    cacheKeyWarnings: Array.isArray(parsed.cacheKeyWarnings) ? parsed.cacheKeyWarnings : [],
     costLedger: parsed.costLedger && typeof parsed.costLedger === "object" ? parsed.costLedger : {},
   }, parsed.totals || {});
 }
@@ -623,6 +642,12 @@ function safeSpendUsd(value) {
   return n;
 }
 
+function addSavings(totals, savings) {
+  for (const name of ["strippedSavedUsd", "strippedPricedTokens", "offloadedTokens", "offloadedSavedUsd", "subCacheSavedUsd", "subCachePricedTokens"]) {
+    totals[name] = (totals[name] || 0) + (savings?.[name] || 0);
+  }
+}
+
 function addSpend(state, entry, now) {
   const totals = state.totals;
   const cost = safeSpendUsd(entry.costUsd);
@@ -683,6 +708,12 @@ export function recordFailedAttempt(state, entry, now = new Date()) {
   scheduleSave();
 }
 
+// A cache warming ping is billed but is not a request anyone made, so it only counts against budgets.
+export function recordKeepWarmSpend(state, entry, now = new Date()) {
+  addSpend(state, entry, now);
+  scheduleSave();
+}
+
 export function recordCompletion(state, entry, now = new Date()) {
   const totals = state.totals;
   totals.requests += 1;
@@ -728,6 +759,7 @@ export function recordCompletion(state, entry, now = new Date()) {
   totals.narrationTrimmedTokens = (totals.narrationTrimmedTokens || 0) + (entry.narrationTrimmedTokens || 0);
   if (entry.prefixAnatomy) state.prefixAnatomy = entry.prefixAnatomy;
   addSpend(state, entry, now);
+  addSavings(totals, entry.savings);
   totals.shadowBillUsd += entry.shadowUsd || 0;
   dayBucket(state, now).shadowBillUsd += entry.shadowUsd || 0;
   const recentAt = now.toISOString();
@@ -821,6 +853,7 @@ export function recordSubscriptionTurn(state, entry, now = new Date()) {
   add("CacheWriteTokens", entry.cacheWriteTokens);
   add("OutputTokens", entry.outputTokens);
   add("TokensStripped", entry.tokensStripped);
+  addSavings(totals, entry.savings);
   const prompt = (entry.inputTokens || 0) + (entry.cacheReadTokens || 0) + (entry.cacheWriteTokens || 0);
   pushRecent(state, {
     at: now.toISOString(),
@@ -854,8 +887,40 @@ export function recordSubscriptionOffload(state, tokens) {
   scheduleSave();
 }
 
+const BOOSTER_NAMES = ["promoteGpt62Instructions", "stabilizeToolOrder", "anthropicAutoCache", "openrouterSessionPin", "injectPromptCacheKey"];
+const boosterTotal = (name) => `booster${name[0].toUpperCase()}${name.slice(1)}`;
+
+// Counts requests a cache booster changed, at most once per booster per request.
+export function recordCacheBooster(state, name) {
+  const field = boosterTotal(name);
+  state.totals[field] = (state.totals[field] || 0) + 1;
+  scheduleSave();
+}
+
+const CACHE_KEY_WARNINGS_MAX = 20;
+
+// Advisory only: keeps one row per key, newest first, with the highest rate seen.
+export function recordCacheKeyRpm(state, cacheKey, rpm, now = Date.now()) {
+  if (rpm <= CACHE_KEY_RPM_LIMIT) return;
+  const key = redactLogText(String(cacheKey)).slice(0, 80);
+  const rows = Array.isArray(state.cacheKeyWarnings) ? state.cacheKeyWarnings : [];
+  const old = rows.find((row) => row.key === key);
+  const row = { key, rpm, peakRpm: Math.max(rpm, old?.peakRpm || 0), limit: CACHE_KEY_RPM_LIMIT, at: new Date(now).toISOString() };
+  state.cacheKeyWarnings = [row, ...rows.filter((other) => other !== old)].slice(0, CACHE_KEY_WARNINGS_MAX);
+  scheduleSave();
+}
+
 export function recordLoopBlock(state) {
   state.totals.loopsBlocked = (state.totals.loopsBlocked || 0) + 1;
+  scheduleSave();
+}
+
+export function recordCompactionGuard(state, { compacted, detected, blocked }) {
+  if (!compacted && !detected) return;
+  const totals = state.totals;
+  if (compacted) totals.compactionEvents = (totals.compactionEvents || 0) + 1;
+  if (detected) totals.compactionLivelocks = (totals.compactionLivelocks || 0) + 1;
+  if (blocked) totals.compactionShortCircuits = (totals.compactionShortCircuits || 0) + 1;
   scheduleSave();
 }
 
@@ -975,7 +1040,7 @@ function bustReason(before, after, gapMs) {
 
 // Compares one answered turn with the previous turn of the same conversation. `now` is when the request arrived.
 // Returns the bust event, or null when the cache held or there is nothing to compare with.
-export function recordCacheTurn({ session = "", lane = "main", fingerprint, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 }, now = Date.now()) {
+export function recordCacheTurn({ session = "", lane = "main", subagent = false, fingerprint, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 }, now = Date.now()) {
   if (!fingerprint?.messages.length) return null;
   // A response without usage says nothing about the cache.
   if (!(inputTokens || cacheReadTokens || cacheWriteTokens)) return null;
@@ -1001,6 +1066,7 @@ export function recordCacheTurn({ session = "", lane = "main", fingerprint, inpu
     wastedTokens,
     conversation,
     model: fingerprint.model,
+    subagent,
   };
   cacheBusts.unshift(event);
   cacheBusts.length = Math.min(cacheBusts.length, BUST_EVENT_MAX);
@@ -1058,6 +1124,7 @@ function resetDiagnostics() {
   cacheBusts = [];
   promptGroups.clear();
   agentTypes.clear();
+  resetFleet();
 }
 
 export function snapshotHealth(state, config, now = Date.now()) {
@@ -1089,7 +1156,9 @@ export function snapshotHealth(state, config, now = Date.now()) {
     recent: Array.isArray(state.recent) ? state.recent : [],
     prefixAnatomy: state.prefixAnatomy || null,
     cacheBusts: [...cacheBusts],
+    cacheBoosters: Object.fromEntries(BOOSTER_NAMES.map((name) => [name, totals[boosterTotal(name)] || 0])),
     subagents: subagentStats(),
+    cacheKeyWarnings: Array.isArray(state.cacheKeyWarnings) ? state.cacheKeyWarnings : [],
   };
 }
 
@@ -1101,6 +1170,7 @@ export function resetMemoryForTests() {
   reservations.byProfile.clear();
   resetPrefixCache();
   resetDiagnostics();
+  resetCacheBoosterPins();
   if (timer) {
     clearTimeout(timer);
     timer = null;

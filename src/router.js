@@ -1,3 +1,5 @@
+import { fleetIdentity, recordFleetTurn } from "./fleet.js";
+import { fallbackPrice, normalizeModel, priceFor, routedSavings } from "./pricing.js";
 import { resolveApiKey, apiKeyFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
 import { redactLogText } from "./redact.js";
 import { missingFilteredTool } from "./prefix-diet.js";
@@ -15,12 +17,17 @@ import {
   recordCompletion,
   recordFailedAttempt,
   recordBudgetCap,
+  recordCacheBooster,
+  recordCacheKeyRpm,
+  recordKeepWarmSpend,
 } from "./state.js";
+import { boostForProvider, conversationKey, hasConversationAnchor, stabilizeToolOrder, trackCacheKeyRequest, wantsAutoCache } from "./cache-boosters.js";
 import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./optimizer.js";
 import { DESCRIBE_PROMPT, rawVisionRequested } from "./image-cache.js";
 import { maybeReconcileOpenRouterCost } from "./reconcile.js";
 import { callOpenAI, prepareOpenAIBody, parseUsage, captureThoughtSignaturesFromResponse, isThoughtSignatureError, normalizeOpenAIJson, normalizeOpenAISse } from "./adapters/openai.js";
 import { callGemini, geminiToOpenAI, geminiChunkToOpenAI, convertGeminiSseOnce as convertGeminiSseOnceNative } from "./adapters/gemini.js";
+import { flattenToolSearch } from "./adapters/anthropic-front.js";
 import { callAnthropic, anthropicToOpenAI, anthropicSseToOpenAIChunks } from "./adapters/anthropic-up.js";
 import {
   readStream,
@@ -466,6 +473,25 @@ export function computeCost(provider, usage, config) {
   return resolveCost(provider, usage, config).costUsd;
 }
 
+// Dollar value of what this request saved, for the dashboard. The client's requested model is the baseline.
+function requestSavings(config, { provider, requestedModel, offloaded, rawTokens, forwardedTokens, completionTokens, costUsd }) {
+  const fallback = fallbackPrice(config.runtime);
+  const own = pricingProvider(provider, config);
+  const ownInput = Number(own.inputCostPer1M || 0);
+  return routedSavings({
+    rawTokens,
+    forwardedTokens,
+    completionTokens,
+    costUsd,
+    isFree: requestUsesFreeModel(provider, config),
+    offloaded,
+    switched: normalizeModel(requestedModel) !== normalizeModel(provider.model),
+    baseline: priceFor(requestedModel, config.providers),
+    served: { input: ownInput, output: Number(own.outputCostPer1M || 0) },
+    fallback,
+  });
+}
+
 export function computeShadow(runtime, rawTokens, outputTokens) {
   return ((rawTokens || 0) * (runtime.shadowBillInputPer1M || 0) + (outputTokens || 0) * (runtime.shadowBillOutputPer1M || 0)) / 1_000_000;
 }
@@ -517,6 +543,12 @@ function bodyStillHasImages(body) {
   return detectCapabilities(body).hasImages;
 }
 
+function paidBudget(profile, config, routingMode) {
+  const budget = profile.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault;
+  // A free-only profile stores dailyBudgetUsd 0 as a paid lock. Paid-only must not inherit that $0 cap.
+  return routingMode === "paid-only" && Number(budget) === 0 ? config.runtime?.dailyBudgetDefault ?? budget : budget;
+}
+
 export function skipReason(provider, ctx) {
   if (!provider || provider.enabled === false) return "disabled";
   if (!resolveApiKey(provider)) return "missing-key";
@@ -538,11 +570,7 @@ export function skipReason(provider, ctx) {
   if (provider.rpdLimit && bucket.rpd >= provider.rpdLimit) return "rpd";
   if (provider.tpdLimit && bucket.tpd + ctx.estimatedTokens > provider.tpdLimit) return "tpd";
   if (!requestUsesFreeModel(provider, ctx.config)) {
-    let budget = ctx.profile.dailyBudgetUsd ?? ctx.config.runtime.dailyBudgetDefault;
-    // A free-only profile stores dailyBudgetUsd 0 as a paid lock. Paid-only must not inherit that $0 cap.
-    if (ctx.routingMode === "paid-only" && Number(budget) === 0) {
-      budget = ctx.config.runtime?.dailyBudgetDefault ?? budget;
-    }
+    const budget = paidBudget(ctx.profile, ctx.config, ctx.routingMode);
     if (paidSpendToday(state, ctx.agent, ctx.profileName) >= budget || paidRequestInFlight(ctx.agent, ctx.profileName)) return "budget";
     const cap = ctx.profile.maxRequestCostUsd ?? ctx.config.settings?.maxRequestCostUsd;
     if (cap != null && cap !== "" && worstCaseInputCost(provider, ctx.estimatedTokens, ctx.config) > Number(cap)) return "max-request-cost";
@@ -612,11 +640,17 @@ function applyCooldown(state, provider, settings, status, headers, text) {
   setCooldown(state, quotaKey(provider), Date.now() + seconds * 1000, provider.resetUtcHour ?? 0);
 }
 
-async function invokeProvider(provider, body, profile, config, stream, signal) {
+async function invokeProvider(provider, body, profile, config, stream, signal, warm, beta) {
   const apiKey = resolveApiKey(provider) || "ollama";
   const timeoutMs = config.settings.requestTimeoutMs || 60000;
+  // Only Anthropic can defer tools, so every other provider gets them loaded.
+  if (provider.dialect !== "anthropic") body = flattenToolSearch(body);
   if (provider.dialect === "gemini") return callGemini(provider, body, { apiKey, timeoutMs, stream, signal });
-  if (provider.dialect === "anthropic") return callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal });
+  if (provider.dialect === "anthropic") {
+    const reply = await callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, beta, prepare: warm ? (payload) => warm.promote(payload) : undefined });
+    if (reply.status < 200 || reply.status >= 300) warm?.failed(reply.status);
+    return reply;
+  }
   const prepared = prepareOpenAIBody(body, provider, profile);
   let result = await callOpenAI(provider, prepared, { apiKey, timeoutMs, stream, signal });
   if (stream && result.status === 400 && prepared.stream_options) {
@@ -962,13 +996,97 @@ export function streamFailureReason(provider, sseText) {
   return null;
 }
 
-export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "" }) {
+function fleetTurn(model, usage, billed, optimized, offloaded) {
+  const cacheReadTokens = usage.cached || 0;
+  const cacheWriteTokens = usage.cacheWrite || 0;
+  return {
+    model,
+    inputTokens: Math.max(0, (billed.promptTokens || 0) - cacheReadTokens - cacheWriteTokens),
+    cacheReadTokens,
+    cacheWriteTokens,
+    outputTokens: usage.completion || 0,
+    anatomy: optimized.prefixAnatomy,
+    offloaded,
+  };
+}
+
+// Estimated cost of the warming pings in flight. Their real cost is only recorded once they are answered.
+let pingUsdInFlight = 0;
+
+// Hands a successful Anthropic turn to keep-warm. Its pings are paid traffic, so they respect the same limits.
+function armKeepWarm(warm, { config, state, provider, profile, profileName, agent, sent, usage }) {
+  if (!warm || provider.dialect !== "anthropic" || !sent) return;
+  const isFree = requestUsesFreeModel(provider, config);
+  const apiKey = resolveApiKey(provider);
+  const costOf = (raw) => resolveCost(provider, parseUsage(anthropicToOpenAI({ usage: raw }, provider.model).usage), config);
+  // A ping re-reads what this turn read and wrote, plus the uncached tail.
+  const expected = costOf({
+    input_tokens: usage?.input_tokens || 0,
+    cache_read_input_tokens: (usage?.cache_read_input_tokens || 0) + (usage?.cache_creation_input_tokens || 0),
+    output_tokens: 1,
+  });
+  try {
+    warm.done(usage, {
+      url: sent.url,
+      headers: sent.headers,
+      body: sent.payload,
+      payload: sent.payload,
+      allow: () => {
+        const live = (config.providers || []).find((item) => item.id === provider.id);
+        if (!live || live.enabled === false) return "provider_disabled";
+        // The held request carries the old address and key.
+        if (live.baseUrl !== provider.baseUrl || resolveApiKey(live) !== apiKey) return "provider_changed";
+        if (quotaBucket(state, quotaKey(provider), provider.resetUtcHour ?? 0, Date.now()).cooldownUntil > Date.now()) return "cooldown";
+        if (isFree) return "";
+        // Settings may have been edited since the turn, so read the live profile.
+        const current = config.profiles?.[profileName] || profile;
+        const routingMode = effectiveRoutingMode(config, current);
+        if (routingMode === "free-only") return "free_only";
+        const budget = paidBudget(current, config, routingMode);
+        const spent = paidSpendToday(state, agent, profileName);
+        if (spent >= budget || spent + pingUsdInFlight + expected.costUsd > budget) return "budget";
+        // A paid request in flight holds the rest of the budget until its cost is known.
+        return paidRequestInFlight(agent, profileName) ? "busy" : "";
+      },
+      onSend: () => {
+        pingUsdInFlight += expected.costUsd;
+      },
+      onSettled: (raw, billed) => {
+        pingUsdInFlight = Math.max(0, pingUsdInFlight - expected.costUsd);
+        if (!raw && !billed) return;
+        const { costUsd, costSource } = raw ? costOf(raw) : expected;
+        recordKeepWarmSpend(state, { isFree, costUsd, costSource, agent, profile: profileName });
+      },
+    });
+  } catch (err) {
+    console.log(`[keep-warm] not armed: ${redactLogText(err.message)}`);
+  }
+}
+
+function sseStartUsage(sseText) {
+  const start = iterateSse(sseText).find((block) => block.event === "message_start");
+  try {
+    return JSON.parse(start.data).message?.usage;
+  } catch {
+    return null;
+  }
+}
+
+// `clientBody` and `inbound` describe the request as the client sent it, for the cache boosters.
+export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null }) {
   const state = loadState();
   const sidecar = isSidecar === true;
+  // Cancels the session's pending ping before anything else, even if this turn ends up with another provider.
+  const warm = inbound === "anthropic" && !sidecar ? keepWarm?.begin({ mode: "api", headers, body: clientBody }) : null;
+  // The vision sidecar is an internal call, not a turn of anyone's session.
+  const fleet = sidecar ? null : fleetIdentity(headers, body);
   const headerFreeOnly = headerHasFlag(headers, "x-stingy-free-only");
   const anthropicError = String(headers?.["x-stingy-anthropic-error"] || "") === "1";
   const routeOptions = { isSidecar: sidecar, parentRoutingMode };
   const routeInfo = resolveRoute(config, body, headers);
+  // Set by the server when it moves a subscription turn here, so the original model stays the baseline.
+  const offloaded = Boolean(headers?.["x-stingy-baseline-model"]);
+  const requestedModel = String(headers?.["x-stingy-baseline-model"] || body?.model || "");
   if (routeInfo.error) {
     const shaped = anthropicError ? unknownModelError(routeInfo.rawModel, true) : routeInfo.error;
     return { ...shaped, agent: resolveAgent(headers), profileName: "auto" };
@@ -1048,6 +1166,32 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     error.profileName = profileName;
     return error;
   }
+
+  // Sidecar calls are one-shot, so there is no later turn to hit a cache.
+  const boost = sidecar ? null : { key: conversationKey(clientBody, headers), settings: config.settings };
+  const boosted = new Set();
+  if (boost) {
+    const stable = stabilizeToolOrder(body, boost.key, config.settings);
+    if (stable !== body) boosted.add("stabilizeToolOrder");
+    body = stable;
+    if (inbound === "responses") {
+      const clientKey = typeof clientBody.prompt_cache_key === "string" ? clientBody.prompt_cache_key : "";
+      boost.responses = { clientKey, anchored: hasConversationAnchor(clientBody, headers) };
+    }
+    boost.autoCache = inbound === "anthropic" && wantsAutoCache(clientBody, headers, boost.key, config.settings, estimateInputTokens(clientBody));
+  }
+  const counted = new Set();
+  const invoke = (provider, outgoing, stream) => {
+    const extra = boost ? boostForProvider(outgoing, provider, boost) : { body: outgoing, applied: [] };
+    for (const name of [...boosted, ...extra.applied]) {
+      if (counted.has(name)) continue;
+      counted.add(name);
+      recordCacheBooster(state, name);
+    }
+    const cacheKey = boost?.responses && (provider.extraBody?.prompt_cache_key ?? extra.body.prompt_cache_key);
+    if (cacheKey) recordCacheKeyRpm(state, cacheKey, trackCacheKeyRequest(cacheKey));
+    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm, headers?.["anthropic-beta"]);
+  };
 
   const rawEstimate = estimateInputTokens(body, 1);
   let lastError = null;
@@ -1206,7 +1350,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const stream = Boolean(body.stream);
       let result;
       try {
-        result = await invokeProvider(provider, optimized.body, profile, config, stream, signal);
+        result = await invoke(provider, optimized.body, stream);
       } catch (err) {
         chargeBrokenAttempt(err);
         if (signal?.aborted || err?.code === "ABORT_ERR") {
@@ -1239,7 +1383,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
               continue;
             }
             try {
-              result = await invokeProvider(provider, optimized.body, profile, config, stream, signal);
+              result = await invoke(provider, optimized.body, stream);
               if (result.status < 200 || result.status >= 300) text = await readStream(result.stream);
             } catch (err) {
             chargeBrokenAttempt(err);
@@ -1288,6 +1432,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           failovers.push({ id: provider.id, reason: streamFail });
           continue;
         }
+      armKeepWarm(warm, { config, state, provider, profile, profileName, agent, sent: result.sent, usage: warm ? sseStartUsage(sseText) : null });
       const heldBudget = releaseBudget;
       releaseBudget = () => {};
       return {
@@ -1298,6 +1443,9 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         agent,
         optimized,
         rawEstimate,
+        requestedModel,
+        offloaded,
+        fleet,
         estimated,
         contentType: "text/event-stream",
           sseText,
@@ -1323,7 +1471,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
             continue;
           }
           try {
-            result = await invokeProvider(provider, optimized.body, profile, config, stream, signal);
+            result = await invoke(provider, optimized.body, stream);
           } catch (err) {
             chargeBrokenAttempt(err);
             if (signal?.aborted || err?.code === "ABORT_ERR") {
@@ -1363,7 +1511,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           continue;
         }
         try {
-          result = await invokeProvider(provider, optimized.body, profile, config, false, signal);
+          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm, headers?.["anthropic-beta"]);
         } catch (err) {
           chargeBrokenAttempt(err);
           if (signal?.aborted || err?.code === "ABORT_ERR") {
@@ -1406,6 +1554,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const shadowUsd = computeShadow(config.runtime, rawEstimate, usage.completion);
       const roi = cacheRoi(provider, usage);
       const cliff = cliffMultipliers(provider, optimized.forwardedTokens);
+      recordFleetTurn(fleet, fleetTurn(provider.model, usage, billed, optimized, offloaded));
       recordCompletion(state, {
         isFree: requestUsesFreeModel(provider, config),
         cachedTokens: usage.cached,
@@ -1434,6 +1583,16 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         prefixAnatomy: optimized.prefixAnatomy || null,
         cacheSkipReason: optimized.cacheSkipReason || "",
         cacheWriteTokens: usage.cacheWrite || 0,
+        // The vision sidecar is an extra internal call, so it saves nothing.
+        savings: isSidecar ? null : requestSavings(config, {
+          provider,
+          requestedModel,
+          offloaded,
+          rawTokens: optimized.rawTokens,
+          forwardedTokens: optimized.forwardedTokens,
+          completionTokens: usage.completion,
+          costUsd,
+        }),
         cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
         cacheWritePremiumUsd: roi.cacheWritePremiumUsd,
         netCacheRoiUsd: roi.netCacheRoiUsd,
@@ -1468,6 +1627,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           route: routePath(profile.waterfall, skipped, failovers, provider.id),
         });
       }
+      armKeepWarm(warm, { config, state, provider, profile, profileName, agent, sent: result.sent, usage: result.json?.usage });
       return {
         status: 200,
         json: openai,
@@ -1584,6 +1744,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   const shadowUsd = computeShadow(config.runtime, result.rawEstimate, parsed.completion);
   const roi = cacheRoi(result.provider, parsed);
   const cliff = cliffMultipliers(result.provider, result.optimized.forwardedTokens);
+  recordFleetTurn(result.fleet, fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded));
   recordCompletion(state, {
     isFree: requestUsesFreeModel(result.provider, config),
     cachedTokens: parsed.cached,
@@ -1612,6 +1773,15 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     prefixAnatomy: result.optimized.prefixAnatomy || null,
     cacheSkipReason: result.optimized.cacheSkipReason || "",
     cacheWriteTokens: parsed.cacheWrite || 0,
+    savings: requestSavings(config, {
+      provider: result.provider,
+      requestedModel: result.requestedModel,
+      offloaded: result.offloaded,
+      rawTokens: result.optimized.rawTokens,
+      forwardedTokens: result.optimized.forwardedTokens,
+      completionTokens: parsed.completion,
+      costUsd,
+    }),
     cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
     cacheWritePremiumUsd: roi.cacheWritePremiumUsd,
     netCacheRoiUsd: roi.netCacheRoiUsd,

@@ -235,3 +235,167 @@ describe("native trimmers across turns", () => {
     }
   });
 });
+
+describe("content-aware native trimming", () => {
+  const roomy = { ...DEFAULT_SETTINGS };
+  const anthropic = (name, text, earlier = 0, options = {}) => {
+    const messages = [];
+    for (let i = 0; i < earlier; i += 1) messages.push({ role: "user", content: `turn ${i}` }, { role: "assistant", content: "ok" });
+    messages.push({ role: "assistant", content: [{ type: "tool_use", id: "t", name, input: {} }] });
+    messages.push({ role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: text }] });
+    const out = optimizeNativeAnthropicTrailing({ messages }, options.settings || roomy, { ...runtime(), ...options.runtime });
+    return out.body.messages.at(-1).content[0].content;
+  };
+  const responses = (name, text, earlier = 0) => {
+    const input = [];
+    for (let i = 0; i < earlier; i += 1) input.push({ role: "user", content: `turn ${i}` });
+    input.push({ type: "function_call", call_id: "t", name }, { type: "function_call_output", call_id: "t", output: text });
+    return optimizeNativeResponsesTrailing({ input }, roomy, runtime()).body.input.at(-1).output;
+  };
+  const lines = (count, make) => Array.from({ length: count }, (_, i) => make(i));
+
+  const failure = [
+    "✖ rejects bad input (2ms)",
+    "  AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:",
+    "  + actual - expected",
+    "  + 1",
+    "  - 2",
+    "      at TestContext.<anonymous> (file:///repo/test/a.test.js:10:5)",
+  ];
+  const testLog = [
+    ...lines(40, (i) => `  ✔ handles passing case number ${i} (1ms)`),
+    ...failure,
+    ...lines(4, (i) => `  ✓ short run ${i}`),
+    "✖ suite (9ms)",
+    ...lines(20, (i) => `ok ${i + 1} - tap case ${i}`),
+    "not ok 21 - tap failure",
+    "ℹ tests 65",
+    "ℹ fail 2",
+  ].join("\n");
+
+  it("collapses runs of passing tests and keeps failures, short runs, and the summary", () => {
+    const out = anthropic("Bash", testLog);
+    assert.ok(out.includes("[... 40 passing test lines omitted ...]"));
+    assert.ok(out.includes("[... 20 passing test lines omitted ...]"));
+    for (const line of [...failure, "  ✓ short run 3", "✖ suite (9ms)", "not ok 21 - tap failure", "ℹ tests 65", "ℹ fail 2"]) {
+      assert.ok(out.split("\n").includes(line), line);
+    }
+    assert.ok(!out.includes("passing case number"));
+  });
+
+  it("recognizes pytest, cargo, and go output without dropping package summaries", () => {
+    const summaries = lines(8, (i) => `ok  \tgithub.com/x/pkg${i}\t0.21s`);
+    const log = [
+      ...lines(10, (i) => `tests/test_a.py::test_${i} PASSED                 [ ${i}%]`),
+      "tests/test_a.py::test_bad FAILED",
+      ...lines(10, (i) => `test math::adds_${i} ... ok`),
+      "test math::breaks ... FAILED",
+      ...lines(10, (i) => `--- PASS: TestThing${i} (0.00s)`),
+      "--- FAIL: TestBroken (0.00s)",
+      ...summaries,
+      "x".repeat(600),
+    ].join("\n");
+    const out = anthropic("Bash", log);
+    assert.equal(out.match(/\[\.\.\. 10 passing test lines omitted \.\.\.\]/g).length, 3);
+    for (const line of ["tests/test_a.py::test_bad FAILED", "test math::breaks ... FAILED", "--- FAIL: TestBroken (0.00s)", ...summaries]) {
+      assert.ok(out.includes(line), line);
+    }
+  });
+
+  it("resolves progress frames and collapses build noise but keeps warnings, errors, and results", () => {
+    const log = [
+      `${lines(30, (i) => `${i}% [${"=".repeat(i)}]`).join("\r")}\r100% done\r`,
+      ...lines(30, (i) => `   Compiling crate_${i} v1.0.${i}`),
+      "warning: unused variable `x`",
+      ...lines(10, (i) => `Downloading pkg-${i}.tar.gz (12 kB)`),
+      "ERROR: Could not find a version that satisfies the requirement nope",
+      "    Finished dev [unoptimized] target(s) in 3.2s",
+    ].join("\n");
+    const out = anthropic("Bash", log.padEnd(1600, "."));
+    assert.ok(out.startsWith("100% done"));
+    assert.ok(out.includes("[... 30 build/install lines omitted ...]"));
+    assert.ok(out.includes("[... 10 build/install lines omitted ...]"));
+    for (const line of ["warning: unused variable `x`", "ERROR: Could not find a version", "Finished dev"]) assert.ok(out.includes(line), line);
+  });
+
+  const rows = lines(60, (i) => ({ id: i, name: `item-${i}`, detail: "d".repeat(60), status: "ok" }));
+  rows[20] = { id: 20, status: "failed" };
+  rows[40] = { id: 40, error: "boom" };
+  const json = JSON.stringify(rows, null, 2);
+
+  it("samples a large JSON array into valid JSON that keeps the problem items", () => {
+    const out = anthropic("mcp__api__list", json);
+    const parsed = JSON.parse(out);
+    assert.deepEqual(parsed, [rows[0], rows[1], rows[2], { _omitted: 17 }, rows[20], { _omitted: 19 }, rows[40], { _omitted: 17 }, rows[58], rows[59]]);
+    assert.ok(out.length <= json.length * 0.7);
+  });
+
+  it("leaves arrays alone when they are not worth sampling or not safe to rewrite", () => {
+    const allBad = JSON.stringify(rows.map((row) => ({ ...row, error: "x" })));
+    const unsafe = json.replace('"id": 5,', '"id": 12345678901234567890,');
+    for (const text of [allBad, unsafe, `${json} trailing`]) assert.equal(anthropic("mcp__api__list", text), text);
+  });
+
+  it("never changes file reads or diffs", () => {
+    const diff = `\x1b[1mdiff --git a/t b/t\x1b[0m\n@@ -1,40 +1,40 @@\n${testLog}  \n\n\n\n`;
+    for (const text of [testLog, json]) assert.equal(anthropic("Read", text), text);
+    assert.equal(anthropic("Bash", diff), diff);
+    assert.equal(responses("shell", diff), diff);
+  });
+
+  it("returns the same bytes wherever the output sits, on both protocols", () => {
+    for (const [name, text] of [["Bash", testLog], ["mcp__api__list", json]]) {
+      const first = anthropic(name, text);
+      assert.notEqual(first, text);
+      for (const earlier of [1, 2]) assert.equal(anthropic(name, text, earlier), first);
+      assert.equal(responses(name, text), first);
+      assert.equal(responses(name, text, 3), first);
+    }
+  });
+
+  it("never samples JSON printed by a shell or code runner, which may be a file", () => {
+    for (const name of ["Bash", "shell", "shell_command", "exec_command", "container.exec", "local_shell", "write_stdin", "PowerShell", "mcp__box__run_command", "python"]) {
+      assert.equal(anthropic(name, json), json, name);
+      assert.equal(responses(name, json), json, name);
+    }
+  });
+
+  it("leaves a file printed through the shell alone, but still trims logs and command output", () => {
+    const viaClaude = (command) => optimizeNativeAnthropicTrailing({ messages: [
+      { role: "assistant", content: [{ type: "tool_use", id: "t", name: "Bash", input: { command } }] },
+      { role: "user", content: [{ type: "tool_result", tool_use_id: "t", content: testLog }] },
+    ] }, roomy, runtime()).body.messages[1].content[0].content;
+    const viaCodex = (name, args) => optimizeNativeResponsesTrailing({ input: [
+      { type: "function_call", call_id: "t", name, arguments: JSON.stringify(args) },
+      { type: "function_call_output", call_id: "t", output: testLog },
+    ] }, roomy, runtime()).body.input[1].output;
+    assert.equal(viaClaude("cat test/fixtures/run.tap"), testLog);
+    assert.equal(viaCodex("shell", { command: ["bash", "-lc", "sed -n '1,200p' docs/a.md"] }), testLog);
+    assert.equal(viaCodex("shell_command", { command: "Get-Content docs/a.md" }), testLog);
+    assert.equal(viaCodex("exec_command", { cmd: "cat docs/a.md" }), testLog);
+    for (const command of ["npm test", "cat build.log"]) assert.ok(viaClaude(command).includes("omitted"), command);
+  });
+
+  it("handles long carriage return runs in linear time", () => {
+    const text = `${"\r".repeat(200_000)}x`;
+    const started = performance.now();
+    anthropic("Bash", text);
+    assert.ok(performance.now() - started < 2000);
+  });
+
+  it("skips small output, unnamed tools, and compression off", () => {
+    const small = lines(10, (i) => `✔ t${i}`).join("\n");
+    assert.equal(anthropic("Bash", small), small);
+    assert.equal(anthropic("", testLog), testLog);
+    assert.equal(anthropic("Bash", testLog, 0, { runtime: { compression: "off" } }), testLog);
+  });
+
+  it("never returns an empty or longer output", () => {
+    for (const text of ["\x1b[0m", "INFO a\nINFO a\nINFO a", " \n".repeat(1000)]) {
+      const out = anthropic("Bash", text);
+      assert.ok(out.length > 0 && out.length <= text.length);
+    }
+    const nearCap = "y".repeat(210);
+    assert.equal(anthropic("Bash", nearCap, 0, { settings: { singleToolMaxChars: 200 } }), nearCap);
+  });
+});

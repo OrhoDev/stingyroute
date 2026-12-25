@@ -7,6 +7,60 @@ import { isOpenRouterUrl } from "./adapters/http.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
+export const DEFAULT_CACHE_BOOSTERS = Object.freeze({
+  promoteGpt62Instructions: true,
+  // Subscription passthrough is otherwise byte-faithful, so changing its layout is a separate opt-in.
+  promoteGpt62InstructionsPassthrough: false,
+  stabilizeToolOrder: true,
+  anthropicAutoCache: true,
+  openrouterSessionPin: true,
+  injectPromptCacheKey: true,
+  injectPromptCacheKeyPassthrough: false,
+});
+
+export const DEFAULT_CACHE_KEEP_WARM = Object.freeze({
+  // API-key traffic on /v1/messages.
+  enabled: false,
+  // Claude subscription passthrough (OAuth). Pings count against plan limits, so it is a separate opt-in.
+  subscription: false,
+  intervalMs: 270_000,
+  maxPings: 11,
+  // Only applies to traffic that one of the two switches above covers.
+  adaptiveTtl: true,
+});
+
+export function normalizeCacheKeepWarm(value) {
+  const label = "settings.cacheKeepWarm";
+  if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error(`${label} must be an object`);
+  const out = { ...DEFAULT_CACHE_KEEP_WARM };
+  for (const name of Object.keys(out)) {
+    const next = value?.[name];
+    if (next == null) continue;
+    if (typeof next !== typeof out[name]) throw new Error(`${label}.${name} must be a ${typeof out[name]}`);
+    out[name] = next;
+  }
+  // Longer than this and the entry is gone before the ping arrives.
+  if (!Number.isInteger(out.intervalMs) || out.intervalMs < 1 || out.intervalMs > 290_000) {
+    throw new Error(`${label}.intervalMs must be a whole number from 1 to 290000`);
+  }
+  if (!Number.isInteger(out.maxPings) || out.maxPings < 0 || out.maxPings > 100) {
+    throw new Error(`${label}.maxPings must be a whole number from 0 to 100`);
+  }
+  return out;
+}
+
+export function normalizeCacheBoosters(value) {
+  if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error("settings.cacheBoosters must be an object");
+  const out = { ...DEFAULT_CACHE_BOOSTERS };
+  for (const name of Object.keys(out)) {
+    const flag = value?.[name];
+    if (flag == null) continue;
+    if (typeof flag !== "boolean") throw new Error(`settings.cacheBoosters.${name} must be a boolean`);
+    out[name] = flag;
+  }
+  return out;
+}
+
 export const DEFAULT_SETTINGS = {
   redactSecretsOnFreeTiers: true,
   historyTruncation: "free-only",
@@ -14,6 +68,10 @@ export const DEFAULT_SETTINGS = {
   olderToolMaxChars: 600,
   singleToolMaxChars: 12000,
   loopThreshold: 3,
+  // Re-reading one file after compaction: "observe" only records it, "hint" also answers, "off" disables.
+  compactionGuard: "observe",
+  compactionRereadThreshold: 3,
+  compactionRereadWindow: 40,
   loopAllowlist: ["wait", "sleep", "scroll", "scroll_down", "scroll_up", "next_page", "poll", "check_status"],
   defaultCooldownSeconds: 60,
   dailyQuotaCooldownSeconds: 3600,
@@ -34,12 +92,16 @@ export const DEFAULT_SETTINGS = {
   passthroughCompression: "light",
   passthroughOutputStyle: "off",
   cacheSafeMode: "auto",
+  cacheBoosters: DEFAULT_CACHE_BOOSTERS,
+  cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   subscriptionPassthrough: {
     claude: false,
     codex: false,
     cacheSafeOnly: true,
     // Compaction carries the whole conversation, so it stays on the subscription unless listed by hand.
     offloadHints: { enabled: false, classes: ["auxiliary"], agentTypes: ["Explore"], targetModel: "auto" },
+    // Share of the Claude 5h window (such as 0.8) past which the turns above are offloaded. null is off.
+    autoOffloadAtUtilization: null,
   },
 };
 
@@ -69,7 +131,12 @@ export function normalizeSubscriptionPassthrough(value) {
   if (typeof hints.targetModel !== "string" || !hints.targetModel.trim()) {
     throw new Error(`${label}.offloadHints.targetModel must be a non-empty string`);
   }
+  const threshold = raw.autoOffloadAtUtilization ?? null;
+  if (threshold !== null && !(typeof threshold === "number" && threshold > 0 && threshold <= 1)) {
+    throw new Error(`${label}.autoOffloadAtUtilization must be a number above 0 and at most 1, or null`);
+  }
   return {
+    autoOffloadAtUtilization: threshold,
     claude: raw.claude === true,
     codex: raw.codex === true,
     cacheSafeOnly: true,
@@ -362,6 +429,18 @@ export function applyInitProviderSelection(example, keys = {}, { enableOllama = 
   return example;
 }
 
+function checkCompactionSettings(settings) {
+  if (settings.compactionGuard == null || settings.compactionGuard === "") settings.compactionGuard = "observe";
+  if (!["observe", "hint", "off"].includes(settings.compactionGuard)) {
+    throw new Error('settings.compactionGuard must be "observe", "hint", or "off"');
+  }
+  for (const key of ["compactionRereadThreshold", "compactionRereadWindow"]) {
+    if (settings[key] != null && (!Number.isInteger(Number(settings[key])) || Number(settings[key]) < 0)) {
+      throw new Error(`settings.${key} must be a non-negative whole number`);
+    }
+  }
+}
+
 export function validateConfig(raw) {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new Error("providers.json must be an object");
   if (raw.settings && typeof raw.settings === "object" && !Array.isArray(raw.settings)) {
@@ -430,6 +509,9 @@ export function validateConfig(raw) {
     throw new Error('settings.cacheSafeMode must be "auto", "always", or "off"');
   }
   settings.subscriptionPassthrough = normalizeSubscriptionPassthrough(settings.subscriptionPassthrough);
+  checkCompactionSettings(settings);
+  settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
+  settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -721,6 +803,15 @@ export function mergeEditableConfig(live, payload) {
     ...liveSub,
     ...nextSub,
     offloadHints: { ...liveSub.offloadHints, ...plainObject(nextSub.offloadHints, "settings.subscriptionPassthrough.offloadHints") },
+  });
+  checkCompactionSettings(settings);
+  settings.cacheBoosters = normalizeCacheBoosters({
+    ...live.settings?.cacheBoosters,
+    ...plainObject(payload.settings?.cacheBoosters, "settings.cacheBoosters"),
+  });
+  settings.cacheKeepWarm = normalizeCacheKeepWarm({
+    ...live.settings?.cacheKeepWarm,
+    ...plainObject(payload.settings?.cacheKeepWarm, "settings.cacheKeepWarm"),
   });
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');

@@ -111,12 +111,17 @@
     <p class="label">Contents</p>
     <ul class="toc">
       <li><a href="#quick-start">Quick start and CLI commands</a></li>
+      <li><a href="#wrappers">Wrapper commands</a></li>
       <li><a href="#subscriptions">Claude and ChatGPT subscriptions</a></li>
       <li><a href="#routing-modes">Routing modes</a></li>
       <li><a href="#providers-models">Providers and models</a></li>
       <li><a href="#profiles-budgets">Profiles and daily budgets</a></li>
       <li><a href="#client-setup">Client setup</a></li>
       <li><a href="#cache-safe">Cache-safe optimization</a></li>
+      <li><a href="#cache-boosters">Cache boosters</a></li>
+      <li><a href="#tool-trimming">Tool output trimming</a></li>
+      <li><a href="#keep-warm">Cache keep-warm</a></li>
+      <li><a href="#compaction-guard">Compaction loop protection</a></li>
       <li><a href="#hooks-mcp-clip">Hooks, MCP, and clip</a></li>
       <li><a href="#tunnel-security">Tunnel, security, and dashboard</a></li>
       <li><a href="#benchmark">Benchmark</a></li>
@@ -159,6 +164,7 @@ node ./bin/stingyroute.js start</code></pre>
             <tr><td><code>stingyroute setup claude-sub [--local]</code></td><td>Turn on Claude subscription passthrough and print the client settings</td></tr>
             <tr><td><code>stingyroute setup codex-sub [--local]</code></td><td>Turn on ChatGPT subscription passthrough and print the Codex config</td></tr>
             <tr><td><code>stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]</code></td><td>Run the proxy</td></tr>
+            <tr><td><code>stingyroute [--port 8787] [--local] claude|codex [args...]</code></td><td><a href="#wrappers">Start the proxy if needed and run the CLI through it</a></td></tr>
             <tr><td><code>stingyroute stats</code></td><td>ASCII spend, cache, and free-tier summary</td></tr>
             <tr><td><code>stingyroute doctor</code></td><td>Live 1-token ping of every enabled provider</td></tr>
             <tr><td><code>stingyroute sync</code></td><td>Refresh the OpenRouter $0 catalog and warn about dead slugs</td></tr>
@@ -182,13 +188,52 @@ stingyroute models https://api.cerebras.ai/v1 --dialect openai --search qwen</co
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
 
+    <section id="wrappers">
+      <h2>Wrapper commands</h2>
+      <pre><code>stingyroute claude [args...]
+stingyroute codex [args...]
+stingyroute --port 9000 claude
+stingyroute --local codex</code></pre>
+      <p>Each one checks <code>/health</code> on the port, starts the proxy in the background if nothing answers, and then runs the real <code>claude</code> or <code>codex</code> from your PATH. Settings apply to that process only. No Claude or Codex config file is written. <code>--port</code> and <code>--local</code> go before the tool name, and everything after it is passed through untouched.</p>
+      <ul>
+        <li>A StingyRoute proxy already on the port is reused, so restart it after updating or after changing <code>providers.json</code> by hand. If something else holds the port, the command stops with an error.</li>
+        <li>A proxy started this way keeps running after the CLI exits. Its log is <code>~/.stingyroute/proxy.log</code>.</li>
+      </ul>
+
+      <h3>Subscription or API keys</h3>
+      <p>The wrapper reads the same switches that <code>setup claude-sub</code> and <code>setup codex-sub</code> set.</p>
+      <div class="table">
+        <table>
+          <thead><tr><th></th><th>Subscription on</th><th>Subscription off (API keys)</th></tr></thead>
+          <tbody>
+            <tr><td><code>claude</code></td><td>Keeps your Pro/Max login. Removes <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code>, and <code>ANTHROPIC_MODEL=auto</code>.</td><td>Sets <code>ANTHROPIC_AUTH_TOKEN</code> to <code>PROXY_API_KEY</code> and removes <code>ANTHROPIC_API_KEY</code>.</td></tr>
+            <tr><td><code>codex</code></td><td>Uses your ChatGPT login through <code>requires_openai_auth</code>.</td><td>Uses <code>STINGYROUTE_API_KEY</code>, set to <code>PROXY_API_KEY</code>.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p><code>claude</code> also gets <code>ANTHROPIC_BASE_URL</code> and <code>CLAUDE_CODE_GATEWAY_HINT_HEADERS=1</code>. <code>codex</code> gets a <code>stingyroute</code> provider through <code>-c</code> overrides. An <code>env_key</code> or <code>model = "auto"</code> left in <code>~/.codex/config.toml</code> still applies, so remove them for subscription use.</p>
+
+      <h3>What differs between the two</h3>
+      <div class="table">
+        <table>
+          <thead><tr><th></th><th>Subscription passthrough</th><th>API keys</th></tr></thead>
+          <tbody>
+            <tr><td>Where requests go</td><td>Anthropic or ChatGPT only, except turns you choose to offload</td><td>Your provider waterfall, with failover</td></tr>
+            <tr><td>Request body</td><td>Native format. Only tool output is trimmed, unless you opt in to a Codex booster or keep-warm.</td><td>Optimized per provider, and converted between formats when needed</td></tr>
+            <tr><td>Spend and budgets</td><td>Counted as $0. Plan limits apply.</td><td>Billed per token, with daily caps</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
     <section id="subscriptions">
       <h2>Claude and ChatGPT subscriptions</h2>
-      <p>StingyRoute can sit between your own unmodified Claude Code or Codex CLI and the first-party service your plan already uses. Requests keep their native format, so prompt caching keeps working. Only new tool output is trimmed. Your plan has no per-token price, so these turns count as $0 and stay out of the spend and budget figures.</p>
+      <p>StingyRoute can sit between your own unmodified Claude Code or Codex CLI and the first-party service your plan already uses. Requests keep their native format, so prompt caching keeps working. Only <a href="#tool-trimming">tool output is trimmed</a>, the same way on every turn. Your plan has no per-token price, so these turns count as $0 and stay out of the spend and budget figures.</p>
       <ul>
         <li>Claude Code goes to <code>https://api.anthropic.com</code>. Codex CLI goes to <code>https://chatgpt.com/backend-api/codex</code>. A subscription token is never sent anywhere else.</li>
         <li>Both are off by default and work on loopback only. Tunneled, forwarded, and non-loopback requests get HTTP 403.</li>
-        <li>StingyRoute does not read <code>~/.claude</code> or <code>~/.codex/auth.json</code>, and never stores or logs your token.</li>
+        <li>StingyRoute does not read <code>~/.claude</code> or <code>~/.codex/auth.json</code>, and never logs your token or writes it to disk. It is held in memory between turns only with <a href="#keep-warm">subscription keep-warm</a> on.</li>
         <li>Use it for your own account with those two CLIs. Do not route other apps through a subscription.</li>
       </ul>
       <p>The setup commands edit only one flag in <code>providers.json</code>. Restart a running proxy afterwards, or use the dashboard toggles, which apply at once.</p>
@@ -219,7 +264,7 @@ requires_openai_auth = true</code></pre>
       <p>Remove <code>env_key</code>, <code>experimental_bearer_token</code>, and provider <code>auth</code> settings, and pick a real model instead of <code>auto</code>. A request counts as ChatGPT traffic when its token is a sign-in token (JWT) issued by <code>auth.openai.com</code>, or when it carries an opaque token with <code>chatgpt-account-id</code> or <code>x-inference-authorization</code>. A JWT from any other issuer is never sent to ChatGPT. OpenAI <code>sk-</code> API keys and your configured provider keys keep using the normal routed path.</p>
 
       <h3>Offload Explore and auxiliary turns (Claude only)</h3>
-      <p>With <code>CLAUDE_CODE_GATEWAY_HINT_HEADERS=1</code> (Claude Code v2.1.273 or newer), Claude Code labels its side requests. Turn on <strong>Offload Explore &amp; Aux</strong> on the dashboard to run titles, classifiers, summaries, and Explore subagents on your own API providers, which saves plan quota. Main turns always stay on the subscription. Your login headers are removed first. If no provider is ready, the turn goes to the subscription as usual. So do turns that need Anthropic-only features, such as web search or structured output.</p>
+      <p>With <code>CLAUDE_CODE_GATEWAY_HINT_HEADERS=1</code> (Claude Code v2.1.273 or newer), Claude Code labels its side requests. Turn on <strong>Offload Explore &amp; Aux</strong> on the dashboard to run titles, classifiers, summaries, and Explore subagents on your own API providers, which saves plan quota. Main turns always stay on the subscription. Your login headers are removed first. If no provider is ready, the turn goes to the subscription as usual. So do turns that need Anthropic-only features, such as web search, tool search (deferred MCP tools), or structured output.</p>
       <p>Offloaded turns contain parts of your conversation and code. The default target is <code>auto</code>, which tries free providers first (some log or train on prompts) and may fall back to paid ones. Set <code>offloadHints.targetModel</code> to another profile or <code>provider/model</code> to change that.</p>
       <p>Compaction stays on the subscription by default because it carries the whole conversation. To offload it too, add <code>"compaction"</code> to <code>offloadHints.classes</code> in <code>providers.json</code>. Switching the dashboard toggle on resets the list to auxiliary and Explore.</p>
       <pre><code>"subscriptionPassthrough": {
@@ -369,7 +414,7 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
 
     <section id="cache-safe">
       <h2>Cache-safe optimization</h2>
-      <p>Subscription passthrough uses a stricter rule: the system prompt, tools, thinking blocks, cache breakpoints, and your messages are left as sent. Only tool output is trimmed, the same way on every turn.</p>
+      <p>Subscription passthrough uses a stricter rule: the system prompt, tools, thinking blocks, cache breakpoints, and your messages are left as sent. Only <a href="#tool-trimming">tool output is trimmed</a>, the same way on every turn. The exceptions are opt-in: the Codex <a href="#cache-boosters">cache boosters</a> and the <a href="#keep-warm">1h TTL</a>. The rest of this list is about routed API requests.</p>
       <p>Each failover attempt clones the original request and optimizes for that provider. Aggressive free-tier mutations never leak into a later paid cached attempt.</p>
       <ul>
         <li><code>tools[]</code> are sorted by function name. Object keys inside schemas are sorted. Arrays such as <code>enum</code> and <code>required</code> stay in caller order. <code>includeTools</code> and <code>excludeTools</code> stay locked for the session and still keep tools already named in earlier <code>tool_calls</code>. <code>dynamicToolPruning</code> defaults to <code>off</code>. Set it to <code>free-only</code> to drop unused tools on free providers only; a missing-tool error retries once with the dynamically pruned tools restored.</li>
@@ -384,6 +429,87 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
         <li><code>memorySweep</code> defaults to <code>free-only</code>. <code>milestone</code> also compacts paid threads at <code>compactAtTokens</code> (default 80000). System messages and the last <code>keepRecentToolMessages</code> stay untouched, and standing rules are never summarized.</li>
         <li><code>stingyroute clean-memory &lt;file&gt;</code> audits duplicates, stale dates, and oversized blocks. <code>--dry-run</code> is the default and overrides <code>--apply</code>. <code>--apply</code> writes a <code>.bak.&lt;timestamp&gt;</code> backup first. <code>&lt;!-- immutable --&gt;</code> blocks and <code># Rules</code>, <code>## Security</code>, and <code>SOUL</code> sections are never modified.</li>
       </ul>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="cache-boosters">
+      <h2>Cache boosters</h2>
+      <p>Small layout changes that help each provider reuse its prompt cache. They change how a request is arranged, not what it asks for. Set them under <code>settings.cacheBoosters</code> in <code>providers.json</code>.</p>
+      <div class="table">
+        <table>
+          <thead><tr><th>Setting</th><th>Default</th><th>What it does</th></tr></thead>
+          <tbody>
+            <tr><td><code>stabilizeToolOrder</code></td><td>on</td><td>Sorts tools by name on routed requests. A <code>cache_control</code> marker keeps its position.</td></tr>
+            <tr><td><code>anthropicAutoCache</code></td><td>on</td><td>Adds <code>cache_control</code> to API-key <code>/v1/messages</code> requests that have none, are not from Claude Code, and are at least 1,024 estimated tokens.</td></tr>
+            <tr><td><code>openrouterSessionPin</code></td><td>on</td><td>Adds a <code>session_id</code> per conversation on OpenRouter for sticky routing.</td></tr>
+            <tr><td><code>injectPromptCacheKey</code></td><td>on</td><td>On <code>/v1/responses</code> to OpenAI, adds a per-conversation <code>prompt_cache_key</code> when the client sent none. A key the client sent is forwarded either way.</td></tr>
+            <tr><td><code>promoteGpt62Instructions</code></td><td>on</td><td>For <code>gpt-6.2</code> and <code>gpt-6.3</code>, puts <code>instructions</code> ahead of the history so they sit inside the cached prefix.</td></tr>
+            <tr><td><code>injectPromptCacheKeyPassthrough</code></td><td>off</td><td>The same key injection on Codex subscription passthrough.</td></tr>
+            <tr><td><code>promoteGpt62InstructionsPassthrough</code></td><td>off</td><td>The same instructions move on Codex subscription passthrough. Check that the Codex backend accepts it before relying on it.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Each choice is fixed for a conversation (in memory, forgotten after an idle hour or a restart), so editing a setting does not rewrite a prefix that is already cached. <code>/api/stats</code> counts the requests each booster changed under <code>cacheBoosters</code>.</p>
+
+      <h3>The 15 requests per minute warning</h3>
+      <p>Above roughly 15 requests a minute on one <code>prompt_cache_key</code>, OpenAI spreads the traffic across more machines and cache hits drop. StingyRoute counts <code>/v1/responses</code> requests per key, for OpenAI providers and Codex passthrough, and lists any key over the limit in <code>cacheKeyWarnings</code> on <code>/api/stats</code>. It is advisory only. Nothing is delayed or changed.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="tool-trimming">
+      <h2>Tool output trimming on subscriptions</h2>
+      <p>Claude Code and Codex resend the whole history every turn, so an old tool result has to be trimmed to exactly the same bytes each time or the provider cache misses. The subscription trimmer depends only on the output text, the tool name, and your settings, never on where the message sits in the history.</p>
+      <p>Every non-file output loses ANSI codes and repeated log lines. Outputs over 1,500 characters also get content-aware rules:</p>
+      <ul>
+        <li>Test logs: runs of 5 or more passing lines become a count. Failures, stack traces, and summaries stay.</li>
+        <li>Build and install logs: progress bar frames resolve to the last one, and runs of 5 or more download or compile lines become a count. Lines that mention a warning or error stay.</li>
+        <li>JSON arrays of 12 or more objects and over 3,000 characters: the first 3 items, the last 2, and any that mention an error, warning, failure, or exception stay. Used only when it saves at least 30%, and never for shell or code-runner output, which may be a file.</li>
+      </ul>
+      <p>File reads and unified diffs are left exact, as is output from a tool whose name StingyRoute cannot determine. Any output longer than <code>singleToolMaxChars</code> (default 12000, files included) is still cut, with the full text saved as a blob. The trimmed result is never longer than the original. <code>settings.passthroughCompression: "off"</code> turns trimming off.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="keep-warm">
+      <h2>Anthropic cache keep-warm</h2>
+      <p>Anthropic's default prompt cache lasts 5 minutes. A long build or a coffee break lets it expire, and the next turn writes the whole prefix again. Keep-warm replays the last cache-marked request with <code>max_tokens: 1</code> while the session is idle, which refreshes the entry for about the price of a cache read.</p>
+      <p>Both switches are <strong>off by default</strong>. Add this to <code>providers.json</code> and restart:</p>
+      <pre><code>"settings": {
+  "cacheKeepWarm": {
+    "enabled": true,
+    "subscription": false,
+    "intervalMs": 270000,
+    "maxPings": 11,
+    "adaptiveTtl": true
+  }
+}</code></pre>
+      <ul>
+        <li><code>enabled</code> covers API-key <code>/v1/messages</code> turns served by an <code>anthropic</code> dialect provider. These pings cost money, count toward the daily budget, and stop when it is spent.</li>
+        <li><code>subscription</code> covers Claude subscription passthrough. It is separate and off because every ping uses your plan's rate limits, which would happen without you sending anything. It also means your login header is held in memory until the pings stop.</li>
+        <li>Pings run every <code>intervalMs</code> (4.5 minutes), up to <code>maxPings</code> per idle period (about 50 minutes).</li>
+        <li>A session stops pinging on the first error, on a ping that reads nothing from cache, or at the limit. A new turn or a shutdown cancels the pending ping.</li>
+        <li>Requests with only 1h markers or with <code>thinking.type: "enabled"</code>, and auxiliary and compaction calls, are not pinged.</li>
+      </ul>
+
+      <h3>Adaptive 1h TTL</h3>
+      <p>If a session sits idle for more than 5 minutes and then has to rewrite a prefix that had not changed, later turns in that session ask for <code>ttl: "1h"</code>. 1h cache writes cost more than 5m writes. <code>adaptiveTtl</code> is on by default but does nothing until one of the two switches above covers the traffic.</p>
+      <p><code>/api/stats</code> reports ping counts, stop reasons, and TTL promotions under <code>keepWarm</code>.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="compaction-guard">
+      <h2>Compaction loop protection</h2>
+      <p>An agent can compact its context, lose a file it just read, read it again, fill the context, and compact again. StingyRoute watches for the same read returning the same content several times after a compaction, on routed requests and both subscription passthroughs.</p>
+      <div class="table">
+        <table>
+          <thead><tr><th>Setting</th><th>Default</th><th>Meaning</th></tr></thead>
+          <tbody>
+            <tr><td><code>compactionGuard</code></td><td><code>"observe"</code></td><td><code>observe</code> only counts. <code>hint</code> also answers the turn locally, telling the agent to stop re-reading. <code>off</code> disables it.</td></tr>
+            <tr><td><code>compactionRereadThreshold</code></td><td>3</td><td>Identical reads before it fires. 0 disables.</td></tr>
+            <tr><td><code>compactionRereadWindow</code></td><td>40</td><td>How many recent reads are considered.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>It recognizes read tools and simple shell reads (<code>cat</code>, <code>type</code>, <code>Get-Content</code>, <code>head</code>, <code>tail</code>, <code>sed -n</code>). Different line ranges count as different reads, and a changed file starts over. Counts appear as <code>compactionEvents</code>, <code>compactionLivelocks</code>, and <code>compactionShortCircuits</code> in the <code>/health</code> totals.</p>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
 
@@ -433,7 +559,16 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
       </ul>
 
       <h3>Local dashboard</h3>
-      <p>The dashboard at <code>http://127.0.0.1:8787/</code> shows savings, paid spend, tokens, free and cache rates, the provider waterfall, and a request feed. <code>stingyroute stats</code> prints the same ledger in the terminal. Its <strong>Saved</strong> figure compares against the Shadow Bill, which prices the original unoptimized request at the configured baseline <code>SHADOW_BILL_INPUT_PER_1M</code> / <code>SHADOW_BILL_OUTPUT_PER_1M</code> (defaults $0.50 input and $2.00 output per 1M tokens). That baseline is a comparison yardstick, not any model's list price.</p>
+      <p>The dashboard at <code>http://127.0.0.1:8787/</code> shows savings, paid spend, tokens, free and cache rates, the provider waterfall, and a request feed. <code>stingyroute stats</code> prints the ledger in the terminal. Its <strong>USD Saved</strong> figure compares against the Shadow Bill, which prices the original unoptimized request at the configured baseline <code>SHADOW_BILL_INPUT_PER_1M</code> / <code>SHADOW_BILL_OUTPUT_PER_1M</code> (defaults $0.50 input and $2.00 output per 1M tokens). That baseline is a comparison yardstick, not any model's list price. The dashboard uses it only for models with no known price.</p>
+      <h3 id="dashboard-views">Savings, pace, prefix tax, and agents</h3>
+      <ul>
+        <li><strong>Net Saved</strong> is tokens StingyRoute stripped plus input it moved to a free or cheaper tier. <strong>Cache Preserved</strong> is provider cache reads, shown separately because that is not StingyRoute compression. Dollar values are estimates at API list price, not an invoice.</li>
+        <li><strong>Savings pace</strong>, in the Subscription Mode panel, shows how fast you are using Claude's 5h and 7d windows and whether you would hit a limit before it resets. It reads Anthropic's rate limit headers, so it is empty until Claude answers a turn.</li>
+        <li><strong>Auto-offload</strong> is optional. Set <code>subscriptionPassthrough.autoOffloadAtUtilization</code> (for example <code>0.8</code>) to start offloading the listed side turns once the 5h window passes that share, even with the offload toggle off. It needs <code>CLAUDE_CODE_GATEWAY_HINT_HEADERS=1</code>. The offload target may be a paid provider if your waterfall has one.</li>
+        <li><strong>Turn-0 Prefix Tax</strong> shows what every turn carries before you type: tools grouped by MCP server, and prompt sections such as CLAUDE.md and the skills catalog. Token counts are estimates, and the cost is cache reads at API list price.</li>
+        <li><strong>Active Sessions &amp; Agents</strong> is the subagent leaderboard: requests, input, cache read and write, output, and offloaded turns per session and agent, most recently seen first, up to 50 rows.</li>
+      </ul>
+      <p>The session and prefix views are held in memory, reset on restart, and never change a request. If subagents lose their cache after idle gaps, the dashboard suggests a 1h subagent cache TTL.</p>
       <p>The <strong>Subscription Mode</strong> panel has one-click toggles for Claude Sub, Codex Sub, and Offload Explore &amp; Aux. It counts subscription turns, offloaded turns, and trimmed tokens, and shows the cache hit rate: cache read / (cache read + cache write + uncached input). It warns when that rate stays below 50% after a few subscription or paid turns. When Anthropic sends <code>anthropic-ratelimit-unified-*</code> headers, the latest plan utilization appears too. That reading is kept in memory and clears on restart.</p>
       <p>The Config drawer can edit profiles, waterfalls, provider enable/limits, and optimizer settings, then save and hot-reload them without a restart. It can also set or clear a configured provider key on loopback only; it never reads a key back. <code>GET /api/config</code> returns only <code>apiKeyEnv</code> names and a <code>hasKey</code> boolean. <code>POST /api/config</code> and <code>POST /api/keys</code> are loopback-only and are refused while <code>--tunnel</code> is active.</p>
       <p class="top"><a href="#top">Back to top</a></p>

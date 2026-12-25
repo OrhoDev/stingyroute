@@ -40,6 +40,8 @@ node ./bin/stingyroute.js setup codex-sub   # prints the ~/.codex/config.toml sn
 node ./bin/stingyroute.js start
 ```
 
+Instead of editing config.toml you can run `node ./bin/stingyroute.js codex` (below).
+
 ### 3. API keys / OpenRouter (direct model passthrough)
 
 ```bash
@@ -49,15 +51,26 @@ node ./bin/stingyroute.js start
 
 Point your client at `http://127.0.0.1:8787/v1` and ask for a real model name such as `claude-sonnet-5-6`.
 
+### One-command launch
+
+```bash
+node ./bin/stingyroute.js claude [args...]
+node ./bin/stingyroute.js codex [args...]
+```
+
+Starts the proxy if none is running and points that one CLI at it. After `setup claude-sub` or `setup codex-sub` the CLI keeps your subscription login; otherwise it talks to your API providers. A proxy already on the port is reused, so restart it after updating. Details are in [the docs](docs/docs.html#wrappers).
+
 Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/install.txt) and it can do the install and client setup in one go.
 
 ## What it does
 
 - Routes **free-first**, locks to **free-only**, or stays **paid-only** on the same paid model.
-- Keeps prompt prefixes cache-stable and slims bulky tool output.
-- Stops identical tool-call loops before they burn quota.
+- Keeps prompt prefixes cache-stable and [boosts provider caching](docs/docs.html#cache-boosters), with a warning when one OpenAI `prompt_cache_key` passes 15 requests a minute.
+- Trims bulky tool output [the same way on every turn](docs/docs.html#tool-trimming).
+- Can [keep the Anthropic cache warm](docs/docs.html#keep-warm) while you are idle. Off by default.
+- Stops identical tool-call loops and spots [re-reading loops after context compaction](docs/docs.html#compaction-guard).
 - Caps daily paid spend per agent and per profile.
-- Shows spend, cache, and a request feed on a local dashboard. Your keys stay on your machine.
+- Shows [net savings, plan pace, prefix tax and per-agent totals](docs/docs.html#dashboard-views) on a local dashboard. Your keys stay on your machine.
 
 ## Advanced routing profiles
 
@@ -74,10 +87,10 @@ On 23 December 2026, a paid A/B eval on `deepseek/deepseek-v4-flash` scored 6/6 
 
 ## Security and billing notes
 
-- Subscription passthrough is off until you turn it on, works on loopback only, and sends your login token only to Anthropic or ChatGPT. It is never stored or logged.
+- Subscription passthrough is off until you turn it on, works on loopback only, and sends your login token only to Anthropic or ChatGPT. It is never logged or written to disk. It is held in memory between turns only if you switch on subscription keep-warm.
 - Browser `Origin` values other than localhost / `127.0.0.1` / `[::1]` get HTTP 403 on all routes. In tunnel mode, a browser Origin whose host matches the configured tunnel host (`config.runtime.tunnelHost`) is also allowed.
 - An invented `:free` suffix is free only when the provider sets `allowArbitraryFreeSuffix: true`.
-- The dashboard **Saved** figure uses the Shadow Bill baseline `SHADOW_BILL_INPUT_PER_1M` / `SHADOW_BILL_OUTPUT_PER_1M` (defaults `$0.50` input and `$2.00` output per 1M tokens).
+- Dollar savings are estimates at API list price, not an invoice. Unknown models and `stingyroute stats` use the Shadow Bill baseline `SHADOW_BILL_INPUT_PER_1M` / `SHADOW_BILL_OUTPUT_PER_1M` (defaults `$0.50` input and `$2.00` output per 1M tokens).
 
 ## Docs
 

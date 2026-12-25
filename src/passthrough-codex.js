@@ -5,9 +5,12 @@ import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { optimizeNativeResponsesTrailing } from "./optimizer.js";
 import { openaiBlockedJson } from "./loop-guard.js";
 import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
-import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn } from "./state.js";
+import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordCacheBooster, recordCacheKeyRpm } from "./state.js";
+import { injectPassthroughCacheKey, promotePassthroughInstructions, trackCacheKeyRequest } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
-import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
+import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
+import { fallbackPrice, subscriptionSavings } from "./pricing.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, trimmedPayload } from "./passthrough-common.js";
 
 const CHATGPT_ORIGIN = "https://chatgpt.com";
 const CODEX_BASE_PATH = "/backend-api/codex";
@@ -109,6 +112,29 @@ export function confirmedCodexLoop(input, settings) {
   return confirmedViewLoop(loopView(input), settings);
 }
 
+// The compaction guard needs message text and unquoted outputs, which the loop view above leaves out.
+function compactionView(body) {
+  const view = body.instructions ? [{ role: "system", content: String(body.instructions) }] : [];
+  let turn = null;
+  for (const item of Array.isArray(body.input) ? body.input : []) {
+    if (item?.type === "function_call" || item?.type === "custom_tool_call") {
+      // Parallel calls belong to one assistant turn.
+      if (!turn) view.push(turn = { role: "assistant", tool_calls: [] });
+      turn.tool_calls.push({ id: item.call_id, name: item.name, arguments: item.arguments ?? item.input });
+    } else if (item?.type === "function_call_output" || item?.type === "custom_tool_call_output") {
+      view.push({ role: "tool", tool_call_id: item.call_id, content: item.output ?? "" });
+    } else if (item?.type === "compaction" || item?.type === "compaction_summary") {
+      // The summary is encrypted, so stand in a marker that changes with it.
+      turn = null;
+      view.push({ role: "user", content: `The conversation was compacted. ${item.encrypted_content || ""}` });
+    } else if (item?.role) {
+      turn = null;
+      view.push({ role: item.role, content: item.content });
+    }
+  }
+  return view;
+}
+
 // MCP tools may be listed flat or grouped in a namespace.
 function hasReadBlob(tools) {
   return Array.isArray(tools) && tools.some((tool) => /(^|__|\.)read_blob$/.test(String(tool?.name || "")) || hasReadBlob(tool?.tools));
@@ -132,7 +158,7 @@ function trimBody(body, config) {
   }
 }
 
-function record(model, usage, tokensStripped, { req, body, at } = {}) {
+function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
   const total = usage.input_tokens || 0;
   const cacheRead = usage.input_tokens_details?.cached_tokens || 0;
   const cacheWrite = usage.input_tokens_details?.cache_write_tokens || 0;
@@ -140,8 +166,9 @@ function record(model, usage, tokensStripped, { req, body, at } = {}) {
   const name = redactLogText(model || "").slice(0, 200);
   // OpenAI's input_tokens includes the cached and written tokens. State keeps the three apart.
   const uncached = Math.max(0, total - cacheRead - cacheWrite);
-  recordSubscriptionTurn(loadState(), { mode: "codex-sub", model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped });
+  recordSubscriptionTurn(loadState(), { mode: "codex-sub", model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
   if (body) {
+    recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
     const session = String(body.prompt_cache_key || req.headers.session_id || req.headers["session-id"] || "");
     recordCacheTurn({ session, fingerprint: prefixFingerprint("codex-sub", body), inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
   }
@@ -191,12 +218,16 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   }
   // A compressed or unreadable body goes through untouched.
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage) => record("", usage, 0) });
+    return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage) => record(config, "", usage, 0) });
   }
 
-  const loop = confirmedCodexLoop(parsed.input, config.settings);
+  const livelock = observeCompaction(compactionView(parsed), config, {
+    sessionId: String(parsed.prompt_cache_key || req.headers.session_id || req.headers["session-id"] || ""),
+    client: req.headers["user-agent"],
+  });
+  const loop = livelock.blocked ? livelock : confirmedCodexLoop(parsed.input, config.settings);
   if (loop.blocked) {
-    recordLoopBlock(loadState());
+    if (!livelock.blocked) recordLoopBlock(loadState());
     const blocked = openaiBlockedJson(parsed.model, loop.message);
     if (parsed.stream) {
       res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -209,12 +240,27 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   }
 
   const trimmed = trimBody(parsed, config);
-  const { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
-  const turn = { req, body: payload === raw ? parsed : trimmed.body, at: Date.now() };
+  let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
+  let sent = payload === raw ? parsed : trimmed.body;
+  const promoted = promotePassthroughInstructions(String(payload), sent, req.headers, config.settings);
+  if (promoted) {
+    ({ payload, body: sent } = promoted);
+    recordCacheBooster(loadState(), "promoteGpt62Instructions");
+  }
+  // Diagnostics keep the body without an injected key, so sessions are grouped as the client names them.
+  const turn = { req, body: sent, at: Date.now() };
+  const injected = injectPassthroughCacheKey(String(payload), sent, req.headers, config.settings);
+  if (injected) {
+    ({ payload, body: sent } = injected);
+    recordCacheBooster(loadState(), "injectPromptCacheKey");
+  }
+  if (typeof sent.prompt_cache_key === "string" && sent.prompt_cache_key) {
+    recordCacheKeyRpm(loadState(), sent.prompt_cache_key, trackCacheKeyRequest(sent.prompt_cache_key));
+  }
   return forward(req, res, config, {
     route,
     payload,
     stream: Boolean(parsed.stream),
-    onDone: (usage) => record(parsed.model, usage, tokensStripped, turn),
+    onDone: (usage) => record(config, parsed.model, usage, tokensStripped, turn),
   });
 }

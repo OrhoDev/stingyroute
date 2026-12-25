@@ -1,12 +1,18 @@
 // Claude Code subscription passthrough: the native Anthropic protocol, straight to api.anthropic.com.
-// The caller's Authorization header is used for the one upstream request and is never stored or logged.
+// The caller's Authorization header is used for the upstream request and is never logged or written to disk. Only when
+// settings.cacheKeepWarm.subscription is on is it also held in memory, for the warming pings of that session.
 import path from "node:path";
 import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn } from "./state.js";
+import { readBlobUsable } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
-import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
+import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
+import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
+import { fallbackPrice, subscriptionSavings } from "./pricing.js";
+import { autoOffloadActive } from "./pace.js";
+import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
 const ROUTES = {
@@ -71,9 +77,10 @@ function cacheLane(req, body) {
 }
 
 // The offload model for this request, or "" when it must stay on the subscription.
-export function offloadTarget(req, config) {
+export function offloadTarget(req, config, now = Date.now()) {
   const hints = config.settings?.subscriptionPassthrough?.offloadHints;
-  if (hints?.enabled !== true) return "";
+  // Past the utilization threshold the same turns are offloaded even with offloadHints switched off.
+  if (!hints || (hints.enabled !== true && !autoOffloadActive(config, now))) return "";
   const requestClass = String(req.headers["x-claude-code-request-class"] || "").trim();
   if (!requestClass || requestClass === "main") return "";
   const listed = (hints.classes || []).includes(requestClass);
@@ -88,11 +95,11 @@ function translatableContent(content) {
     || (TRANSLATABLE_BLOCKS.has(block?.type) && (block.type !== "tool_result" || translatableContent(block.content))));
 }
 
-// Server tools, structured output and similar features only work on Anthropic. The routed pipeline would drop them
+// Server tools, tool search, structured output and similar features only work on Anthropic. The routed pipeline would drop them
 // without an error, so those turns stay on the subscription.
 export function canOffload(body) {
   if (!Array.isArray(body.messages) || !body.messages.every((msg) => msg && typeof msg === "object" && !Array.isArray(msg) && translatableContent(msg.content))) return false;
-  if (Array.isArray(body.tools) && body.tools.some((tool) => tool?.type && tool.type !== "custom")) return false;
+  if (Array.isArray(body.tools) && body.tools.some((tool) => (tool?.type && tool.type !== "custom") || tool?.defer_loading === true)) return false;
   return !(body.output_config?.format || body.output_format || body.container || body.mcp_servers?.length);
 }
 
@@ -164,16 +171,32 @@ export function confirmedLoop(messages, settings) {
   return confirmedViewLoop(loopView(messages), settings);
 }
 
+function compactionVerdict(req, body, config) {
+  try {
+    // For inspection only. The converted history is never sent.
+    return observeCompaction(anthropicRequestToOpenAI(body).messages, config, { sessionId: cacheLane(req, body).session, client: req.headers["user-agent"] });
+  } catch {
+    // A body the adapter cannot read is Anthropic's to judge.
+    return { blocked: false };
+  }
+}
+
 function hasReadBlob(tools) {
   return Array.isArray(tools) && tools.some((tool) => /(^|__)read_blob$/.test(String(tool?.name || "")));
 }
 
-function trimBody(body, config) {
+// A deferred tool can appear without breaking the cached prefix, so it must not re-trim outputs that are already cached.
+function canReadBlobs(body, headers) {
+  const settled = readBlobUsable(body, headers, hasReadBlob(body.tools));
+  return settled || hasReadBlob(Array.isArray(body.tools) ? body.tools.filter((tool) => tool?.defer_loading !== true) : []);
+}
+
+function trimBody(body, headers, config) {
   const settings = config.settings || {};
   const compression = settings.passthroughCompression || "light";
   if (compression === "off") return { body, tokensStripped: 0 };
   const max = settings.singleToolMaxChars ?? 12000;
-  const trimSettings = !hasReadBlob(body.tools) && max > 0 ? { ...settings, singleToolMaxChars: Math.max(max, NO_READ_BLOB_MAX_CHARS) } : settings;
+  const trimSettings = !canReadBlobs(body, headers) && max > 0 ? { ...settings, singleToolMaxChars: Math.max(max, NO_READ_BLOB_MAX_CHARS) } : settings;
   try {
     return optimizeNativeAnthropicTrailing(body, trimSettings, {
       compression,
@@ -186,16 +209,19 @@ function trimBody(body, config) {
   }
 }
 
-function record(model, usage, tokensStripped, { req, body, at } = {}) {
+function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
   const input = usage.input_tokens || 0;
   const cacheRead = usage.cache_read_input_tokens || 0;
   const cacheWrite = usage.cache_creation_input_tokens || 0;
   const output = usage.output_tokens || 0;
   const name = redactLogText(model || "").slice(0, 200);
-  recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped });
+  recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
   if (body) {
     recordHintTurn(hintHeaders(req), { tokens: input + cacheRead + cacheWrite + output }, at);
-    recordCacheTurn({ ...cacheLane(req, body), fingerprint: prefixFingerprint("claude-sub", body), inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
+    recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
+    const { agentType, requestClass } = hintHeaders(req);
+    const subagent = !["auxiliary", "compaction"].includes(requestClass) && Boolean(header(req, "x-claude-code-agent-id") || agentType || requestClass === "subagent" || requestClass === "workflow");
+    recordCacheTurn({ ...cacheLane(req, body), subagent, fingerprint: prefixFingerprint("claude-sub", body), inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
   }
   console.log(`[claude-sub] ${name} | in:${input + cacheRead + cacheWrite}(cached:${cacheRead}) out:${output} | trimmed:${tokensStripped} | $0.00`);
 }
@@ -208,11 +234,16 @@ function sendError(res, status, type, message) {
   res.end(payload);
 }
 
-function forward(req, res, config, { route, payload, stream, onDone }) {
+function upstreamUrl(req, config, route) {
   const search = new URL(req.url || "/", "http://127.0.0.1").search;
   const apiPath = route === "messages" ? "/v1/messages" : route === "count_tokens" ? "/v1/messages/count_tokens" : "/v1/models";
+  return new URL(`${upstreamOrigin(config)}${apiPath}${search}`);
+}
+
+function forward(req, res, config, { route, payload, stream, onDone, onStatus }) {
   return relay(req, res, config, {
-    url: new URL(`${upstreamOrigin(config)}${apiPath}${search}`),
+    url: upstreamUrl(req, config, route),
+    onStatus,
     headers: upstreamHeaders(req, stream),
     payload,
     stream,
@@ -228,7 +259,7 @@ function forward(req, res, config, { route, payload, stream, onDone }) {
 
 // `offload(parsed, target, onUnavailable)` runs the routed pipeline and calls onUnavailable
 // instead of writing a failure, so the turn can still go to the subscription.
-export async function handleClaudeSub(req, res, config, route, { readBodyBytes, finishTooLarge, offload }) {
+export async function handleClaudeSub(req, res, config, route, { readBodyBytes, finishTooLarge, offload, keepWarm }) {
   if (route === "models") return forward(req, res, config, { route });
 
   let raw;
@@ -249,14 +280,17 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
   }
   // A compressed or unreadable body goes through untouched.
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || route !== "messages") {
-    const onDone = route === "messages" ? (usage) => record("", usage, 0) : undefined;
+    const onDone = route === "messages" ? (usage) => record(config, "", usage, 0) : undefined;
     return forward(req, res, config, { route, payload: raw, stream: false, onDone });
   }
 
+  // A new request cancels this thread's pending ping at once, wherever the turn ends up going.
+  const warm = keepWarm?.begin({ mode: "sub", headers: req.headers, body: parsed });
   const native = () => {
-    const loop = confirmedLoop(parsed.messages, config.settings);
+    const livelock = compactionVerdict(req, parsed, config);
+    const loop = livelock.blocked ? livelock : confirmedLoop(parsed.messages, config.settings);
     if (loop.blocked) {
-      recordLoopBlock(loadState());
+      if (!livelock.blocked) recordLoopBlock(loadState());
       if (parsed.stream) {
         res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         res.end(anthropicBlockedSse(parsed.model, loop.message));
@@ -267,15 +301,41 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       res.end(payload);
       return;
     }
-    const trimmed = trimBody(parsed, config);
-    const { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
+    const trimmed = trimBody(parsed, req.headers, config);
+    let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
+    let sent = payload === raw ? parsed : trimmed.body;
+    const promoted = warm ? warm.promote(sent) : sent;
+    if (promoted !== sent) {
+      const text = spliceJson(payload.toString("utf8"), sent, promoted, { addKeys: true });
+      if (text != null) [payload, sent] = [text, promoted];
+    }
     // Hash what Anthropic receives, which is what its cache sees.
-    const turn = { req, body: payload === raw ? parsed : trimmed.body, at: Date.now() };
+    const turn = { req, body: sent, at: Date.now() };
     return forward(req, res, config, {
       route,
       payload,
       stream: Boolean(parsed.stream),
-      onDone: (usage) => record(parsed.model, usage, tokensStripped, turn),
+      onStatus: (status) => {
+        if (status !== 200) warm?.failed(status);
+      },
+      onDone: (usage) => {
+        record(config, parsed.model, usage, tokensStripped, turn);
+        if (!warm) return;
+        try {
+          warm.done(usage, {
+            url: upstreamUrl(req, config, route),
+            headers: upstreamHeaders(req, false),
+            body: sent,
+            payload,
+            // Turning the passthrough off also ends its pings.
+            allow: () => (claudeSubEnabled(config) ? "" : "disabled"),
+            onResponse: (headers) => noteRateLimit(config, headers),
+          });
+        } catch (err) {
+          // Warming is optional and must not break a turn that already succeeded.
+          console.log(`[keep-warm] not armed: ${redactLogText(err.message)}`);
+        }
+      },
     });
   };
 
