@@ -33,7 +33,54 @@ export const DEFAULT_SETTINGS = {
   passthroughRouting: true,
   passthroughCompression: "light",
   passthroughOutputStyle: "off",
+  cacheSafeMode: "auto",
+  subscriptionPassthrough: {
+    claude: false,
+    codex: false,
+    cacheSafeOnly: true,
+    // Compaction carries the whole conversation, so it stays on the subscription unless listed by hand.
+    offloadHints: { enabled: false, classes: ["auxiliary"], agentTypes: ["Explore"], targetModel: "auto" },
+  },
 };
+
+const OFFLOAD_CLASSES = new Set(["subagent", "workflow", "compaction", "auxiliary"]);
+
+function plainObject(value, label) {
+  if (value == null) return {};
+  if (typeof value !== "object" || Array.isArray(value)) throw new Error(`${label} must be an object`);
+  return value;
+}
+
+// Fills defaults and rejects wrong types. Every switch is opt-in, so only a real `true` turns one on.
+export function normalizeSubscriptionPassthrough(value) {
+  const label = "settings.subscriptionPassthrough";
+  const defaults = DEFAULT_SETTINGS.subscriptionPassthrough;
+  const raw = plainObject(value, label);
+  const hints = { ...defaults.offloadHints, ...plainObject(raw.offloadHints, `${label}.offloadHints`) };
+  for (const [name, flag] of [["claude", raw.claude], ["codex", raw.codex], ["offloadHints.enabled", hints.enabled]]) {
+    if (flag != null && typeof flag !== "boolean") throw new Error(`${label}.${name} must be a boolean`);
+  }
+  if (!Array.isArray(hints.classes) || hints.classes.some((item) => !OFFLOAD_CLASSES.has(item))) {
+    throw new Error(`${label}.offloadHints.classes may only list ${[...OFFLOAD_CLASSES].join(", ")}`);
+  }
+  if (!Array.isArray(hints.agentTypes) || hints.agentTypes.some((item) => typeof item !== "string" || !item)) {
+    throw new Error(`${label}.offloadHints.agentTypes must be an array of strings`);
+  }
+  if (typeof hints.targetModel !== "string" || !hints.targetModel.trim()) {
+    throw new Error(`${label}.offloadHints.targetModel must be a non-empty string`);
+  }
+  return {
+    claude: raw.claude === true,
+    codex: raw.codex === true,
+    cacheSafeOnly: true,
+    offloadHints: {
+      enabled: hints.enabled === true,
+      classes: [...hints.classes],
+      agentTypes: [...hints.agentTypes],
+      targetModel: hints.targetModel.trim(),
+    },
+  };
+}
 
 export const DEFAULT_OPENROUTER_PREFIX_MAP = {
   "claude-": "anthropic/",
@@ -244,6 +291,31 @@ export function defaultExamplePath() {
   return path.join(ROOT, "providers.json.example");
 }
 
+// New installs get the two profiles people pick by name, plus the one the vision tools call internally.
+// The other presets stay in providers.json.example for anyone who wants to copy them.
+const FRESH_INSTALL_PROFILES = new Set(["auto", "free", "cheap-vision"]);
+
+export function freshInstallProfiles(example) {
+  example.profiles = Object.fromEntries(Object.entries(example.profiles || {}).filter(([name]) => FRESH_INSTALL_PROFILES.has(name)));
+  return example;
+}
+
+// Turns on one subscription passthrough in providers.json. Everything else in the file is kept as written.
+export function enableSubscriptionPassthrough(kind, { cwd = process.cwd(), local = false } = {}) {
+  if (kind !== "claude" && kind !== "codex") throw new Error(`unknown subscription: ${kind}`);
+  const existing = firstExisting(providersCandidates(cwd, local));
+  const file = existing || path.join(stingyHome(), "providers.json");
+  const raw = existing
+    ? parseJsonText(readUtf8File(existing), "damaged providers.json")
+    : freshInstallProfiles(parseJsonText(readUtf8File(defaultExamplePath()), "damaged providers.json.example"));
+  // Refuse to rewrite a file the proxy could not load. Validation fills defaults, so it gets a copy.
+  validateConfig(structuredClone(raw));
+  raw.settings = { ...raw.settings, subscriptionPassthrough: { ...raw.settings?.subscriptionPassthrough, [kind]: true } };
+  if (!existing) ensureHome();
+  atomicWriteJson(file, raw);
+  return { file, created: !existing };
+}
+
 export function applyInitProviderSelection(example, keys = {}, { enableOllama = false, modeAnswer = "" } = {}) {
   example.settings = example.settings || {};
   example.settings.globalFreeTierMode = modeAnswer === "2" ? "free-only" : modeAnswer === "3" ? "paid-only" : "profile";
@@ -353,6 +425,11 @@ export function validateConfig(raw) {
   if (!PASSTHROUGH_OUTPUT_STYLES.has(settings.passthroughOutputStyle)) {
     throw new Error('settings.passthroughOutputStyle must be "off" or "terse"');
   }
+  if (settings.cacheSafeMode == null || settings.cacheSafeMode === "") settings.cacheSafeMode = "auto";
+  if (!["auto", "always", "off"].includes(settings.cacheSafeMode)) {
+    throw new Error('settings.cacheSafeMode must be "auto", "always", or "off"');
+  }
+  settings.subscriptionPassthrough = normalizeSubscriptionPassthrough(settings.subscriptionPassthrough);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -638,6 +715,13 @@ export function mergeEditableConfig(live, payload) {
   }
 
   const settings = { ...live.settings, ...(payload.settings || {}) };
+  const liveSub = live.settings?.subscriptionPassthrough || {};
+  const nextSub = plainObject(payload.settings?.subscriptionPassthrough, "settings.subscriptionPassthrough");
+  settings.subscriptionPassthrough = normalizeSubscriptionPassthrough({
+    ...liveSub,
+    ...nextSub,
+    offloadHints: { ...liveSub.offloadHints, ...plainObject(nextSub.offloadHints, "settings.subscriptionPassthrough.offloadHints") },
+  });
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');
   }

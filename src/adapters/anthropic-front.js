@@ -311,9 +311,11 @@ export function anthropicRequestToOpenAI(body) {
         description: tool.description || "",
         parameters: tool.input_schema || { type: "object", properties: {} },
       },
+      ...(tool.cache_control ? { cache_control: tool.cache_control } : {}),
     }));
   }
   if (body.thinking && typeof body.thinking === "object") openai.thinking = body.thinking;
+  if (body.cache_control) openai.cache_control = body.cache_control;
   return openai;
 }
 

@@ -253,7 +253,8 @@ export function openaiToAnthropic(body, provider) {
   if (Array.isArray(body.tools) && body.tools.length) {
     payload.tools = body.tools.map((tool) => {
       const fn = tool.function || tool;
-      return { name: fn.name, description: fn.description || "", input_schema: fn.parameters || { type: "object", properties: {} } };
+      const block = { name: fn.name, description: fn.description || "", input_schema: fn.parameters || { type: "object", properties: {} } };
+      return tool.cache_control ? { ...block, cache_control: tool.cache_control } : block;
     });
   }
   if (body.temperature != null) payload.temperature = body.temperature;
@@ -268,6 +269,7 @@ export function openaiToAnthropic(body, provider) {
     payload.tool_choice = { ...(payload.tool_choice || { type: "auto" }), disable_parallel_tool_use: true };
   }
   if (body.thinking && typeof body.thinking === "object") payload.thinking = body.thinking;
+  if (body.cache_control) payload.cache_control = body.cache_control;
   for (const message of payload.messages) {
     if (message) message.content = requireContent(message.content);
   }

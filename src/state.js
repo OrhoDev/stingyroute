@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
 
@@ -50,6 +51,20 @@ const EMPTY = () => ({
     jsonTablePackedTokens: 0,
     systemDedupTokens: 0,
     narrationTrimmedTokens: 0,
+    claudeSubRequests: 0,
+    claudeSubInputTokens: 0,
+    claudeSubCacheReadTokens: 0,
+    claudeSubCacheWriteTokens: 0,
+    claudeSubOutputTokens: 0,
+    claudeSubTokensStripped: 0,
+    codexSubRequests: 0,
+    codexSubInputTokens: 0,
+    codexSubCacheReadTokens: 0,
+    codexSubCacheWriteTokens: 0,
+    codexSubOutputTokens: 0,
+    codexSubTokensStripped: 0,
+    subOffloadedCount: 0,
+    subOffloadedTokens: 0,
   },
   prefixAnatomy: null,
   days: {},
@@ -167,10 +182,17 @@ function processStartToken(pid) {
   }
 }
 
+// Null when there is no file.
 function readLock(file) {
-  const text = fs.readFileSync(file, "utf8").trim();
+  let text;
+  try {
+    text = fs.readFileSync(file, "utf8").trim();
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    throw err;
+  }
   const [pidLine, tokenLine] = text.split(/\r?\n/);
-  return { pid: Number(pidLine), token: tokenLine || "" };
+  return { pid: Number(pidLine) || 0, token: tokenLine || "" };
 }
 
 function lockPayload() {
@@ -178,36 +200,90 @@ function lockPayload() {
   return token ? `${process.pid}\n${token}` : String(process.pid);
 }
 
+// How long an unreadable lock may still be in the middle of being written, and how long to wait out a rival.
+const LOCK_WRITE_GRACE_MS = 2000;
+const LOCK_WAIT_MS = 15000;
+
+function pause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function lockHolderRunning(held) {
+  if (!lockHolderAlive(held.pid)) return false;
+  const liveToken = held.token ? processStartToken(held.pid) : "";
+  // A live PID with a different start token is a reused PID, not the original writer.
+  return !held.token || !liveToken || liveToken === held.token;
+}
+
+// Creates the file with its contents in one step, so a rival never reads a half-written lock.
+// Returns false if the file already exists.
+function createLockFile(file, payload) {
+  const temp = `${file}.${process.pid}.tmp`;
+  fs.writeFileSync(temp, payload);
+  try {
+    fs.linkSync(temp, file);
+    return true;
+  } catch (err) {
+    if (err.code === "EEXIST") return false;
+  } finally {
+    fs.rmSync(temp, { force: true });
+  }
+  // Some filesystems have no hard links. The grace period covers the moment the file is still empty.
+  try {
+    fs.writeFileSync(file, payload, { flag: "wx" });
+    return true;
+  } catch (err) {
+    if (err.code === "EEXIST") return false;
+    throw err;
+  }
+}
+
+// Removing a stale lock takes a guard, or a slow rival could remove the fresh lock that replaced it.
+// A guard left by a crash is not removed to get past it (that has the same race); the next number is used.
+function replaceStaleLock(file, payload) {
+  const guards = [];
+  for (let n = 0; ; n += 1) {
+    const guard = `${file}.takeover${n}`;
+    guards.push(guard);
+    if (createLockFile(guard, payload)) break;
+    const owner = readLock(guard);
+    // A rival is replacing the lock, or just did. The caller looks again.
+    if (!owner || !owner.pid || lockHolderRunning(owner)) return false;
+  }
+  try {
+    const held = readLock(file);
+    if (held && lockHolderRunning(held)) return false;
+    fs.rmSync(file, { force: true });
+    return createLockFile(file, payload);
+  } finally {
+    // Once a live lock is in place, ours or a rival's, leftover guards are safe to clear.
+    const current = readLock(file);
+    const settled = current && lockHolderRunning(current);
+    for (const guard of settled ? guards : guards.slice(-1)) fs.rmSync(guard, { force: true });
+  }
+}
+
 // Only one process may write a home folder's state.json. The lock names its holder,
 // so a lock left behind by a crashed process can be replaced.
 export function acquireStateLock() {
   const file = stateLockPath();
   fs.mkdirSync(path.dirname(file), { recursive: true });
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const fd = fs.openSync(file, "wx");
-      fs.writeSync(fd, lockPayload());
-      fs.closeSync(fd);
-      return;
-    } catch (err) {
-      if (err.code !== "EEXIST") throw err;
-    }
+  const payload = lockPayload();
+  // The monotonic clock: a wall clock that jumps forward would cut the grace period short.
+  const started = performance.now();
+  while (performance.now() - started < LOCK_WAIT_MS) {
+    if (createLockFile(file, payload)) return;
     const held = readLock(file);
+    if (!held) continue;
     if (held.pid === process.pid) return;
-    if (lockHolderAlive(held.pid)) {
-      const liveToken = held.token ? processStartToken(held.pid) : "";
-      // A live PID with a different start token is a reused PID, not the original writer.
-      if (!held.token || !liveToken || liveToken === held.token) {
-        throw new Error(`Another StingyRoute process (pid ${held.pid}) is already writing ${stateFilePath()}. Stop it first.`);
-      }
+    if (lockHolderRunning(held)) {
+      throw new Error(`Another StingyRoute process (pid ${held.pid}) is already writing ${stateFilePath()}. Stop it first.`);
     }
-    try {
-      fs.unlinkSync(file);
-    } catch {
-      // Another process replaced the stale lock first; the retry decides.
-    }
+    const beingWritten = !held.pid && performance.now() - started < LOCK_WRITE_GRACE_MS;
+    if (!beingWritten && replaceStaleLock(file, payload)) return;
+    pause(20);
   }
-  throw new Error(`Could not take the state lock at ${file}.`);
+  throw new Error(`Could not take the state lock at ${file}. If no StingyRoute process is running, delete ${file}* and retry.`);
 }
 
 export function releaseStateLock() {
@@ -732,6 +808,52 @@ export function reconcileRecentCost(state, { generationId, actualCost, now = new
   return true;
 }
 
+// Subscription turns cost no API money and stay out of the request, spend and cache-rate totals.
+export function recordSubscriptionTurn(state, entry, now = new Date()) {
+  const totals = state.totals;
+  const prefix = entry.mode === "codex-sub" ? "codexSub" : "claudeSub";
+  const add = (name, value) => {
+    totals[prefix + name] = (totals[prefix + name] || 0) + (value || 0);
+  };
+  add("Requests", 1);
+  add("InputTokens", entry.inputTokens);
+  add("CacheReadTokens", entry.cacheReadTokens);
+  add("CacheWriteTokens", entry.cacheWriteTokens);
+  add("OutputTokens", entry.outputTokens);
+  add("TokensStripped", entry.tokensStripped);
+  const prompt = (entry.inputTokens || 0) + (entry.cacheReadTokens || 0) + (entry.cacheWriteTokens || 0);
+  pushRecent(state, {
+    at: now.toISOString(),
+    status: "subscription",
+    mode: entry.mode,
+    agent: "default",
+    profile: entry.mode,
+    provider: entry.mode,
+    model: entry.model || "",
+    prompt,
+    cached: entry.cacheReadTokens || 0,
+    completion: entry.outputTokens || 0,
+    rawTokens: prompt + (entry.tokensStripped || 0),
+    forwardedTokens: prompt,
+    cacheWriteTokens: entry.cacheWriteTokens || 0,
+    cacheHitRate: cacheHitRate(entry.cacheReadTokens, prompt),
+    tokensStripped: entry.tokensStripped || 0,
+    costUsd: 0,
+    shadowUsd: 0,
+    isFree: false,
+    skipReasons: [],
+    failovers: [],
+    route: [entry.mode],
+  });
+  scheduleSave();
+}
+
+export function recordSubscriptionOffload(state, tokens) {
+  state.totals.subOffloadedCount = (state.totals.subOffloadedCount || 0) + 1;
+  state.totals.subOffloadedTokens = (state.totals.subOffloadedTokens || 0) + (tokens || 0);
+  scheduleSave();
+}
+
 export function recordLoopBlock(state) {
   state.totals.loopsBlocked = (state.totals.loopsBlocked || 0) + 1;
   scheduleSave();
@@ -762,6 +884,182 @@ export function recordBudgetCap(state, entry, now = new Date()) {
   scheduleSave();
 }
 
+// Cache Bust X-Ray and subagent grouping. Both are diagnostics held in memory only, so state.json does not grow.
+const BUST_EVENT_MAX = 50;
+const THREAD_MAX = 200;
+// Below this a shortfall is noise: providers cache in blocks, and tiny prefixes are not cached at all.
+const BUST_MIN_LOST_TOKENS = 1024;
+const BUST_MIN_LOST_SHARE = 0.2;
+const TTL_5M_MS = 5 * 60 * 1000;
+const TTL_1H_MS = 60 * 60 * 1000;
+// Codex sets no TTL. OpenAI says an idle prefix usually lasts 5 to 10 minutes, so only a longer gap counts.
+const CODEX_TTL_MS = 10 * 60 * 1000;
+const cacheThreads = new Map();
+let cacheBusts = [];
+
+const PROMPT_GROUP_MAX = 50;
+const AGENT_TYPE_MAX = 20;
+const promptGroups = new Map();
+const agentTypes = new Map();
+
+function shortHash(value) {
+  return crypto.createHash("sha256").update(JSON.stringify(value) ?? "").digest("hex").slice(0, 16);
+}
+
+// Clients move cache_control markers from turn to turn without changing what is cached.
+function unmarked(block) {
+  if (!block || typeof block !== "object" || Array.isArray(block)) return block;
+  const { cache_control: _marker, ...rest } = block;
+  if (Array.isArray(rest.content)) rest.content = rest.content.map(unmarked);
+  return rest;
+}
+
+function asBlocks(content) {
+  if (typeof content === "string") return [{ type: "text", text: content }];
+  return Array.isArray(content) ? content.map(unmarked) : content;
+}
+
+// Claude Code puts a billing line in the system prompt that differs per request and is not part of the cache key.
+function systemBlocks(system) {
+  const blocks = asBlocks(system);
+  if (!Array.isArray(blocks)) return blocks ?? null;
+  return blocks.filter((block) => !String(block?.text || "").startsWith("x-anthropic-billing-header:"));
+}
+
+function hasHourTtl(value) {
+  if (Array.isArray(value)) return value.some(hasHourTtl);
+  if (!value || typeof value !== "object") return false;
+  return value.cache_control?.ttl === "1h" || hasHourTtl(value.content);
+}
+
+// Hashes of the three parts of a request that make up its cached prefix.
+export function prefixFingerprint(mode, body) {
+  const codex = mode === "codex-sub";
+  const history = codex ? body.input : body.messages;
+  const messages = (Array.isArray(history) ? history : []).map((item) => shortHash(
+    item && typeof item === "object" && item.content !== undefined ? { ...item, content: asBlocks(item.content) } : item,
+  ));
+  const hour = !codex && (body.cache_control?.ttl === "1h" || [body.tools, body.system, history].some(hasHourTtl));
+  return {
+    model: String(body.model || "").slice(0, 200),
+    system: shortHash(codex ? body.instructions ?? null : systemBlocks(body.system)),
+    tools: shortHash(Array.isArray(body.tools) ? body.tools.map(unmarked) : null),
+    messages,
+    ttlMs: codex ? CODEX_TTL_MS : hour ? TTL_1H_MS : TTL_5M_MS,
+  };
+}
+
+// A thread is known by its first message. When that message itself was rewritten, the later ones still identify it.
+function findThread(scope, messages) {
+  const exact = `${scope}|${messages[0]}`;
+  if (cacheThreads.has(exact)) return [exact, cacheThreads.get(exact)];
+  for (const [key, thread] of cacheThreads) {
+    if (thread.scope !== scope) continue;
+    const overlap = Math.min(messages.length, thread.messages.length);
+    let same = 0;
+    for (let i = 1; i < overlap; i += 1) if (messages[i] === thread.messages[i]) same += 1;
+    if (same >= 2 && same * 2 >= overlap - 1) return [key, thread];
+  }
+  return [exact, null];
+}
+
+// Ordered by what would break the cache first: the model, then the prefix front to back, then time.
+function bustReason(before, after, gapMs) {
+  if (before.model !== after.model) return "model_changed";
+  if (before.tools !== after.tools) return "tools_changed";
+  if (before.system !== after.system) return "system_changed";
+  if (before.messages.some((hash, i) => i < after.messages.length && after.messages[i] !== hash)) return "prefix_mutated";
+  if (gapMs > before.ttlMs) return "ttl_expired";
+  return "unknown";
+}
+
+// Compares one answered turn with the previous turn of the same conversation. `now` is when the request arrived.
+// Returns the bust event, or null when the cache held or there is nothing to compare with.
+export function recordCacheTurn({ session = "", lane = "main", fingerprint, inputTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0 }, now = Date.now()) {
+  if (!fingerprint?.messages.length) return null;
+  // A response without usage says nothing about the cache.
+  if (!(inputTokens || cacheReadTokens || cacheWriteTokens)) return null;
+  const scope = `${session}|${lane}`;
+  const [oldKey, before] = findThread(scope, fingerprint.messages);
+  const conversation = before?.conversation
+    || [session.slice(0, 8), lane.slice(0, 24), fingerprint.messages[0].slice(0, 8)].filter(Boolean).join("/");
+  cacheThreads.delete(oldKey);
+  cacheThreads.set(`${scope}|${fingerprint.messages[0]}`, { ...fingerprint, scope, conversation, at: now, cached: cacheReadTokens + cacheWriteTokens });
+  while (cacheThreads.size > THREAD_MAX) cacheThreads.delete(cacheThreads.keys().next().value);
+  if (!before) return null;
+
+  // Everything the last turn read or wrote should be read this time. A write spike that matters shows up here too,
+  // because rewriting cached content means it was not read; writing only new content is normal growth.
+  const lost = before.cached - cacheReadTokens;
+  if (lost < BUST_MIN_LOST_TOKENS || lost < before.cached * BUST_MIN_LOST_SHARE) return null;
+  // A shorter prompt cannot waste more than it had to process again.
+  const wastedTokens = Math.min(lost, inputTokens + cacheWriteTokens);
+  if (wastedTokens < BUST_MIN_LOST_TOKENS) return null;
+  const event = {
+    at: new Date(now).toISOString(),
+    reason: bustReason(before, fingerprint, now - before.at),
+    wastedTokens,
+    conversation,
+    model: fingerprint.model,
+  };
+  cacheBusts.unshift(event);
+  cacheBusts.length = Math.min(cacheBusts.length, BUST_EVENT_MAX);
+  return event;
+}
+
+function emptyCounts() {
+  return { requests: 0, tokens: 0, offloaded: 0 };
+}
+
+function addCounts(target, tokens, offloaded) {
+  target.requests += 1;
+  target.tokens += tokens || 0;
+  if (offloaded) target.offloaded += 1;
+}
+
+function agentLabel(agentType, requestClass) {
+  if (agentType) return agentType.slice(0, 40);
+  if (requestClass === "auxiliary" || requestClass === "compaction") return "auxiliary";
+  return requestClass === "subagent" ? "subagent" : "main";
+}
+
+// Counts one turn by its Claude Code gateway hint headers. Without any of them there is nothing to group by.
+export function recordHintTurn({ promptId = "", agentType = "", requestClass = "" }, { tokens = 0, offloaded = false } = {}, now = Date.now()) {
+  if (!promptId && !agentType && !requestClass) return;
+  let type = agentLabel(agentType, requestClass);
+  // Agent types are user-defined names, so their number is capped.
+  if (!agentTypes.has(type) && agentTypes.size >= AGENT_TYPE_MAX) type = "other";
+  if (!agentTypes.has(type)) agentTypes.set(type, emptyCounts());
+  addCounts(agentTypes.get(type), tokens, offloaded);
+  if (!promptId) return;
+  const id = promptId.slice(0, 80);
+  const group = promptGroups.get(id) || { ...emptyCounts(), types: new Map() };
+  promptGroups.delete(id);
+  promptGroups.set(id, group);
+  while (promptGroups.size > PROMPT_GROUP_MAX) promptGroups.delete(promptGroups.keys().next().value);
+  group.at = new Date(now).toISOString();
+  addCounts(group, tokens, offloaded);
+  if (!group.types.has(type)) group.types.set(type, emptyCounts());
+  addCounts(group.types.get(type), tokens, offloaded);
+}
+
+const typeRows = (types) => [...types].map(([type, counts]) => ({ type, ...counts }));
+
+export function subagentStats() {
+  return {
+    byType: typeRows(agentTypes),
+    // Newest first.
+    prompts: [...promptGroups].reverse().map(([promptId, { types, ...group }]) => ({ promptId, ...group, byType: typeRows(types) })),
+  };
+}
+
+function resetDiagnostics() {
+  cacheThreads.clear();
+  cacheBusts = [];
+  promptGroups.clear();
+  agentTypes.clear();
+}
+
 export function snapshotHealth(state, config, now = Date.now()) {
   const quotas = {};
   for (const provider of config.providers) {
@@ -790,6 +1088,8 @@ export function snapshotHealth(state, config, now = Date.now()) {
     calibration: state.calibration,
     recent: Array.isArray(state.recent) ? state.recent : [],
     prefixAnatomy: state.prefixAnatomy || null,
+    cacheBusts: [...cacheBusts],
+    subagents: subagentStats(),
   };
 }
 
@@ -800,6 +1100,7 @@ export function resetMemoryForTests() {
   reservations.byAgent.clear();
   reservations.byProfile.clear();
   resetPrefixCache();
+  resetDiagnostics();
   if (timer) {
     clearTimeout(timer);
     timer = null;

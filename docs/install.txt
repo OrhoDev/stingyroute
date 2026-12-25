@@ -57,8 +57,15 @@ Generic OpenAI clients (also Cline, OpenCode, Aider):
   export OPENAI_BASE_URL=http://127.0.0.1:8787/v1
   export OPENAI_API_KEY=<PROXY_API_KEY>
 
-Anthropic clients and Claude Code (both variables are needed, otherwise
-Claude Code stays on OAuth login):
+Claude Pro/Max or ChatGPT Plus/Pro subscription instead of API keys? Run one of
+these and follow what it prints. Do not set ANTHROPIC_API_KEY or
+ANTHROPIC_AUTH_TOKEN for a Claude subscription.
+
+  node ./bin/stingyroute.js setup claude-sub
+  node ./bin/stingyroute.js setup codex-sub
+
+Anthropic clients and Claude Code with API keys (both variables are needed,
+otherwise Claude Code stays on OAuth login):
 
   export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
   export ANTHROPIC_AUTH_TOKEN=<PROXY_API_KEY>

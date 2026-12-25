@@ -48,6 +48,12 @@
     button:hover { background: var(--surface-hover); }
     button:disabled { opacity: 0.45; cursor: not-allowed; }
     button:disabled:hover { background: var(--surface); }
+    .sub-toggles { display: flex; gap: 8px; flex-wrap: wrap; padding: 12px; }
+    .sub-toggles button[aria-pressed="true"] { border-color: #8fbf8f; color: #8fbf8f; }
+    .sub-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 12px; padding: 0 12px 12px; }
+    .sub-line { margin: 0; padding: 0 12px 12px; color: var(--text-muted); font-size: 12px; }
+    .sub-line[hidden] { display: none; }
+    #subStatus.err, #cacheWarn { color: #e7b4b4; }
     .kpis {
       display: grid; grid-template-columns: repeat(5, 1fr); gap: 16px; margin: 28px 0 8px;
     }
@@ -139,6 +145,7 @@
       header { align-items: flex-start; }
       .kpis { grid-template-columns: repeat(2, 1fr); gap: 14px 12px; }
       .kpis .kpi:nth-child(5) { grid-column: 1 / -1; }
+      .sub-stats { grid-template-columns: repeat(2, 1fr); }
       .cfg-grid { grid-template-columns: 1fr; }
       .feed .route { max-width: 220px; }
     }
@@ -249,6 +256,42 @@
       </div>
     </section>
     <div class="kpis" id="kpis"></div>
+    <section>
+      <h2>Subscription Mode</h2>
+      <div class="panel">
+        <div class="sub-toggles" role="group" aria-label="Subscription passthrough">
+          <button type="button" id="subClaude" aria-pressed="false" data-label="Claude Sub">Claude Sub</button>
+          <button type="button" id="subCodex" aria-pressed="false" data-label="Codex Sub">Codex Sub</button>
+          <button type="button" id="subOffload" aria-pressed="false" data-label="Offload Explore &amp; Aux">Offload Explore &amp; Aux</button>
+        </div>
+        <div class="sub-stats" id="subStats"></div>
+        <p class="sub-line" id="claudeLimits" hidden></p>
+        <p class="sub-line" id="cacheWarn" hidden></p>
+        <p class="sub-line" id="subStatus" hidden></p>
+      </div>
+    </section>
+    <section>
+      <h2>Cache Bust X-Ray</h2>
+      <div class="panel scroll">
+        <table class="feed">
+          <thead>
+            <tr><th>Time</th><th>Reason</th><th>Conversation</th><th class="num">Est. wasted tokens</th></tr>
+          </thead>
+          <tbody id="cacheBusts"></tbody>
+        </table>
+      </div>
+    </section>
+    <section>
+      <h2>Subagents</h2>
+      <div class="panel scroll">
+        <table class="feed">
+          <thead>
+            <tr><th>Type</th><th class="num">Requests</th><th class="num">Tokens</th><th class="num">Offloaded</th></tr>
+          </thead>
+          <tbody id="subagentTypes"></tbody>
+        </table>
+      </div>
+    </section>
     <section>
       <div class="section-head">
         <h2>Breakdown &amp; Diagnostics</h2>
@@ -849,11 +892,11 @@
         button.classList.toggle("active", button.dataset.mode === mode);
       }
     }
-    async function saveGlobalMode(mode) {
+    async function saveSettings(settings) {
       const res = await fetch("/api/config", {
         method: "POST",
         headers: authHeaders(),
-        body: JSON.stringify({ settings: { globalFreeTierMode: mode } }),
+        body: JSON.stringify({ settings }),
       });
       const data = await res.json();
       if (res.status === 401) {
@@ -861,10 +904,131 @@
         if (entered) localStorage.setItem("stingyroute.key", entered);
         throw new Error("Key required");
       }
-      if (!res.ok) throw new Error((data.error && data.error.message) || "Mode save failed");
+      if (!res.ok) throw new Error((data.error && data.error.message) || "Save failed");
       if (configDraft && data.config && data.config.settings) {
-        configDraft.settings.globalFreeTierMode = data.config.settings.globalFreeTierMode;
+        for (const key of Object.keys(settings)) configDraft.settings[key] = data.config.settings[key];
       }
+    }
+    async function saveGlobalMode(mode) {
+      await saveSettings({ globalFreeTierMode: mode });
+    }
+    const SUB_TOGGLES = {
+      subClaude: ["claude", (on) => ({ claude: on }), "Claude Code setup: stingyroute setup claude-sub"],
+      subCodex: ["codex", (on) => ({ codex: on }), "Codex CLI also needs config.toml. Run: stingyroute setup codex-sub"],
+      // Compaction summaries carry the whole conversation, so turning this on never includes them.
+      subOffload: ["offload", (on) => ({ offloadHints: on ? { enabled: true, classes: ["auxiliary"], agentTypes: ["Explore"] } : { enabled: false } }), "Needs Claude Sub and CLAUDE_CODE_GATEWAY_HINT_HEADERS=1"],
+    };
+    function setSubStatus(text, isError) {
+      const line = document.getElementById("subStatus");
+      line.hidden = !text;
+      line.textContent = text || "";
+      line.className = isError ? "sub-line err" : "sub-line";
+    }
+    for (const [id, [key, patch, hint]] of Object.entries(SUB_TOGGLES)) {
+      document.getElementById(id).onclick = async () => {
+        const on = !(latest && latest.subscription && latest.subscription[key]);
+        try {
+          await saveSettings({ subscriptionPassthrough: patch(on) });
+          setSubStatus(on ? hint : "", false);
+          await tick();
+        } catch (err) {
+          setSubStatus(err.message, true);
+        }
+      };
+    }
+    const LOW_CACHE_RATE = 0.5;
+    // The first turn of a session only writes the cache, so a few turns are needed before the rate means much.
+    const MIN_TURNS_FOR_WARNING = 5;
+    function subUsage(t, prefix) {
+      const read = Number(t[prefix + "CacheReadTokens"] || 0);
+      const prompt = read + Number(t[prefix + "CacheWriteTokens"] || 0) + Number(t[prefix + "InputTokens"] || 0);
+      return { read, prompt, turns: Number(t[prefix + "Requests"] || 0), rate: prompt ? read / prompt : null };
+    }
+    function limitsText(limit) {
+      if (!limit || !limit.headers) return "";
+      const headers = limit.headers;
+      const parts = [];
+      for (const [name, value] of Object.entries(headers)) {
+        if (!name.endsWith("-utilization") || !String(value).trim() || !Number.isFinite(Number(value))) continue;
+        const span = name.slice(0, -"-utilization".length);
+        const resetText = String(headers[span + "-reset"] || "").trim();
+        // Epoch seconds today. The other anthropic-ratelimit headers use ISO dates.
+        const reset = /^\d+(\.\d+)?$/.test(resetText) ? Number(resetText) * 1000 : Date.parse(resetText);
+        // The window has started over since this reading, so its number no longer applies.
+        if (reset <= Date.now()) continue;
+        const until = reset > Date.now() ? ", " + resetCountdown(reset) : "";
+        parts.push(span + " " + Math.round(Number(value) * 100) + "%" + until);
+      }
+      const statusReset = Number(headers.reset) * 1000;
+      if (headers.status && headers.status !== "allowed" && !(statusReset && statusReset <= Date.now())) parts.push("status " + headers.status);
+      if (!parts.length) return "";
+      return "Claude plan utilization: " + parts.join(" · ") + " (as of " + new Date(limit.at).toLocaleTimeString() + ")";
+    }
+    function renderSubscription(data) {
+      const t = data.totals || {};
+      const state = data.subscription || {};
+      for (const [id, [key]] of Object.entries(SUB_TOGGLES)) {
+        const button = document.getElementById(id);
+        const on = Boolean(state[key]);
+        button.setAttribute("aria-pressed", String(on));
+        button.textContent = button.dataset.label + ": " + (on ? "On" : "Off");
+        button.disabled = Boolean(data.tunnel);
+        button.title = data.tunnel ? "Disabled while --tunnel is active" : "";
+      }
+      const claude = subUsage(t, "claudeSub");
+      const codex = subUsage(t, "codexSub");
+      const prompt = claude.prompt + codex.prompt;
+      const stats = document.getElementById("subStats");
+      stats.replaceChildren();
+      for (const [label, value, title] of [
+        ["Cache Hit Rate", prompt ? rateLabel((claude.read + codex.read) / prompt) : "n/a", "cache read / (cache read + cache write + uncached input), subscription turns"],
+        ["Claude Sub turns", tokens(claude.turns), ""],
+        ["Codex Sub turns", tokens(codex.turns), ""],
+        ["Offloaded turns", tokens(t.subOffloadedCount), tokens(t.subOffloadedTokens) + " estimated input tokens kept off the plan"],
+        ["Tokens trimmed", tokens(Number(t.claudeSubTokensStripped || 0) + Number(t.codexSubTokensStripped || 0)), "Removed from subscription tool output"]
+      ]) {
+        const card = el("div", { className: "kpi" });
+        card.append(el("span", null, label), el("b", title ? { title } : null, value));
+        stats.append(card);
+      }
+      const limits = document.getElementById("claudeLimits");
+      limits.textContent = limitsText(data.claudeRateLimit);
+      limits.hidden = !limits.textContent;
+      const low = [
+        ["Claude Sub", claude.rate, claude.turns],
+        ["Codex Sub", codex.rate, codex.turns],
+        ["Paid API", t.cacheHitRate, Number(t.requests || 0) - Number(t.freeHits || 0)]
+      ].filter(([, rate, turns]) => rate != null && turns >= MIN_TURNS_FOR_WARNING && rate < LOW_CACHE_RATE);
+      const warn = document.getElementById("cacheWarn");
+      warn.textContent = low.length
+        ? "Low cache hit rate (below 50%): " + low.map(([name, rate]) => name + " " + rateLabel(rate)).join(", ") + ". Check for a client that rewrites earlier messages or switches models."
+        : "";
+      warn.hidden = !low.length;
+    }
+    function fillRows(id, rows, empty) {
+      const body = document.getElementById(id);
+      body.replaceChildren();
+      if (!rows.length) {
+        const row = document.createElement("tr");
+        row.append(el("td", { className: "empty", colspan: "4" }, empty));
+        body.append(row);
+      }
+      for (const cells of rows) {
+        const row = document.createElement("tr");
+        row.append(...cells.map(([value, title]) => td(value, "", title)));
+        body.append(row);
+      }
+    }
+    function renderDiagnostics(data) {
+      fillRows("cacheBusts", (data.cacheBusts || []).slice(0, 10).map((event) => [
+        [new Date(event.at).toLocaleTimeString()],
+        [event.reason, event.model],
+        [event.conversation],
+        [tokens(event.wastedTokens)]
+      ]), "No cache busts seen on subscription turns");
+      fillRows("subagentTypes", ((data.subagents || {}).byType || []).map((row) => [
+        [row.type], [tokens(row.requests)], [tokens(row.tokens)], [tokens(row.offloaded)]
+      ]), "No hint headers seen. Set CLAUDE_CODE_GATEWAY_HINT_HEADERS=1");
     }
     function updateConfigButton(tunnel) {
       configBtn.disabled = Boolean(tunnel);
@@ -1053,7 +1217,7 @@
           if (row.nearCliff) addReceipt(dl, "Cliff", "LONG-CTX CLIFF");
           addReceipt(dl, "Shadow", money(row.shadowUsd), moneyTitle(row.shadowUsd));
           addReceipt(dl, "Cost source", row.costSource || "estimated");
-          addReceipt(dl, "Tier", row.status === "budget_capped" ? "capped" : row.isFree ? "free" : "paid");
+          addReceipt(dl, "Tier", row.status === "budget_capped" ? "capped" : row.status === "subscription" ? "subscription" : row.isFree ? "free" : "paid");
           if (row.routingMode) {
             const modeTag = el("span", { className: "mode-tag " + row.routingMode }, row.routingMode);
             const modeDd = document.createElement("dd");
@@ -1069,6 +1233,8 @@
         });
       }
       clock.textContent = new Date().toLocaleTimeString();
+      renderSubscription(data);
+      renderDiagnostics(data);
       updateModeSwitch(data);
       updateConfigButton(data.tunnel);
       if (configOpen) setKeyControlsLocked(Boolean(data.tunnel) || Boolean(configDraft && configDraft.tunnelActive));
