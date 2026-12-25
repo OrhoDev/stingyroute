@@ -25,6 +25,7 @@ import { routeChat } from "../src/router.js";
 import { runHookCli } from "../src/hook.js";
 import { runMcpCli } from "../src/mcp.js";
 import { runClipCli } from "../src/clip.js";
+import { parseWrapperArgv, runWrapper } from "../src/wrapper.js";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -72,6 +73,8 @@ function printHelp() {
 Usage:
   stingyroute init
   stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]
+  stingyroute [--port 8787] [--local] claude [args...]
+  stingyroute [--port 8787] [--local] codex [args...]
   stingyroute stats
   stingyroute doctor
   stingyroute sync
@@ -385,6 +388,17 @@ async function cmdCleanMemory(args) {
   }
   if (result.wrote) console.log(`Wrote ${file} (backup ${result.backup})`);
   else console.log(args.apply ? "No changes written." : "Dry run. Re-run with --apply to write.");
+}
+
+// Wrapper commands pass their arguments through untouched, so handle them before parseArgs.
+const wrapper = parseWrapperArgv(process.argv.slice(2));
+if (wrapper) {
+  try {
+    process.exit(await runWrapper(wrapper));
+  } catch (err) {
+    console.error(err.message || err);
+    process.exit(err.exitCode || 1);
+  }
 }
 
 const args = parseArgs(process.argv.slice(2));
