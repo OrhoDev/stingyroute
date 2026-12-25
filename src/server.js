@@ -407,7 +407,8 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   };
   try {
   try {
-    result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal });
+    const inbound = anthropic && !onUnavailable ? "anthropic" : "";
+    result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound });
   } catch (err) {
     if (onUnavailable && !abort.signal.aborted) return fallBack();
     throw err;
@@ -582,7 +583,7 @@ async function handleResponses(req, res, config) {
 
   let result;
   try {
-  result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal });
+  result = await routeChat({ config, body: openaiBody, headers: req.headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed });
   // routeChat records spend for any upstream attempt, including client aborts.
   // A fully buffered stream is only accounted below, so account it here if the client already left.
   if (abort.signal.aborted) {

@@ -3,6 +3,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
+import { resetCacheBoosterPins } from "./cache-boosters.js";
 
 const EMPTY = () => ({
   version: 1,
@@ -65,6 +66,10 @@ const EMPTY = () => ({
     codexSubTokensStripped: 0,
     subOffloadedCount: 0,
     subOffloadedTokens: 0,
+    boosterPromoteGpt62Instructions: 0,
+    boosterStabilizeToolOrder: 0,
+    boosterAnthropicAutoCache: 0,
+    boosterOpenrouterSessionPin: 0,
   },
   prefixAnatomy: null,
   days: {},
@@ -854,6 +859,16 @@ export function recordSubscriptionOffload(state, tokens) {
   scheduleSave();
 }
 
+const BOOSTER_NAMES = ["promoteGpt62Instructions", "stabilizeToolOrder", "anthropicAutoCache", "openrouterSessionPin"];
+const boosterTotal = (name) => `booster${name[0].toUpperCase()}${name.slice(1)}`;
+
+// Counts requests a cache booster changed, at most once per booster per request.
+export function recordCacheBooster(state, name) {
+  const field = boosterTotal(name);
+  state.totals[field] = (state.totals[field] || 0) + 1;
+  scheduleSave();
+}
+
 export function recordLoopBlock(state) {
   state.totals.loopsBlocked = (state.totals.loopsBlocked || 0) + 1;
   scheduleSave();
@@ -1089,6 +1104,7 @@ export function snapshotHealth(state, config, now = Date.now()) {
     recent: Array.isArray(state.recent) ? state.recent : [],
     prefixAnatomy: state.prefixAnatomy || null,
     cacheBusts: [...cacheBusts],
+    cacheBoosters: Object.fromEntries(BOOSTER_NAMES.map((name) => [name, totals[boosterTotal(name)] || 0])),
     subagents: subagentStats(),
   };
 }
@@ -1101,6 +1117,7 @@ export function resetMemoryForTests() {
   reservations.byProfile.clear();
   resetPrefixCache();
   resetDiagnostics();
+  resetCacheBoosterPins();
   if (timer) {
     clearTimeout(timer);
     timer = null;
