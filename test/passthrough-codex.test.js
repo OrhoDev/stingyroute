@@ -221,6 +221,17 @@ describe("Codex CLI subscription passthrough", () => {
     assert.equal(seen.length, 0);
   });
 
+  it("takes a bearer token only with a ChatGPT marker or a JWT shape", () => {
+    const route = (headers) => codexSubRoute({ method: "POST", headers }, "/v1/responses", makeConfig());
+    for (const token of ["opaque-token", "ollama", "eyJonly", "eyJa.b", "eyJa.b.c.d", "eyJa.b+/.c", "abc.def.ghi"]) {
+      assert.equal(route({ authorization: `Bearer ${token}` }), "", token);
+    }
+    assert.equal(route({ authorization: `Bearer ${TOKEN}` }), "responses");
+    assert.equal(route({ authorization: "Bearer opaque-token", "chatgpt-account-id": "acct_1" }), "responses");
+    assert.equal(route({ "x-inference-authorization": "Bearer opaque-token" }), "responses");
+    assert.equal(route({ authorization: "Bearer sk-abc", "chatgpt-account-id": "acct_1" }), "");
+  });
+
   it("is off by default", async () => {
     await start({ sub: { codex: false } });
     const res = await request({ headers: codexHeaders(), body: JSON.stringify({ model: "auto", input: "hi" }) });

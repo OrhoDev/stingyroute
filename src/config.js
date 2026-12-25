@@ -38,7 +38,8 @@ export const DEFAULT_SETTINGS = {
     claude: false,
     codex: false,
     cacheSafeOnly: true,
-    offloadHints: { enabled: false, classes: ["auxiliary", "compaction"], agentTypes: [], targetModel: "auto" },
+    // Compaction carries the whole conversation, so it stays on the subscription unless listed by hand.
+    offloadHints: { enabled: false, classes: ["auxiliary"], agentTypes: ["Explore"], targetModel: "auto" },
   },
 };
 
@@ -288,6 +289,31 @@ function envNumber(name, fallback) {
 
 export function defaultExamplePath() {
   return path.join(ROOT, "providers.json.example");
+}
+
+// New installs get the two profiles people pick by name, plus the one the vision tools call internally.
+// The other presets stay in providers.json.example for anyone who wants to copy them.
+const FRESH_INSTALL_PROFILES = new Set(["auto", "free", "cheap-vision"]);
+
+export function freshInstallProfiles(example) {
+  example.profiles = Object.fromEntries(Object.entries(example.profiles || {}).filter(([name]) => FRESH_INSTALL_PROFILES.has(name)));
+  return example;
+}
+
+// Turns on one subscription passthrough in providers.json. Everything else in the file is kept as written.
+export function enableSubscriptionPassthrough(kind, { cwd = process.cwd(), local = false } = {}) {
+  if (kind !== "claude" && kind !== "codex") throw new Error(`unknown subscription: ${kind}`);
+  const existing = firstExisting(providersCandidates(cwd, local));
+  const file = existing || path.join(stingyHome(), "providers.json");
+  const raw = existing
+    ? parseJsonText(readUtf8File(existing), "damaged providers.json")
+    : freshInstallProfiles(parseJsonText(readUtf8File(defaultExamplePath()), "damaged providers.json.example"));
+  // Refuse to rewrite a file the proxy could not load. Validation fills defaults, so it gets a copy.
+  validateConfig(structuredClone(raw));
+  raw.settings = { ...raw.settings, subscriptionPassthrough: { ...raw.settings?.subscriptionPassthrough, [kind]: true } };
+  if (!existing) ensureHome();
+  atomicWriteJson(file, raw);
+  return { file, created: !existing };
 }
 
 export function applyInitProviderSelection(example, keys = {}, { enableOllama = false, modeAnswer = "" } = {}) {

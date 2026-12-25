@@ -263,6 +263,13 @@ function healthPayload(config) {
   snap.nearCliff = Boolean(snap.recent?.[0]?.nearCliff);
   snap.maxRequestCostUsd = config.settings?.maxRequestCostUsd ?? null;
   snap.globalFreeTierMode = config.settings?.globalFreeTierMode || "profile";
+  const sub = config.settings?.subscriptionPassthrough;
+  snap.subscription = {
+    claude: sub?.claude === true,
+    codex: sub?.codex === true,
+    offload: sub?.offloadHints?.enabled === true,
+  };
+  snap.claudeRateLimit = config.runtime.claudeRateLimit || null;
   snap.imageCacheSize = imageCacheSize();
   snap.totals.imageCacheSize = snap.imageCacheSize;
   return snap;
