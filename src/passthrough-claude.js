@@ -4,7 +4,7 @@ import path from "node:path";
 import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
-import { loadState, recordLoopBlock, recordSubscriptionTurn } from "./state.js";
+import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn } from "./state.js";
 import { redactLogText } from "./redact.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, relay, trimmedPayload } from "./passthrough-common.js";
 
@@ -43,6 +43,31 @@ export function claudeSubRoute(req, pathname, config) {
 
 export function isClaudeSubRequest(req, pathname, config) {
   return Boolean(claudeSubRoute(req, pathname, config)) && isDirectLoopback(req, config);
+}
+
+const header = (req, name) => String(req.headers[name] || "").trim();
+
+export function hintHeaders(req) {
+  return {
+    promptId: header(req, "x-claude-code-prompt-id"),
+    agentType: header(req, "x-claude-code-agent-type"),
+    requestClass: header(req, "x-claude-code-request-class"),
+  };
+}
+
+// Subagents and side requests share their session with the main thread, so each gets its own lane.
+function cacheLane(req, body) {
+  const userId = String(body.metadata?.user_id || "");
+  let session = header(req, "x-claude-code-session-id");
+  if (!session) {
+    try {
+      session = String(JSON.parse(userId).session_id || "");
+    } catch {
+      session = /session_([0-9a-f-]{36})/.exec(userId)?.[1] || "";
+    }
+  }
+  const { agentType, requestClass } = hintHeaders(req);
+  return { session, lane: header(req, "x-claude-code-agent-id") || agentType || requestClass || "main" };
 }
 
 // The offload model for this request, or "" when it must stay on the subscription.
@@ -161,13 +186,17 @@ function trimBody(body, config) {
   }
 }
 
-function record(model, usage, tokensStripped) {
+function record(model, usage, tokensStripped, { req, body, at } = {}) {
   const input = usage.input_tokens || 0;
   const cacheRead = usage.cache_read_input_tokens || 0;
   const cacheWrite = usage.cache_creation_input_tokens || 0;
   const output = usage.output_tokens || 0;
   const name = redactLogText(model || "").slice(0, 200);
   recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped });
+  if (body) {
+    recordHintTurn(hintHeaders(req), { tokens: input + cacheRead + cacheWrite + output }, at);
+    recordCacheTurn({ ...cacheLane(req, body), fingerprint: prefixFingerprint("claude-sub", body), inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite }, at);
+  }
   console.log(`[claude-sub] ${name} | in:${input + cacheRead + cacheWrite}(cached:${cacheRead}) out:${output} | trimmed:${tokensStripped} | $0.00`);
 }
 
@@ -238,12 +267,15 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       res.end(payload);
       return;
     }
-    const { payload, tokensStripped } = trimmedPayload(raw, parsed, trimBody(parsed, config));
+    const trimmed = trimBody(parsed, config);
+    const { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
+    // Hash what Anthropic receives, which is what its cache sees.
+    const turn = { req, body: payload === raw ? parsed : trimmed.body, at: Date.now() };
     return forward(req, res, config, {
       route,
       payload,
       stream: Boolean(parsed.stream),
-      onDone: (usage) => record(parsed.model, usage, tokensStripped),
+      onDone: (usage) => record(parsed.model, usage, tokensStripped, turn),
     });
   };
 
