@@ -14,6 +14,7 @@ import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
 import { createSplitMeter } from "./output-waste.js";
+import { noteClientRequest, noteUpstreamRequest } from "./mcp-bloat.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
 import { guardedMessage, guardedReason } from "./auto-mode.js";
 import { admitAgent, laneFor, sendStop } from "./agent-guard.js";
@@ -227,6 +228,7 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
       // Forwarded as received so the client sees the upstream's own error.
     }
   }
+  noteClientRequest(req.headers, parsed);
   // These belong to a Claude model on Anthropic, never to ChatGPT.
   const guarded = guardedReason(parsed);
   if (guarded) return sendError(res, 400, "invalid_request_error", guardedMessage(guarded));
@@ -293,6 +295,7 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   if (typeof sent.prompt_cache_key === "string" && sent.prompt_cache_key) {
     recordCacheKeyRpm(loadState(), sent.prompt_cache_key, trackCacheKeyRequest(sent.prompt_cache_key));
   }
+  noteUpstreamRequest(sent);
   return forward(req, res, config, {
     route,
     payload,

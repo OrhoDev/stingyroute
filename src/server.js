@@ -26,6 +26,7 @@ import { observeCompaction, observeSessionLedger } from "./passthrough-common.js
 import { injectLedger, ledgerSnapshot } from "./ledger.js";
 import { redactLogText } from "./redact.js";
 import { fleetRows, prefixTax } from "./fleet.js";
+import { noteClientRequest, runWithDiagnostics } from "./mcp-bloat.js";
 import { savingsSummary } from "./pricing.js";
 import { autoOffloadActive, computePace } from "./pace.js";
 import { createKeepWarm } from "./cache-keep-warm.js";
@@ -462,6 +463,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return json(res, 400, { error: { message: "Request body must be a JSON object" } });
   }
+  noteClientRequest(headers, parsed);
   // An offloaded turn was already counted and admitted on the subscription path.
   if (!onUnavailable) {
     const guarded = guardedReason(parsed);
@@ -679,6 +681,7 @@ async function handleResponses(req, res, config) {
     return json(res, 400, { error: { message: "Request body must be a JSON object" } });
   }
 
+  noteClientRequest(req.headers, parsed);
   const guarded = guardedReason(parsed);
   if (guarded) noteGuardedLane(config, parsed, req.headers);
   if (guarded) return json(res, 400, { error: { type: "invalid_request_error", message: guardedMessage(guarded) } });
@@ -839,7 +842,7 @@ export function createProxyServer(config) {
   const server = http.createServer(async (req, res) => {
     server.activeRequests = (server.activeRequests || 0) + 1;
     try {
-      await withAgentContext(() => handleProxyRequest(req, res, config, keepWarm));
+      await withAgentContext(() => runWithDiagnostics(res, () => handleProxyRequest(req, res, config, keepWarm)));
     } finally {
       server.activeRequests -= 1;
     }

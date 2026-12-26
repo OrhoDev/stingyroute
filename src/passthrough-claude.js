@@ -17,6 +17,7 @@ import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
 import { fallbackPrice, priceFor, subscriptionSavings } from "./pricing.js";
 import { createSplitMeter } from "./output-waste.js";
+import { noteClientRequest, noteUpstreamRequest } from "./mcp-bloat.js";
 import { carriesSafeguards, guardedReason, hasSafeguardResults, isFallbackCheck } from "./auto-mode.js";
 import { admitAgent, laneFor, overAgentBudget, sendStop } from "./agent-guard.js";
 import { autoOffloadActive } from "./pace.js";
@@ -306,6 +307,7 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       // Forwarded as received so the client sees Anthropic's own error.
     }
   }
+  if (route === "messages") noteClientRequest(req.headers, parsed);
   const classifier = route === "messages" && isFallbackCheck(parsed);
   const agentLane = route === "messages" ? laneFor(req.headers, parsed) : null;
   if (route === "messages") {
@@ -376,6 +378,7 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       const text = spliceJson(payload.toString("utf8"), sent, promoted, { addKeys: true });
       if (text != null) [payload, sent] = [text, promoted];
     }
+    noteUpstreamRequest(sent);
     // Hash what Anthropic receives, which is what its cache sees.
     const turn = { req, body: sent, at: Date.now() };
     return forward(req, res, config, {

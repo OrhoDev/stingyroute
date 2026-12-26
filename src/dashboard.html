@@ -408,10 +408,34 @@
             <thead><tr><th>Model</th><th class="num">Turns</th><th class="num">Thinking</th><th class="num">Tool calls</th><th class="num">Prose</th><th class="num">Over-thinking</th></tr></thead>
             <tbody id="splitModels"></tbody>
           </table></div>
+          <h3>Thinking tokens: counted or estimated</h3>
+          <p class="section-note" id="outputAdvice" hidden></p>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Session or lane</th><th class="num">Thinking</th><th class="num">OpenAI reasoning</th><th class="num">Gemini thought</th><th class="num">Estimated</th><th>Figure</th></tr></thead>
+            <tbody id="thinkingRows"></tbody>
+          </table></div>
           <h3>By session and agent</h3>
           <div class="scroll"><table class="feed">
             <thead><tr><th>Session</th><th>Agent</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Output</th><th class="num">Output / input</th><th class="num">Est. output cost</th><th class="num">Spikes</th><th class="num">Largest reply</th><th class="num">Thinking</th><th class="num">Tool calls</th><th class="num">Prose</th><th class="num">Over-thinking</th></tr></thead>
             <tbody id="outputRows"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
+        <details class="fold" id="toolCostFold">
+        <summary><h2>Cost by tool call</h2><span class="fold-line" id="toolCostLine">No replies seen yet</span></summary>
+        <div class="body">
+          <p class="section-note">Each request's cost, at list price, goes to the tool calls whose results arrived in it, split by result size. Direct and later cache-read figures are estimates.</p>
+          <h3>By tool</h3>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Tool</th><th class="num">Calls</th><th class="num">Request cost</th><th class="num">Cache read</th><th class="num">Cache write</th><th class="num">Output</th><th class="num">Direct (est.)</th><th class="num">Later reads (est.)</th></tr></thead>
+            <tbody id="toolNames"></tbody>
+          </table></div>
+          <h3>Costliest calls</h3>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Call</th><th>Session</th><th class="num">Result tokens (est.)</th><th class="num">Request cost</th><th class="num">Direct (est.)</th><th class="num">Later reads (est.)</th></tr></thead>
+            <tbody id="toolCalls"></tbody>
           </table></div>
         </div>
         </details>
@@ -446,6 +470,17 @@
           <div class="scroll"><table class="feed">
             <thead><tr><th>Heaviest MCP server or prompt section</th><th class="num">Tools</th><th class="num">Est. tokens</th></tr></thead>
             <tbody id="prefixTop"></tbody>
+          </table></div>
+          <h3>MCP tool schemas (estimated, advice only)</h3>
+          <p class="section-note" id="mcpLine">No request with tools seen yet</p>
+          <p class="section-note" id="mcpFindings" hidden></p>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Server or group</th><th class="num">Deferred</th><th class="num">Upfront</th><th class="num">Deferred tokens</th><th class="num">Upfront tokens</th></tr></thead>
+            <tbody id="mcpServers"></tbody>
+          </table></div>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Tool</th><th>Server</th><th>Loading</th><th class="num">Est. tokens</th></tr></thead>
+            <tbody id="mcpTools"></tbody>
           </table></div>
         </div>
         </details>
@@ -1424,6 +1459,58 @@
         ...splitCells(row), [tokens(row.overThinking)]
       ]), "No replies seen since the proxy started", 13);
     }
+    function renderThinking(data) {
+      const output = data.output || {};
+      const rows = [
+        ...(output.bySession || []).slice(0, 10).map((row) => [row, "Session " + String(row.session || "").slice(0, 8), ""]),
+        ...(output.sessions || []).slice(0, 10).map((row) => [row, row.agent + (row.agentId ? " " + row.agentId.slice(0, 12) : ""), "lane in " + String(row.session || "").slice(0, 8)])
+      ];
+      const count = (value) => value == null ? "unavailable" : tokens(value);
+      const figure = { exact: "exact", estimated: "estimated", mixed: "exact and estimated", none: "n/a" };
+      fillRows("thinkingRows", rows.map(([row, label, sub]) => {
+        const thinking = row.thinking || {};
+        return [
+          [label, sub], [count(thinking.thinkingTokens)], [count(thinking.reasoningTokens)], [count(thinking.thoughtTokens)],
+          [tokens(thinking.estimatedTokens)], [figure[thinking.source] || "n/a", row.outputDominates ? "output dominates spend" : ""]
+        ];
+      }), "No replies seen since the proxy started", 6);
+      const heavy = (output.sessions || []).find((row) => row.outputDominates);
+      const advice = document.getElementById("outputAdvice");
+      advice.hidden = !heavy;
+      advice.textContent = heavy ? heavy.advice : "";
+    }
+    function renderMcp(data) {
+      const mcp = data.mcp || {};
+      const totals = mcp.totals || {};
+      const lane = (mcp.lanes || [])[0];
+      document.getElementById("mcpLine").textContent = lane
+        ? tokens(lane.upfrontMcpTokens) + " upfront MCP tokens in the newest lane \u00b7 defer_loading lost upstream on " + tokens(totals.deferLoadingMissingUpstream)
+          + " requests \u00b7 tool_reference lost on " + tokens(totals.toolReferenceMissingUpstream) + " \u00b7 " + tokens((mcp.fallbacks || []).length) + " sessions fell back after a 400 or 422"
+        : "No request with tools seen yet";
+      const findings = document.getElementById("mcpFindings");
+      findings.hidden = !(mcp.findings || []).length;
+      findings.textContent = (mcp.findings || []).map((finding) => finding.message).join(" ");
+      fillRows("mcpServers", ((lane || {}).servers || []).map((row) => [
+        [row.server], [tokens(row.deferredTools)], [tokens(row.upfrontTools)], [tokens(row.deferredTokens)], [tokens(row.upfrontTokens)]
+      ]), "No request with tools seen yet", 5);
+      fillRows("mcpTools", ((lane || {}).tools || []).filter((tool) => tool.mcp).slice(0, 25).map((tool) => [
+        [tool.name], [tool.server], [tool.deferred ? "deferred" : "upfront"], [tokens(tool.tokens)]
+      ]), "No MCP tools in the newest lane", 4);
+    }
+    function renderToolCost(data) {
+      const cost = data.toolCost || {};
+      const totals = cost.totals || {};
+      document.getElementById("toolCostLine").textContent = totals.requests
+        ? "\u2248" + money(totals.toolUsd) + " of " + "\u2248" + money(totals.totalUsd) + " est. cost came with tool results \u00b7 " + plural(totals.toolRequests, "request")
+        : "No replies seen yet";
+      const usd = (value) => ["\u2248" + money(value)];
+      fillRows("toolNames", (cost.topTools || []).map((row) => [
+        [row.name], [tokens(row.calls)], usd(row.totalUsd), usd(row.cacheReadUsd), usd(row.cacheWriteUsd), usd(row.outputUsd), usd(row.directUsd), usd(row.laterCacheReadUsd)
+      ]), "No tool results seen since the proxy started", 8);
+      fillRows("toolCalls", (cost.topCalls || []).map((row) => [
+        [row.name, row.id], [String(row.session || "").slice(0, 8), row.agent], [tokens(row.resultTokens)], usd(row.totalUsd), usd(row.directUsd), usd(row.laterCacheReadUsd)
+      ]), "No tool results seen since the proxy started", 6);
+    }
     function renderDiagnostics(data) {
       const busts = data.cacheBusts || [];
       const pill = document.getElementById("bustPill");
@@ -1614,6 +1701,9 @@
       renderFleet(data);
       renderGuard(data);
       renderWakes(data);
+      renderThinking(data);
+      renderMcp(data);
+      renderToolCost(data);
       updateModeSwitch(data);
       updateConfigButton(data.tunnel);
       if (configOpen) setKeyControlsLocked(Boolean(data.tunnel) || Boolean(configDraft && configDraft.tunnelActive));

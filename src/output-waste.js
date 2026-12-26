@@ -2,6 +2,7 @@
 // Totals are kept in state.json. Per-session rows are held in memory and bounded.
 import { redactLogText } from "./redact.js";
 import { replyCost } from "./pricing.js";
+import { THINKING_COUNTERS, describeThinking, outputAdvice, reportedThinking, thinkingCounters } from "./thinking-usage.js";
 
 export const OUTPUT_ROW_MAX = 50;
 // A spike is a large reply that is also far above what this agent usually produces.
@@ -35,7 +36,7 @@ const length = (value) => (typeof value === "string" ? value.length : value == n
  * Only character counts are kept, never the text, and nothing observed is changed.
  */
 export function createSplitMeter() {
-  const meter = { thinkingChars: 0, toolChars: 0, proseChars: 0, reasoned: false, reportedThinking: null };
+  const meter = { thinkingChars: 0, toolChars: 0, proseChars: 0, reasoned: false, reportedThinking: null, thinkingKind: null };
 
   const think = (text) => {
     meter.reasoned = true;
@@ -66,9 +67,10 @@ export function createSplitMeter() {
   };
 
   meter.observeUsage = (usage) => {
-    const details = usage?.output_tokens_details || usage?.completion_tokens_details;
-    const value = Number(details?.thinking_tokens ?? details?.reasoning_tokens ?? NaN);
-    if (value >= 0) meter.reportedThinking = value;
+    const reported = reportedThinking(usage);
+    if (!reported) return;
+    meter.reportedThinking = reported.tokens;
+    meter.thinkingKind = reported.kind;
   };
 
   meter.observe = (payload) => {
@@ -134,7 +136,7 @@ export function isOverThinking({ outputTokens, thinkingTokens }) {
 }
 
 export function emptyOutput() {
-  return { turns: 0, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, toolCallTokens: 0, proseTokens: 0, overThinking: 0, outputUsd: 0, totalUsd: 0, spikes: 0 };
+  return { turns: 0, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, toolCallTokens: 0, proseTokens: 0, overThinking: 0, outputUsd: 0, totalUsd: 0, spikes: 0, ...Object.fromEntries(THINKING_COUNTERS.map((name) => [name, 0])) };
 }
 
 function add(target, turn) {
@@ -144,7 +146,7 @@ function add(target, turn) {
   target.outputUsd += turn.outputUsd;
   target.totalUsd += turn.totalUsd;
   target.spikes += turn.spike ? 1 : 0;
-  for (const name of SPLIT) target[name] = (target[name] || 0) + turn[name];
+  for (const name of [...SPLIT, ...THINKING_COUNTERS]) target[name] = (target[name] || 0) + turn[name];
   target.overThinking = (target.overThinking || 0) + (turn.overThinking ? 1 : 0);
 }
 
@@ -181,7 +183,7 @@ export function recordOutputTurn(totals, identity, turn, { providers, fallback }
     && tokens.outputTokens > SPIKE_FACTOR * (row.outputTokens / row.turns));
   const split = splitOutput(tokens.outputTokens, turn.meter);
   const overThinking = isOverThinking({ outputTokens: tokens.outputTokens, ...split });
-  const record = { inputTokens: input, outputTokens: tokens.outputTokens, spike, overThinking, ...split, ...cost };
+  const record = { inputTokens: input, outputTokens: tokens.outputTokens, spike, overThinking, ...split, ...thinkingCounters(turn.meter, split.thinkingTokens), ...cost };
   if (identity?.session) add(rowFor(sessionRows, identity.session, { session: identity.session }), record);
   if (model) add(rowFor(modelRows, model, { model }), record);
   if (overThinking) {
@@ -200,6 +202,8 @@ const withShares = (value) => ({
   ...value,
   outputPerInput: value.inputTokens ? value.outputTokens / value.inputTokens : null,
   outputCostShare: value.totalUsd ? value.outputUsd / value.totalUsd : null,
+  thinking: describeThinking(value),
+  ...outputAdvice(value),
 });
 
 const ranked = (map) => [...map.values()].map(withShares).sort((a, b) => b.outputUsd - a.outputUsd || b.outputTokens - a.outputTokens);

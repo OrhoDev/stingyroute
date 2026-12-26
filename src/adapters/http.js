@@ -1,5 +1,6 @@
 import http from "node:http";
 import https from "node:https";
+import { noteUpstreamRequest } from "../mcp-bloat.js";
 
 export function splitSseBlocks(text) {
   return String(text || "").split(/\r?\n\r?\n/);
@@ -45,6 +46,7 @@ export function readStream(res) {
 }
 
 export function requestUpstream({ url, method = "POST", headers = {}, body, timeoutMs = 60000, signal }) {
+  noteUpstreamRequest(body);
   return new Promise((resolve, reject) => {
     if (signal?.aborted) {
       reject(Object.assign(new Error("upstream aborted"), { code: "ABORT_ERR", notSent: true }));
