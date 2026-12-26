@@ -718,7 +718,10 @@ const modelRows = (rows) => Object.values(rows || {}).sort((a, b) => b.requests 
 
 export function recordOutput(state, identity, turn, config) {
   state.output = state.output || emptyOutput();
-  recordToolTurn(identity, turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) });
+  const attributed = recordToolTurn(identity, turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) });
+  // A read_blob result is output StingyRoute cut and the agent asked for again, so savings are shown net of it.
+  const retrievalUsd = (attributed?.calls || []).reduce((sum, call) => sum + (/(^|__|\.)read_blob$/.test(call.name) ? call.directUsd : 0), 0);
+  if (retrievalUsd) state.totals.retrievalUsd = (state.totals.retrievalUsd || 0) + retrievalUsd;
   if (recordOutputTurn(state.output, identity, turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) })) scheduleSave();
 }
 

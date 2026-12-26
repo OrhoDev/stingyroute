@@ -3,7 +3,7 @@
 // Options: --trace <file> also prices recorded provider usage (see bench/compare.js).
 import assert from "node:assert/strict";
 import { allFixtures, guardFixtures } from "./fixtures.js";
-import { compareFixture, loadExtraFixtures, printComparison, printTrace } from "./compare.js";
+import { compareFixture, loadExtraFixtures, printComparison, printPhase3, printTrace } from "./compare.js";
 import { SSE_REPLY, inputCost, prefixBreaks, replay } from "./harness.js";
 
 const OFF = { lineDedup: false, cacheBoosters: { anthropicSystemSplit: false, anthropicSystemSplitPassthrough: false } };
@@ -19,6 +19,7 @@ if (traceFlag >= 0 && !traceFile) throw new Error("--trace needs a file");
 
 const rows = [];
 const compared = [];
+const measured = [];
 const guard = { turns: 0, exact: 0 };
 const extra = await loadExtraFixtures();
 const core = allFixtures();
@@ -45,8 +46,9 @@ for (const fixture of [...core, ...guards, ...extra.fixtures]) {
     off = await replay(fixture, { ...OFF, ...fixture.off }, fixture.offEnv);
     on = await replay(fixture, onSettings, fixture.onEnv);
     again = await replay(fixture, onSettings, fixture.onEnv);
-    splitOnly = await replay(fixture, SPLIT_ONLY);
-    defaults = await replay(fixture);
+    // Phase 3 fixtures only compare their own switch.
+    splitOnly = fixture.phase3 ? null : await replay(fixture, SPLIT_ONLY);
+    defaults = fixture.phase3 ? off : await replay(fixture);
   } catch (err) {
     check("replay", () => { throw err; });
     continue;
@@ -62,6 +64,7 @@ for (const fixture of [...core, ...guards, ...extra.fixtures]) {
       if (turn.headers[name] && !fixture.mode.startsWith("api-")) assert.equal(sent.headers[name], turn.headers[name], name);
     }
   }));
+  if (fixture.verify) check("diagnostics", () => measured.push(fixture.verify(on)));
   if (fixture.verbatim) {
     guard.turns += on.length;
     guard.exact += on.filter((r, i) => [r, off[i], defaults[i]].every(({ sent, turn }) => sent.body === turn.body)).length;
@@ -70,7 +73,7 @@ for (const fixture of [...core, ...guards, ...extra.fixtures]) {
     check("safeguard_results and tool_use IDs byte for byte", () => on.forEach(({ response }) => assert.equal(response.text, SSE_REPLY)));
   }
   const price = (results, side) => inputCost(results.map(({ turn, sent }) => ({ at: turn.at, body: JSON.parse(side === "client" ? turn.body : sent.body) })), fixture.mode);
-  compared.push({ ...compareFixture({ fixture, off, on }), guard: guards.includes(fixture) });
+  compared.push({ ...compareFixture({ fixture, off, on }), guard: guards.includes(fixture), phase3: fixture.phase3 });
   if (!core.includes(fixture)) continue;
   totals.defaults += price(defaults, "sent").usd;
   const cost = { client: price(on, "client"), off: price(off, "sent"), split: price(splitOnly, "sent"), on: price(on, "sent") };
@@ -95,14 +98,16 @@ console.table(rows);
 console.log(`${totals.turns} turns | client direct ${usd(totals.client)} | J off ${usd(totals.off)} | split only ${usd(totals.split)} | split + dedup ${usd(totals.on)} | J saves ${percent(totals.off, totals.on)} of input cost over J off`);
 console.log(`Default settings (line dedup off): ${usd(totals.defaults)}, ${percent(totals.client, totals.defaults)} below client direct. "J on" turns on features that are off by default.`);
 console.log("Input-side list-price estimates (4 characters per token, simulated prompt cache) on synthetic fixtures. Not billed amounts.");
-console.log("Prices: claude-sonnet-5-6 from src/pricing.js. gpt-6 has no list price there, so $2 input and $0.20 cached per 1M are assumed.");
-console.log("Cache writes: Anthropic 1.25x input (5m) or 2x (1h). OpenAI write fees are not modeled.");
+console.log("Prices: list prices from src/pricing.js, claude-sonnet-5-6 and gpt-6.1-terra for the OpenAI-format fixtures.");
+console.log("Cache writes: Anthropic 1.25x input (5m) or 2x (1h), OpenAI 1.25x (30m).");
 
 if (printComparison(compared) > 0) failures += 1;
+printPhase3(compared, measured);
 console.log(`Safeguards passthrough: ${guard.exact}/${guard.turns} auto-mode turns byte-identical with default settings, feature off and feature on.`);
 if (guard.exact !== guard.turns) failures += 1;
 if (!extra.found) console.log("Phase 3 fixtures: test/fixtures/phase3/ not present.");
-else console.log(`Phase 3 fixtures: ${extra.fixtures.length} included${extra.skipped.length ? `, skipped ${extra.skipped.join(", ")}` : ""}. They are not in the totals of the first table.`);
+else console.log(`Phase 3 fixtures: ${extra.fixtures.length} included${extra.skipped.length ? `, skipped ${extra.skipped.join(", ")}` : ""}. They are not in the totals of the first two tables.`);
+if (extra.skipped.length) failures += 1;
 if (traceFile) printTrace(traceFile);
 else console.log("\nRun labelled: fixture replay, not a live bill. No paid calls were made. Use --trace <file> for recorded usage.");
 console.log(failures ? `${failures} check(s) FAILED` : "All determinism and passthrough checks passed.");

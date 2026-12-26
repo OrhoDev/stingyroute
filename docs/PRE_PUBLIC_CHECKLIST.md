@@ -9,7 +9,7 @@ For flipping `OrhoDev/stingyroute` from private to public. Status on December 26
 | Merge Phase 2 Wave 3 to `main` | **needs user decision** | Local `main` is `a63b0bd` and does not contain Phase 2. Nothing was pushed or merged here. |
 | Final Phase 2 audit, `npm test` and `npm run bench` green | **needs user decision** | Both are green on this branch. The separate Opus audit sign-off was not checked here. |
 | README leads with API keys and cache safety; subscription passthrough advanced; old 46% / 48% claim removed or relabeled | **done** | The old figure is only mentioned as retired (README, `docs/docs.html`). |
-| "How we measure savings" section | **done** | Dashboard figures still do not subtract `read_blob` retrieval tokens. The README says so. |
+| "How we measure savings" section | **done** | Net savings subtract keep-warm pings and arriving `read_blob` results. |
 | "Compatibility and safety" section | **done** | |
 | Terms note with gateway docs link | **done** | |
 | Git history check: tokens, `.env`, personal paths, private prompts | **done**, one **needs user decision** | Results below. |
@@ -33,7 +33,7 @@ These still name `https://orhodev.github.io/stingyroute/`. Enable Pages from `ma
 
 ### Still open elsewhere
 
-- Em dashes remain in `src/add-provider.js`, `src/loop-guard.js`, `src/memory-sweep.js`, `src/optimizer.js` and some tests. These predate this workload.
+- Em dashes are gone from `src/` and the shipped docs. A few tests keep one on purpose: a text sample, and checks that output has none.
 
 ## Git history secret scan
 
@@ -85,7 +85,7 @@ It is a zero-dependency Node proxy that runs on 127.0.0.1 between a coding agent
 
 Why not RTK, Headroom, or Caveman? They are good tools and some of them are cache-aware too. RTK filters shell output through hooks, which is a different layer, and the two can run together. Headroom and Caveman compress context. StingyRoute is aimed at the gateway behavior around that: auto-mode conformance, per-client stop shaping, computer-use loops, and a dashboard that shows what every turn pays for its prefix (on subscription passthrough it also shows why a cache missed). One concrete example: RTK issue #4627 reports that rewriting Bash commands in hooks makes Claude Code auto mode run an extra classifier request per rewritten command. StingyRoute's hooks do not rewrite commands.
 
-On benchmarks, I want to be upfront. The repo used to claim 46% fewer tokens and 48% lower cost from a 6-task DeepSeek eval. I retired that. What is in the README now is a deterministic replay of synthetic sessions: 27.5% lower input cost than the same replay with split caching and line dedup off (line dedup is off by default), and byte-identical forwarding on the safeguards fixtures. That is a fixture replay, not a live bill. Live provider-bill runs are next, and I will post them when I have them.
+On benchmarks, I want to be upfront. The repo used to claim 46% fewer tokens and 48% lower cost from a 6-task DeepSeek eval. I retired that. What is in the README now is a deterministic replay of synthetic sessions: 27.7% lower input cost than the same replay with split caching and line dedup off (line dedup is off by default), and byte-identical forwarding on the safeguards fixtures. That is a fixture replay, not a live bill. Live provider-bill runs are next, and I will post them when I have them.
 
 On subscriptions: the README leads with API keys. There is an optional local passthrough for your own Claude Code or Codex login that forwards it unchanged to Anthropic or OpenAI, and the README notes Anthropic's December 8, 2026 Usage Policy on routing consumer subscriptions. If you care about that, use API keys.
 

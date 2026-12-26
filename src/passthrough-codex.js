@@ -266,7 +266,7 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   }
 
   const seen = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime?.blobSpilloverDir || path.join(process.cwd(), "blobs") });
-  const arrived = filterArrivals(seen, { headers: req.headers, blobDir: config.runtime?.blobSpilloverDir });
+  const arrived = filterArrivals(seen, { headers: req.headers, blobDir: config.runtime?.blobSpilloverDir, trimCompression: config.settings?.passthroughCompression || "light" });
   let trimmed = trimBody(arrived.body, config);
   trimmed = { ...trimmed, tokensStripped: (trimmed.tokensStripped || 0) + arrived.savedTokens };
   if (lineDedupAllowed(parsed, laneKey(parsed, req.headers), config.settings)) {

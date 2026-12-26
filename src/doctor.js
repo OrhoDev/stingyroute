@@ -30,7 +30,10 @@ export async function checkPort(port, host = "127.0.0.1", timeoutMs = 2000) {
     const health = res.ok && body?.totals && body?.quotas && body?.budgetCaps;
     // A tunnelled StingyRoute asks for the key before it answers a request from another host.
     const locked = res.status === 401 && body?.error?.message === "Auth required for remote dashboard access";
-    if (health || locked) return { state: "stingyroute", level: "ok", message: `Port ${port}: StingyRoute is already running there.` };
+    if (health || locked) {
+      const findings = (Array.isArray(body.mcp?.findings) ? body.mcp.findings : []).filter((item) => typeof item?.message === "string");
+      return { state: "stingyroute", level: "ok", message: `Port ${port}: StingyRoute is already running there.`, findings };
+    }
   } catch {
     // Not HTTP, not JSON, or no answer in time: not StingyRoute.
   }
@@ -101,7 +104,8 @@ export async function runDoctor(config) {
   const port = config.runtime?.port || 8787;
   const listener = await checkPort(port, config.runtime?.host);
   console.log(`${color(listener.level === "ok", listener.level === "ok" ? "PASS" : "WARN")} ${listener.message}`);
-  for (const finding of checkRuntimeConfigs({ port })) {
+  // MCP schema advice comes from what the running proxy has seen.
+  for (const finding of [...(listener.findings || []), ...checkRuntimeConfigs({ port })]) {
     console.log(`${color(finding.level === "ok", finding.level === "ok" ? "PASS" : "WARN")} ${finding.message}`);
   }
   return rows;

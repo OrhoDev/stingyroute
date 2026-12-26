@@ -361,7 +361,7 @@ export function optimizeText(text, options = {}) {
   } else if (contentKind === "dom") {
     if (looksLikeBotChallenge(next)) {
       const blobId = options.blobDir && options.writeBlobs !== false ? writeBlob(blobText, options.blobDir) : null;
-      next = blobId ? `[Blocked by bot challenge/CAPTCHA — retry or skip — blob:${blobId}]` : "[Blocked by bot challenge/CAPTCHA — retry or skip]";
+      next = blobId ? `[Blocked by bot challenge/CAPTCHA; retry or skip; blob:${blobId}]` : "[Blocked by bot challenge/CAPTCHA; retry or skip]";
     } else {
       next = compression === "light" ? minifyJsonIfPossible(next) : slimAggressive(next);
       next = stripLogNoise(next, compression).text;
@@ -376,7 +376,7 @@ export function optimizeText(text, options = {}) {
     const blobDir = options.blobDir;
     blobId = blobDir ? writeBlob(blobText, blobDir) : null;
     const marker = blobId
-      ? `\n[truncated; blob:${blobId} — use read_blob to inspect]`
+      ? `\n[truncated; blob:${blobId}; use read_blob to inspect]`
       : "\n[truncated]";
     next = `${sliceText(next, maxChars)}${marker}`;
   }
@@ -552,7 +552,7 @@ export function dedupTailMessages(messages, precomputed = {}) {
           !prior.stubbed &&
           !isStubbedContent(next[prior.index].content)
         ) {
-          const replacement = `[Unchanged from earlier turn #${prior.index} — sha256:${hash}]`;
+          const replacement = `[Unchanged from earlier turn #${prior.index}; sha256:${hash}]`;
           stats.tailDedupTextTokens += Math.max(0, estimateTokensFromText(cleaned) - estimateTokensFromText(replacement));
           next[index] = { ...msg, content: replaceToolText(msg.content, replacement) };
           stats.referenced.add(prior.index);
@@ -571,7 +571,7 @@ export function dedupTailMessages(messages, precomputed = {}) {
       const hash = sha256Hex12(source);
       const prior = seenImage.get(hash);
       if (index > protectedEnd && prior && index - prior.index <= DEDUP_MAX_GAP && !prior.stubbed && !isStubbedContent(next[prior.index].content)) {
-        const replacement = `[Same image as earlier turn #${prior.index}, unchanged — sha256:${hash}]`;
+        const replacement = `[Same image as earlier turn #${prior.index}, unchanged; sha256:${hash}]`;
         if (Array.isArray(next[index].content)) next[index].content[p] = { type: "text", text: replacement };
         else next[index] = { ...next[index], content: replacement };
         stats.tailDedupImagesCount += 1;
@@ -865,7 +865,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
           if (looksLikeBotChallenge(piece)) {
             cuts.botChallengesCollapsed += 1;
             const id = runtime.writeBlobs === false ? null : writeBlob(blobSafe(piece), blobDir);
-            next = id ? `[Blocked by bot challenge/CAPTCHA — retry or skip — blob:${id}]` : "[Blocked by bot challenge/CAPTCHA — retry or skip]";
+            next = id ? `[Blocked by bot challenge/CAPTCHA; retry or skip; blob:${id}]` : "[Blocked by bot challenge/CAPTCHA; retry or skip]";
           } else {
             next = deepCleanDom(next);
             cuts.domDeepCleanedTokens += Math.max(0, estimateTokensFromText(beforeDom) - estimateTokensFromText(next));
@@ -1171,6 +1171,11 @@ function trimNativeText(text, call, settings, runtime) {
     }
   }
   return next;
+}
+
+// How long one output would be after the lossless-enough cleanup above, size cap aside. Writes nothing.
+export function nativeTrimmedLength(text, call, compression = "light") {
+  return trimNativeText(text, call, { singleToolMaxChars: 0 }, { compression, writeBlobs: false }).length;
 }
 
 function trimNativeContent(content, fn) {

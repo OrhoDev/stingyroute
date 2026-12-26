@@ -43,7 +43,7 @@ describe("working-memory sweep", () => {
     ];
     const swept = sweepWorkingMemory(messages, { blobDir, keepRecentToolMessages: 2 });
     assert.equal(swept.messages[0].content, "Keep these standing rules.");
-    assert.match(swept.messages[2].content, /\[Superseded by later identical call to read_file — blob:[0-9a-f]{16}\]/);
+    assert.match(swept.messages[2].content, /\[Superseded by later identical call to read_file; blob:[0-9a-f]{16}\]/);
     assert.equal(swept.messages[4].content, second);
     assert.equal(swept.memorySupersededCount, 1);
     const hash = swept.messages[2].content.match(/blob:([0-9a-f]{16})/)[1];
@@ -100,7 +100,7 @@ describe("working-memory sweep", () => {
     const swept = sweepWorkingMemory(messages, { blobDir, keepRecentToolMessages: 2 });
     assert.equal(swept.messages[1].tool_call_id, "c1");
     assert.equal(swept.messages[3].tool_call_id, "c2");
-    assert.match(swept.messages[1].content, /\[Resolved failed attempt #1: Error: command failed — blob:[0-9a-f]{16}\]/);
+    assert.match(swept.messages[1].content, /\[Resolved failed attempt #1: Error: command failed; blob:[0-9a-f]{16}\]/);
     assert.match(swept.messages[3].content, /\[Resolved failed attempt #2:/);
     assert.equal(swept.messages[5].content, "ok");
     assert.equal(swept.memoryErrorsCollapsedCount, 2);

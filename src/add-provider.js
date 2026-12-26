@@ -469,7 +469,7 @@ export async function runAddWizard(options = {}) {
   const ask = options.ask || ((question) => defaultAsk(rl, question));
 
   try {
-    log("StingyRoute add — custom provider wizard");
+    log("StingyRoute add: custom provider wizard");
     log("API keys are saved ONLY in .env (mode 0600 on POSIX), never in providers.json.\n");
 
     let dialect = (await ask("Dialect [openai]: ")).toLowerCase() || "openai";

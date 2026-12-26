@@ -191,8 +191,10 @@ export function mcpFindings({ totals: counts, fallbacks, lanes: rows }) {
       message: `Tool search fields did not reach the upstream: defer_loading on ${counts.deferLoadingMissingUpstream} requests, tool_reference on ${counts.toolReferenceMissingUpstream}. Only Anthropic providers can defer tools.`,
     });
   }
-  if (fallbacks.length) {
-    findings.push({ level: "warn", message: `${fallbacks.length} sessions sent MCP tools without deferral after a 400 or 422. Claude Code does this when a gateway rejects tool search.` });
+  // A session whose rejected request deferred nothing had no tool search to fall back from.
+  const fellBack = fallbacks.filter((row) => row.rejectedUsedDeferral).length;
+  if (fellBack) {
+    findings.push({ level: "warn", message: `${fellBack} sessions sent MCP tools without deferral after a 400 or 422. Claude Code does this when a gateway rejects tool search.` });
   }
   const upfront = rows[0]?.servers.filter((server) => server.mcp && server.upfrontTokens >= 2000) || [];
   for (const server of upfront) {

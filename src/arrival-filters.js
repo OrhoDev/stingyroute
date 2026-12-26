@@ -7,12 +7,13 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { guardedReason } from "./auto-mode.js";
+import { carriesSafeguards, guardedReason } from "./auto-mode.js";
 import { filterLint } from "./cli-filters.js";
 import { spillMarker, writeBlob } from "./blobs.js";
+import { conversationKey } from "./cache-boosters.js";
 import { atomicWriteFile } from "./config.js";
 import { isFileReadCall } from "./loop-guard.js";
-import { classifyContentKind, collapseProgressBars, isUnifiedDiff, stripAnsi } from "./optimizer.js";
+import { classifyContentKind, collapseProgressBars, isUnifiedDiff, nativeTrimmedLength, stripAnsi } from "./optimizer.js";
 import { jsonRawHasUnsafeInteger, jsonUnsafeToRewrite } from "./prefix-diet.js";
 import { redactLogText, redactSecrets } from "./redact.js";
 
@@ -79,7 +80,11 @@ function ecosystemsOf(toolName, command) {
 
 // --- Line filters ----------------------------------------------------------------------------------------------------
 
-const PROBLEM = /\b(?:warn(?:ing)?|errors?|err!|fail(?:ed|ure|s)?|exception|fatal|panic(?:ked)?|deprecated|vulnerabilit(?:y|ies))\b/i;
+const PROBLEM = /\b(?:warn(?:ing)?|errors?|err!|fail(?:ed|ure|s)?|exception|fatal|panic(?:ked)?|deprecated|vulnerabilit(?:y|ies)|cannot|can't|could not|unable|unresolved|missing|not found|refused|denied|rejected|time[d-]? ?out|abort(?:ed|ing)?|killed|conflicts?|corrupt(?:ed)?|mismatch|retry(?:ing)?|e(?:conn|notfound|timedout|acces|perm|noent|resolve|integrity|again|pipe|noversion)\w*|(?:GET|HEAD|PUT|POST) [45]\d\d)\b/i;
+
+// Yarn prints this for every ordinary download.
+const ROUTINE = /can't be found in the cache and will be fetched/g;
+const hasProblem = (line) => PROBLEM.test(line.replace(ROUTINE, ""));
 
 // `pass: true` rules mark lines whose status is explicitly a pass, so a test named "handles error" still collapses.
 const RULES = [
@@ -124,7 +129,7 @@ function noiseLabels(lines, ecosystems, webpack) {
     let label = null;
     if (!inBlock && i < lastClean && ecosystems.has("js") && TSC_CLEAN.test(line)) label = "progress";
     else if (!inBlock) {
-      const rule = rules.find((candidate) => candidate.re.test(line) && (candidate.pass || !PROBLEM.test(line)));
+      const rule = rules.find((candidate) => candidate.re.test(line) && (candidate.pass || !hasProblem(line)));
       // Gradle prints a task header above that task's errors, so the last header before real output stays.
       const heads = rule?.task && line.startsWith("> ") && !/^(?:> |$)/.test(lines.slice(i + 1).find((next) => next.trim()) || "");
       // YAML detail only counts when it follows a passing result, so a failure keeps its block.
@@ -263,12 +268,15 @@ export function filterResult(text, call, { canRecover = true } = {}) {
 const sessions = new Map();
 const loaded = new Set();
 const guardedSessions = new Set();
+// Sessions that sent `safeguards`. Their full history went out, so replacements are no longer replayed.
+const verbatimSessions = new Set();
 let cachedChars = 0;
 
 export function resetArrivalFilters() {
   sessions.clear();
   loaded.clear();
   guardedSessions.clear();
+  verbatimSessions.clear();
   cachedChars = 0;
 }
 
@@ -328,6 +336,8 @@ function replacementFor(text, call, turn) {
   if (turn.newest) {
     try {
       result = filterResult(text, call, { canRecover: turn.canRecover });
+      // The same-protocol trimmers run next. An output they already shorten as well needs no second filter or blob.
+      if (result && turn.trimCompression && nativeTrimmedLength(text, call, turn.trimCompression) - result.text.length < MIN_SAVED_BYTES) result = null;
       if (result) keepRaw(result.raw, turn.blobDir);
     } catch (err) {
       console.log(`[arrival] filter skipped: ${redactLogText(err.message)}`);
@@ -441,7 +451,8 @@ const SESSION_HEADERS = ["x-stingyroute-session", "x-claude-code-session-id", "x
 
 function sessionOf(body, headers, history) {
   const named = SESSION_HEADERS.map((name) => headers[name]).find(Boolean) || body.prompt_cache_key || body.metadata?.user_id;
-  const opening = named ? "" : history.find((item) => item?.role === "user" || item?.parts);
+  // conversationKey reads text only, so a cache marker that moves off the opening message keeps the same session.
+  const opening = named ? "" : body.contents ? history.find((item) => item?.role !== "model") : conversationKey(body, headers);
   return blobIdOf(JSON.stringify([named || opening || "", headers["x-claude-code-agent-id"] || ""]));
 }
 
@@ -452,8 +463,8 @@ function hasReadBlob(tools) {
 }
 
 // Takes an Anthropic, Chat Completions, Responses or Gemini body. Returns `body` itself when nothing changes, and
-// never throws.
-export function filterArrivals(body, { headers = {}, blobDir, env = process.env } = {}) {
+// never throws. `trimCompression` is the level of the same-protocol trimmer that runs after this, if one does.
+export function filterArrivals(body, { headers = {}, blobDir, env = process.env, trimCompression = "" } = {}) {
   const unchanged = { body, savedTokens: 0 };
   try {
     if (!arrivalFiltersEnabled(env)) return unchanged;
@@ -461,13 +472,16 @@ export function filterArrivals(body, { headers = {}, blobDir, env = process.env 
     if (!field) return unchanged;
     const session = sessionOf(body, headers, body[field]);
     if (guardedReason(body)) {
-      guardedSessions.add(session);
-      if (guardedSessions.size > MAX_SESSIONS) guardedSessions.delete(guardedSessions.values().next().value);
+      for (const set of carriesSafeguards(body) ? [guardedSessions, verbatimSessions] : [guardedSessions]) {
+        set.add(session);
+        if (set.size > MAX_SESSIONS) set.delete(set.values().next().value);
+      }
       return unchanged;
     }
+    if (verbatimSessions.has(session)) return unchanged;
     const dir = blobDir || path.join(process.cwd(), "blobs");
     load(dir);
-    const turn = { entries: sessionEntries(session), blobDir: dir, canRecover: hasReadBlob(body.tools), added: false, newest: false };
+    const turn = { entries: sessionEntries(session), blobDir: dir, canRecover: hasReadBlob(body.tools), added: false, newest: false, trimCompression };
     let savedChars = 0;
     const apply = (text, call, newest) => {
       // A conversation that has sent guarded requests gets no new rewrites.

@@ -94,13 +94,14 @@ export async function handleGuardedApi(req, res, config, { raw, parsed, reason, 
           prompt: reported.input_tokens || 0,
           cached: reported.cache_read_input_tokens || 0,
           cacheWrite: reported.cache_creation_input_tokens || 0,
+          cacheWrite1h: reported.cache_creation?.ephemeral_1h_input_tokens || 0,
           completion: reported.output_tokens || 0,
           promptIncludesCached: false,
         };
         const { costUsd, costSource } = resolveCost(provider, usage, config);
         const promptTokens = usage.prompt + usage.cached + usage.cacheWrite;
         const shadow = shadowFor({ runtime: config.runtime, providers: config.providers, model: parsed.model, rawTokens: promptTokens, promptTokens, cacheReadTokens: usage.cached, cacheWriteTokens: usage.cacheWrite, outputTokens: usage.completion });
-        recordOutput(state, fleetIdentity(headers, parsed), { model: redactLogText(parsed.model), inputTokens: usage.prompt, cacheReadTokens: usage.cached, cacheWriteTokens: usage.cacheWrite, outputTokens: usage.completion, meter }, config);
+        recordOutput(state, fleetIdentity(headers, parsed), { model: redactLogText(parsed.model), inputTokens: usage.prompt, cacheReadTokens: usage.cached, cacheWriteTokens: usage.cacheWrite, cacheWrite1hTokens: usage.cacheWrite1h, outputTokens: usage.completion, meter }, config);
         recordCompletion(state, {
           isFree: false, cachedTokens: usage.cached, cacheWriteTokens: usage.cacheWrite, rawTokens: promptTokens, forwardedTokens: promptTokens,
           promptTokens, completionTokens: usage.completion, costUsd, costSource, shadowUsd: shadow.usd, shadowBasis: shadow.basis,

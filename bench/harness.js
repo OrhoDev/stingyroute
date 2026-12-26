@@ -13,7 +13,12 @@ import { resetAffinity } from "../src/affinity.js";
 import { resetCredentialPools } from "../src/credential-pool.js";
 import { resetLineDedup } from "../src/line-dedup.js";
 import { resetSystemSplit } from "../src/system-split.js";
-import { priceFor } from "../src/pricing.js";
+import { rateCard } from "../src/pricing.js";
+import { resetArrivalFilters } from "../src/arrival-filters.js";
+import { resetOpenAiRetention } from "../src/ttl-advisor.js";
+
+// The model behind every OpenAI-format fixture. Its list price is in src/pricing.js.
+export const OPENAI_MODEL = "gpt-6.1-terra";
 
 const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
 const close = (server) => {
@@ -71,8 +76,8 @@ export function benchConfig(upstreamPort, dir, settings = {}, extra = {}) {
     },
     profiles: { auto: { compression: "off", outputStyle: "off", dailyBudgetUsd: 1000, waterfall: extra.waterfall || ["claude", "oa"] } },
     providers: extra.providers || [
-      { ...base, id: "claude", dialect: "anthropic", baseUrl: origin, apiKeyEnv: "BENCH_ANTHROPIC_KEY", model: "claude-sonnet-5-6", modelPrefixes: ["claude-"] },
-      { ...base, id: "oa", dialect: "openai", baseUrl: `${origin}/v1`, apiKeyEnv: "BENCH_OPENAI_KEY", model: "gpt-6", modelPrefixes: ["gpt-"] },
+      { ...base, id: "claude", dialect: "anthropic", baseUrl: origin, apiKeyEnv: "BENCH_ANTHROPIC_KEY", model: "claude-sonnet-5-6", cachedInputCostPer1M: 0.1, modelPrefixes: ["claude-"] },
+      { ...base, id: "oa", dialect: "openai", baseUrl: `${origin}/v1`, apiKeyEnv: "BENCH_OPENAI_KEY", model: OPENAI_MODEL, modelPrefixes: ["gpt-"] },
     ],
     runtime: {
       host: "127.0.0.1", port: 0, proxyApiKey: "", tunnel: false, maxBodyBytes: 8e6, dailyBudgetDefault: 1000,
@@ -89,6 +94,8 @@ export function resetAll() {
   resetCredentialPools();
   resetLineDedup();
   resetSystemSplit();
+  resetArrivalFilters();
+  resetOpenAiRetention();
 }
 
 export function send(port, url, headers, body) {
@@ -109,7 +116,9 @@ const URLS = { "claude-sub": "/v1/messages?beta=true", "codex-sub": "/v1/respons
 // The Claude API route and the subscription share /v1/messages, told apart by the bearer token.
 const routeSettings = (mode) => (mode.startsWith("api-") ? { subscriptionPassthrough: { ...DEFAULT_SETTINGS.subscriptionPassthrough, claude: false, codex: false } } : {});
 
-// Replays one fixture through a fresh proxy and returns what the upstream and the client received, per turn.
+// Replays one fixture through a fresh proxy and returns what the upstream and the client received, per turn. The TTL
+// logic sees the fixture's own clock. `fixture.reply` replaces the canned upstream answer, and the returned array
+// carries the final /api/stats as `stats`.
 export async function replay(fixture, settings = {}, env = {}) {
   resetAll();
   const saved = Object.keys(env).map((name) => [name, process.env[name]]);
@@ -118,12 +127,19 @@ export async function replay(fixture, settings = {}, env = {}) {
   setStatePath(path.join(dir, "state.json"));
   process.env.BENCH_ANTHROPIC_KEY = "bench-anthropic-key";
   process.env.BENCH_OPENAI_KEY = "bench-openai-key";
-  const upstream = fakeUpstream();
+  const { reply: canned } = fixture;
+  const upstream = fakeUpstream(canned ? (entry, res) => {
+    res.writeHead(200, { "content-type": canned.type });
+    res.end(canned.text);
+  } : reply);
   const upstreamPort = await listen(upstream.server);
   const config = benchConfig(upstreamPort, dir, { ...routeSettings(fixture.mode), ...settings });
   // The API-key auto-mode route only accepts Anthropic's own host. Its bytes still go to the loopback upstream,
   // through runtime.anthropicPassthroughUrl, so only guarded fixtures may set this.
   if (fixture.nativeAnthropic) config.providers[0].baseUrl = "https://api.anthropic.com";
+  let clock = Date.now();
+  const startedAt = clock;
+  config.runtime.keepWarmClock = { now: () => clock };
   const proxy = createProxyServer(config);
   const port = await listen(proxy);
   const log = console.log;
@@ -131,11 +147,13 @@ export async function replay(fixture, settings = {}, env = {}) {
   const out = [];
   try {
     for (const turn of fixture.turns) {
+      clock = startedAt + turn.at * 1000;
       const before = upstream.seen.length;
       const response = await send(port, URLS[fixture.mode], turn.headers, turn.body);
       if (response.status !== 200 || upstream.seen.length !== before + 1) throw new Error(`${fixture.name}: turn failed with ${response.status} ${response.text.slice(0, 300)}`);
       out.push({ turn, sent: upstream.seen.at(-1), response });
     }
+    out.stats = await (await fetch(`http://127.0.0.1:${port}/api/stats`)).json();
   } finally {
     console.log = log;
     await close(proxy);
@@ -151,7 +169,7 @@ export async function replay(fixture, settings = {}, env = {}) {
   return out;
 }
 
-const unmarked = (value) => JSON.stringify(value, (name, child) => (name === "cache_control" ? undefined : child));
+export const unmarked = (value) => JSON.stringify(value, (name, child) => (name === "cache_control" ? undefined : child));
 
 // Every turn of a lane must resend what the turn before it sent, apart from where the cache markers sit.
 export function prefixBreaks(results) {
@@ -194,11 +212,12 @@ function segments(body) {
 }
 
 // Input-side list price of a replay under a simple prompt-cache model. Anthropic reads and writes only at
-// breakpoints (with a 20-block lookback). OpenAI caches any repeated prefix of 1,024 tokens or more.
+// breakpoints (with a 20-block lookback), and a read refreshes an entry for the TTL it was written with, whatever the
+// marker says now. OpenAI caches any repeated prefix of 1,024 tokens or more and bills new ones as 30m writes.
 // `entries` is [{ at, body }] in time order, sharing one cache.
 export function inputCost(entries, mode) {
   const anthropic = mode === "claude-sub" || mode === "api-anthropic";
-  const price = priceFor(anthropic ? "claude-sonnet-5-6" : "gpt-6", []) || { input: 2, cacheRead: 0.2 };
+  const price = rateCard(anthropic ? "claude-sonnet-5-6" : OPENAI_MODEL, []);
   const cache = new Map();
   const total = { usd: 0, read: 0, write: 0, fresh: 0 };
   for (const { at, body } of [...entries].sort((a, b) => a.at - b.at)) {
@@ -210,12 +229,16 @@ export function inputCost(entries, mode) {
       return { hash: prefix, tokens: tokens(chars), ttl: segment.ttl };
     });
     const size = points.at(-1)?.tokens || 0;
-    const hit = (point) => (cache.get(point.hash) ?? -1) >= at;
+    const hit = (point) => (cache.get(point.hash)?.until ?? -1) >= at;
+    const refresh = (point) => {
+      const entry = cache.get(point.hash);
+      entry.until = at + entry.ttl;
+    };
     let read = 0;
     if (anthropic) {
       points.forEach((point, i) => {
         if (!point.ttl) return;
-        for (let j = i; j >= Math.max(0, i - 20); j -= 1) if (hit(points[j])) { read = Math.max(read, points[j].tokens); break; }
+        for (let j = i; j >= Math.max(0, i - 20); j -= 1) if (hit(points[j])) { read = Math.max(read, points[j].tokens); refresh(points[j]); break; }
       });
     } else {
       for (const point of points) if (hit(point) && point.tokens >= 1024) read = point.tokens;
@@ -226,11 +249,12 @@ export function inputCost(entries, mode) {
     for (const point of points) {
       const ttl = anthropic ? point.ttl : 1800;
       if (!ttl || point.tokens < 1024) continue;
-      cache.set(point.hash, at + ttl);
-      if (anthropic && point.tokens > written) {
+      if (hit(point)) refresh(point);
+      else cache.set(point.hash, { until: at + ttl, ttl });
+      if (point.tokens > written) {
         const added = point.tokens - written;
         write += added;
-        premium += added * (ttl === 3600 ? 2 : 1.25);
+        premium += added * (ttl === 3600 ? price.write1h : price.write);
         written = point.tokens;
       }
     }
@@ -238,7 +262,7 @@ export function inputCost(entries, mode) {
     total.read += read;
     total.write += write;
     total.fresh += fresh;
-    total.usd += (read * price.cacheRead + premium * price.input + fresh * price.input) / 1e6;
+    total.usd += (read * price.cacheRead + premium + fresh * price.input) / 1e6;
   }
   return total;
 }

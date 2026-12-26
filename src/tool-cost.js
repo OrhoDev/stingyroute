@@ -4,7 +4,7 @@
 // STINGYROUTE_TOOL_COST=off turns it off.
 import { requestContext } from "./mcp-bloat.js";
 import { estimateTokensFromText } from "./optimizer.js";
-import { fallbackPrice, priceFor } from "./pricing.js";
+import { replyParts, replyRates } from "./pricing.js";
 import { redactLogText } from "./redact.js";
 
 export const TOOL_COST_LIMITS = { calls: 200, names: 100, lanes: 50, largePerLane: 20, top: 15 };
@@ -104,19 +104,6 @@ export function toolResults(body) {
   };
 }
 
-function usageCost(price, turn) {
-  const usd = (tokens, per1M) => (Math.max(0, Number(tokens) || 0) * per1M) / 1_000_000;
-  const cost = {
-    inputUsd: usd(turn.inputTokens, price.input),
-    cacheReadUsd: usd(turn.cacheReadTokens, price.cacheRead),
-    // Cache writes are billed at 1.25x input on the short TTL.
-    cacheWriteUsd: usd(turn.cacheWriteTokens, price.input * 1.25),
-    outputUsd: usd(turn.outputTokens, price.output),
-  };
-  cost.totalUsd = PARTS.reduce((sum, part) => sum + cost[part], 0);
-  return cost;
-}
-
 function addCost(target, cost) {
   for (const part of [...PARTS, "totalUsd"]) target[part] += cost[part];
 }
@@ -163,8 +150,8 @@ export function recordToolTurn(identity, turn, { providers, fallback } = {}, bod
   if (!enabled()) return null;
   const tokens = ["inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens"].reduce((sum, name) => sum + (Number(turn?.[name]) || 0), 0);
   if (!tokens) return null;
-  const price = turn.isFree ? { input: 0, output: 0, cacheRead: 0 } : priceFor(turn.model, providers) || fallback || fallbackPrice();
-  const cost = usageCost(price, turn);
+  const price = replyRates({ ...turn, providers, fallback });
+  const cost = replyParts({ ...turn, providers, fallback });
   totals.requests += 1;
   addCost(totals, cost);
 
@@ -193,7 +180,7 @@ export function recordToolTurn(identity, turn, { providers, fallback } = {}, bod
   const sizes = arrived.map((item) => Math.max(1, resultTokens(item.content)));
   const size = sizes.reduce((sum, value) => sum + value, 0);
   // Cache writes, when there are any, are where new content is billed.
-  const newRate = turn.cacheWriteTokens > 0 ? price.input * 1.25 : price.input;
+  const newRate = turn.cacheWriteTokens > 0 ? price.write : price.input;
   const left = { ...cost };
   const shares = arrived.map((item, index) => {
     const share = {};
@@ -220,7 +207,7 @@ export function recordToolTurn(identity, turn, { providers, fallback } = {}, bod
       large.set(item.id, call);
       while (large.size > TOOL_COST_LIMITS.largePerLane) large.delete(large.keys().next().value);
     }
-    return { id: item.id, name: item.name, ...share };
+    return { id: item.id, name: item.name, directUsd: direct, ...share };
   });
   return { cost, calls: shares };
 }

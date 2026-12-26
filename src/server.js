@@ -27,7 +27,7 @@ import { injectLedger, ledgerSnapshot } from "./ledger.js";
 import { redactLogText } from "./redact.js";
 import { fleetRows, prefixTax } from "./fleet.js";
 import { noteClientRequest, runWithDiagnostics } from "./mcp-bloat.js";
-import { savingsSummary } from "./pricing.js";
+import { savingsSummary, shadowBasis } from "./pricing.js";
 import { autoOffloadActive, computePace } from "./pace.js";
 import { createKeepWarm } from "./cache-keep-warm.js";
 import { noteResponsesRequest } from "./ttl-advisor.js";
@@ -309,8 +309,10 @@ function healthPayload(config, keepWarm) {
   snap.totals.hookCallsCount = (snap.totals.hookCallsCount || 0) + hookFile.hookCallsCount;
   snap.totals.hookTokensSaved = (snap.totals.hookTokensSaved || 0) + hookFile.hookTokensSaved;
   snap.budgetUsd = config.runtime.dailyBudgetDefault;
-  snap.shadowBillInputPer1M = config.runtime.shadowBillInputPer1M;
-  snap.shadowBillOutputPer1M = config.runtime.shadowBillOutputPer1M;
+  // One flat rate only exists when the user set it. Otherwise each model has its own price.
+  snap.shadowBillBasis = shadowBasis(config.runtime);
+  snap.shadowBillInputPer1M = snap.shadowBillBasis.inputPer1M;
+  snap.shadowBillOutputPer1M = snap.shadowBillBasis.outputPer1M;
   snap.tunnel = Boolean(config.runtime.tunnel);
   snap.budgetCaps = budgetCaps(loadState(), config);
   snap.freeOnly = snap.budgetCaps.length > 0;

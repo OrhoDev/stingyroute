@@ -1,6 +1,6 @@
 # StingyRoute Roadmap & Agent Workloads
 
-> Living implementation plan for StingyRoute. Phase 1 (PR #6) is merged to `main`, Phase 2 Wave 1 is integrated on `feat/phase-2-wave1`, and Phase 2 Wave 2 is integrated on `feat/phase-2-wave2`.
+> Living implementation plan for StingyRoute. Phase 1 (PR #6) is merged to `main`, Phase 2 Wave 1 is integrated on `feat/phase-2-wave1`, Phase 2 Wave 2 is integrated on `feat/phase-2-wave2`, and Phase 3 is integrated on `feat/phase-3`.
 > Reference research: `docs/CACHE_AND_MULTIAGENT_RESEARCH.md`, `docs/AGENT_GATEWAY_RESEARCH.md`, and `docs/AGENT_RUNTIMES_RESEARCH.md`.
 
 ---
@@ -108,6 +108,19 @@ Research behind this wave: `docs/AGENT_GATEWAY_RESEARCH.md` (Section 4.3) and `d
   4. **Per-runtime setup snippets and `stingyroute doctor` checks:** copy-paste configs for OpenCode V2/V1, Gemini CLI, Cline, OpenClaw, OpenHands, Goose, Pi and Aider; URL suffix checks per dialect; a warning when OpenCode Responses WebSocket transport is enabled; a warning when OpenClaw lacks `compat.supportsPromptCacheKey: true`.
   5. **Idle-gap scheduled-wake detection and OpenRouter `session_id` mapping:** label likely scheduled wakes for runtimes with no session header (OpenClaw, Cline, OpenHands) by idle gap per client, model and credential, without offloading main-session wakes. Map any detected runtime session header to OpenRouter `session_id` on turn 1 only, and never overwrite a client `session_id` or `prompt_cache_key`.
 - **Skip:** Roo Code (shut down May 15, 2026) and Gemini CLI Google login proxying.
+
+### Phase 3 (Integrated on `feat/phase-3`): Cheapening and launch proof
+
+Plan and sources: `docs/PHASE3_ROADMAP.md` and `docs/PHASE3_CHEAPENING_RESEARCH.md`.
+
+- **Workload M (`feat/wl-m-ttl-pricing`):** 5m or 1h cache advice per lane, applied only on cold starts and only with `STINGYROUTE_TTL_APPLY=1`. Cold-resume cost reports, read-only OpenAI 12h advice, the Haiku 5.5 tier above 100k tokens in offload choice, and a Shadow Bill at real model prices.
+- **Workload N (`feat/wl-n-thinking-mcp`):** exact thinking tokens where providers report them, advisory MCP schema diagnostics, tool-search fallback detection, and cost per tool call that adds up to the request cost.
+- **Workload O (`feat/wl-o-arrival-filters`):** opt-in filters for arriving tool output (`STINGYROUTE_ARRIVAL_FILTERS=1`), replayed byte for byte, with the raw output in `read_blob`.
+- **Workload P (`feat/wl-p-launch-proof`):** three-way bench comparison, prefix-change count, recorded usage traces, doctor port check, public README and `docs/PRE_PUBLIC_CHECKLIST.md`.
+
+**Measured (fixture replay, not a live bill):** TTL advice applied 21.8% lower input cost on its 9 lanes, arrival filters 4.7% lower on their 21 sessions after retrieval cost, 0 unexpected prefix changes, 8 of 8 auto-mode turns byte-identical. No live A/B run has been done.
+
+**Left out on purpose:** LLMLingua, warm compaction, mid-session tool pruning, proxy diff/apply rewriting, aggressive downgrades, tight `max_tokens`, semantic caching and per-message effort injection.
 
 ## 5. Verified Anti-Patterns (Do NOT Build These)
 

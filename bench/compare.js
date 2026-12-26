@@ -3,8 +3,9 @@
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { inputCost, prefixBreaks } from "./harness.js";
-import { priceFor } from "../src/pricing.js";
+import { inputCost, prefixBreaks, unmarked } from "./harness.js";
+import { rateCard } from "../src/pricing.js";
+import { phase3Fixture } from "./phase3.js";
 
 export const PHASE3_DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), "..", "test", "fixtures", "phase3");
 
@@ -45,14 +46,28 @@ export function stripReadBlob(text) {
 
 const entries = (results, pick) => results.map(({ turn, sent }) => ({ at: turn.at, body: JSON.parse(pick(turn, sent)) }));
 
+// The same turns as if the agent had never called read_blob. A turn that only fetched a blob disappears with it.
+function withoutRetrieval(results, pick) {
+  const last = new Map();
+  return results.flatMap(({ turn, sent }) => {
+    const text = pick(turn, sent);
+    const stripped = stripReadBlob(text);
+    const body = JSON.parse(stripped);
+    const history = unmarked(body.messages || body.input);
+    if (stripped !== text && last.get(turn.lane) === history) return [];
+    last.set(turn.lane, history);
+    return [{ at: turn.at, body }];
+  });
+}
+
 // Prices one fixture's three replays. `gross` compares without any read_blob traffic, and `retrieval` is what
 // that traffic added to the StingyRoute side. Replays send one upstream request per turn, so pings are zero.
 export function compareFixture({ fixture, off, on }) {
   const price = (list) => inputCost(list, fixture.mode);
-  const direct = price(entries(on, (turn) => stripReadBlob(turn.body)));
-  const without = price(entries(off, (turn, sent) => stripReadBlob(sent.body)));
+  const direct = price(withoutRetrieval(on, (turn) => turn.body));
+  const without = price(withoutRetrieval(off, (turn, sent) => sent.body));
   const withFeature = price(entries(on, (turn, sent) => sent.body));
-  const stripped = price(entries(on, (turn, sent) => stripReadBlob(sent.body)));
+  const stripped = price(withoutRetrieval(on, (turn, sent) => sent.body));
   const clientBreaks = new Set(prefixBreaks(on.map(({ turn }) => ({ turn, sent: turn }))));
   return {
     fixture: fixture.name,
@@ -68,9 +83,41 @@ export function compareFixture({ fixture, off, on }) {
   };
 }
 
+const GROUPS = [
+  ["O", "arrival filters (STINGYROUTE_ARRIVAL_FILTERS=1)"],
+  ["M", "TTL advisor applied (STINGYROUTE_TTL_APPLY=1)"],
+  ["N", "diagnostics (always on, read-only)"],
+];
+
+// Phase 3 fixtures, one feature at a time. "off" and "on" differ only in the switch the fixture names.
+export function printPhase3(rows, exact) {
+  const counted = rows.filter((row) => row.phase3);
+  if (!counted.length) return;
+  const cell = (row, mode) => `${row[mode].fresh} / ${row[mode].read} / ${row[mode].write}`;
+  console.log("\nPhase 3 features, each measured alone (fixture replay, not a live bill)");
+  console.table(counted.map((row) => ({
+    fixture: row.fixture,
+    turns: row.turns,
+    "off: uncached / read / write tok": cell(row, "off"),
+    "on: uncached / read / write tok": cell(row, "on"),
+    "off cost": usd(row.off.usd),
+    "on cost": usd(row.on.usd),
+    "of which read_blob": usd(row.retrievalUsd),
+    "net saving": `${signed(row.off.usd - row.on.usd)} (${((1 - row.on.usd / row.off.usd) * 100).toFixed(1)}%)`,
+  })));
+  for (const [group, label] of GROUPS) {
+    const own = counted.filter((row) => row.phase3 === group);
+    if (!own.length) continue;
+    const sum = (pick) => own.reduce((total, row) => total + pick(row), 0);
+    const [off, on, retrieval] = [sum((row) => row.off.usd), sum((row) => row.on.usd), sum((row) => row.retrievalUsd)];
+    console.log(`  ${group}, ${label}: ${usd(off)} -> ${usd(on)}, net ${signed(off - on)} (${((1 - on / off) * 100).toFixed(1)}%) after ${usd(retrieval)} of read_blob retrieval`);
+  }
+  for (const line of exact) console.log(`  ${line}`);
+}
+
 export function printComparison(rows) {
   // Auto-mode fixtures are left out of the totals, as in the first table, but stay in the integrity table.
-  const counted = rows.filter((row) => !row.guard);
+  const counted = rows.filter((row) => !row.guard && !row.phase3);
   const total = (mode, field) => counted.reduce((sum, row) => sum + row[mode][field], 0);
   console.log("\nComparison: same corpus, three ways (fixture replay, not a live bill)");
   console.table([
@@ -87,7 +134,7 @@ export function printComparison(rows) {
     "input cost": usd(total(mode, "usd")),
   })));
   console.log("Output and thinking tokens need recorded provider usage (--trace): fixtures contain no model replies.");
-  console.log("Feature = split system cache breakpoint + cross-output line dedup, plus any switch a phase3 fixture sets.");
+  console.log("Feature = split system cache breakpoint + cross-output line dedup. Phase 3 features are measured on their own below.");
 
   console.log("\nNet input savings, feature on");
   const on = total("on", "usd");
@@ -173,14 +220,13 @@ export function summarizeTrace(records) {
       arm.billedUsd += billed;
       arm.billed += 1;
     }
-    const price = priceFor(record.model, []);
+    const price = rateCard(record.model, [], tokens.fresh + tokens.read + tokens.write5m + tokens.write1h);
     if (!price) {
       arm.unpriced += 1;
       continue;
     }
-    // Anthropic bills a 5m write at 1.25x input and a 1h write at 2x.
-    const list = (tokens.fresh * price.input + tokens.read * price.cacheRead + tokens.write5m * price.input * 1.25
-      + tokens.write1h * price.input * 2 + tokens.output * price.output) / 1e6;
+    const list = (tokens.fresh * price.input + tokens.read * price.cacheRead + tokens.write5m * price.write
+      + tokens.write1h * (price.write1h ?? price.write) + tokens.output * price.output) / 1e6;
     arm.listUsd += list;
     if (billed !== null) arm.listOfBilledUsd += list;
     if (ping) arm.pingUsd += list;
@@ -240,7 +286,7 @@ export async function loadExtraFixtures(dir = PHASE3_DIR) {
       const exported = module.fixtures || module.default;
       found = [(typeof exported === "function" ? await exported() : exported) || []].flat();
     }
-    const good = found.filter(usable);
+    const good = found.some(usable) ? found.filter(usable) : phase3Fixture(name, found);
     fixtures.push(...good);
     if (!good.length) skipped.push(name);
   }

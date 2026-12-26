@@ -197,7 +197,7 @@ describe("auto mode conformance and offload guard", () => {
   const noisy = "waiting for the server\n".repeat(3000);
 
   for (const passthroughCompression of ["light", "off"]) {
-    it(`forwards the safeguards pair byte for byte with trimming ${passthroughCompression}`, async () => {
+    it(`forwards a safeguards request byte for byte with trimming ${passthroughCompression}`, async () => {
       await start({ settings: { passthroughCompression } });
       const body = rawBody({ messages: history(noisy) });
       const res = await request({ headers: subHeaders(), body });
@@ -205,21 +205,30 @@ describe("auto mode conformance and offload guard", () => {
       assert.equal(seen[0].headers["anthropic-beta"], BETA);
       assert.ok(seen[0].body.includes(SAFEGUARDS));
       assert.ok(seen[0].body.includes(TOOL_ID));
-      if (passthroughCompression === "off") assert.equal(seen[0].body, body);
-      else assert.ok(seen[0].body.length < body.length, "the tool output was trimmed");
+      assert.equal(seen[0].body, body);
     });
   }
 
-  it("keeps the safeguards pair intact when the cold-turn ledger is injected", async () => {
+  it("leaves later turns of a conversation that sent safeguards untrimmed", async () => {
+    await start({ settings: { passthroughCompression: "light" } });
+    const plain = (text) => rawBody({ messages: history(noisy).replace("run the tests", text), extra: `"temperature": 1` });
+    await request({ headers: subHeaders(), body: plain("another task") });
+    assert.ok(seen[0].body.length < plain("another task").length, "ordinary conversations are still trimmed");
+    await request({ headers: subHeaders(), body: rawBody({ messages: history(noisy) }) });
+    await request({ headers: subHeaders(), body: plain("run the tests") });
+    assert.equal(seen[2].body, plain("run the tests"));
+  });
+
+  it("never adds the cold-turn ledger to a safeguards request", async () => {
     await start({ settings: { sessionLedgerInject: true, sessionLedgerColdAfterMs: 1 } });
     const messages = JSON.parse(history("ok"));
     messages[1].content[0] = { type: "tool_use", id: TOOL_ID, name: "Read", input: { file_path: "/repo/app.js" } };
     await request({ headers: subHeaders(), body: rawBody({ messages: JSON.stringify(messages) }) });
     await new Promise((resolve) => setTimeout(resolve, 20));
     messages.push({ role: "assistant", content: "done" }, { role: "user", content: "continue" });
-    await request({ headers: subHeaders(), body: rawBody({ messages: JSON.stringify(messages) }) });
-    assert.match(seen[1].body, /session ledger/);
-    assert.ok(seen[1].body.includes(SAFEGUARDS));
+    const body = rawBody({ messages: JSON.stringify(messages) });
+    await request({ headers: subHeaders(), body });
+    assert.equal(seen[1].body, body);
     assert.equal(seen[1].headers["anthropic-beta"], BETA);
   });
 

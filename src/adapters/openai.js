@@ -390,6 +390,9 @@ export function parseUsage(usage = {}) {
   else if (usage.promptIncludesCached === true) promptIncludesCached = true;
   else if (usage.cache_read_input_tokens != null && usage.prompt_tokens == null && usage.input_tokens != null) promptIncludesCached = false;
   const parsed = { prompt, completion, cached, cacheWrite, promptIncludesCached };
+  // The part of cacheWrite with the 1h TTL, which costs more.
+  const hour = finiteNonNeg(usage.cache_creation?.ephemeral_1h_input_tokens);
+  if (hour) parsed.cacheWrite1h = Math.min(hour, cacheWrite);
   if (typeof usage.cost === "number" && Number.isFinite(usage.cost) && usage.cost >= 0) parsed.cost = usage.cost;
   if (truthyByok(usage.is_byok) || truthyByok(usage.isByok)) parsed.is_byok = true;
   if (typeof usage.id === "string" && usage.id) parsed.id = usage.id;

@@ -71,7 +71,8 @@ describe("savings math", () => {
 
   it("values subscription cache reads at the gap to uncached input", () => {
     const value = subscriptionSavings({ model: "claude-sonnet-4-5", tokensStripped: 1_000_000, cacheReadTokens: 2_000_000, fallback: fallbackPrice() });
-    near(value.strippedSavedUsd, 3);
+    // The rest of the prompt was all cache reads, so the stripped tokens would have been too.
+    near(value.strippedSavedUsd, 0.3);
     near(value.subCacheSavedUsd, 5.4);
   });
 

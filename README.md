@@ -44,7 +44,8 @@ For other clients, use the settings `init` prints (your provider keys stay in St
 - **Claude Code auto-mode safety.** Requests carrying `safeguards` or `fallback_check` go to Anthropic byte for byte.
 - **Computer-use optimization (opt-in).** Unchanged-screenshot dedup, pruning of old screenshots once the cache is cold, DOM and accessibility-tree filtering with the raw text recoverable through `read_blob`, and an identical-frame loop breaker. All off until you turn them on. [Settings](REFERENCE.md).
 - **Smaller requests.** Tool output trimming, a split Anthropic system cache breakpoint on API traffic, and optional [cross-output line dedup](REFERENCE.md#cross-output-line-dedup-settingslinededup-srcline-dedupjs) (`settings.lineDedup`, off by default).
-- **Optional extras, off by default.** [Keep the Anthropic cache warm](docs/docs.html#keep-warm), or [move side lanes to cheaper models](REFERENCE.md#side-lane-offload-for-api-key-traffic-settingsauxoffload-srcaux-offloadjs).
+- **Diagnostics.** The dashboard estimates cost per tool call and per MCP tool schema, shows exact thinking tokens where the provider reports them, and flags sessions that rewrite their cache after a long pause. [Details](REFERENCE.md#cache-lifetime-advice-srcttl-advisorjs).
+- **Optional extras, off by default.** [Filter build and test output as it arrives](REFERENCE.md#arrival-filters-srcarrival-filtersjs), [keep the Anthropic cache warm](docs/docs.html#keep-warm), or [move side lanes to cheaper models](REFERENCE.md#side-lane-offload-for-api-key-traffic-settingsauxoffload-srcaux-offloadjs).
 
 Works with Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline, OpenClaw, OpenHands, Goose, Pi, Aider and other Anthropic, OpenAI or Gemini compatible clients. Providers include Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Vaaya and local Ollama.
 
@@ -54,24 +55,33 @@ Works with Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline, OpenClaw, OpenHa
 
 | Replay | Uncached input tok | Cache read tok | Cache write tok | Input cost |
 | --- | ---: | ---: | ---: | ---: |
-| Client direct, no proxy | 63,090 | 182,010 | 45,607 | $0.2651 |
-| StingyRoute, split caching and line dedup off | 15,196 | 211,322 | 63,143 | $0.2160 |
-| StingyRoute, default settings (line dedup off) | | | | $0.1935 |
-| StingyRoute, split caching and line dedup on | 11,178 | 197,867 | 43,583 | $0.1565 |
+| Client direct, no proxy | 50,160 | 182,010 | 58,537 | $0.2454 |
+| StingyRoute, split caching and line dedup off | 2,500 | 212,138 | 76,073 | $0.1969 |
+| StingyRoute, default settings (line dedup off) | | | | $0.1744 |
+| StingyRoute, split caching and line dedup on | 2,500 | 198,754 | 52,518 | $0.1423 |
 
-The often quoted figure, **27.5% lower input cost**, is the last row against the second: a **fixture replay of input cost, not a live bill**. Line dedup is off by default, so do not expect that figure without turning it on. Much of the gap to "client direct" comes from the API-key fixture that sends no cache markers of its own; a client that already manages its cache well has less to gain. The corpus contains no model replies, so output and thinking tokens are not measured, and real sessions will vary.
+The often quoted figure, **27.7% lower input cost**, is the last row against the second: a **fixture replay of input cost, not a live bill**. Line dedup is off by default, so do not expect that figure without turning it on. Much of the gap to "client direct" comes from the API-key fixture that sends no cache markers of its own; a client that already manages its cache well has less to gain. The corpus contains no model replies, so output and thinking tokens are not measured, and real sessions will vary.
 
-- **Prices** are list prices per model, with cache reads and writes priced separately. The corpus's `gpt-6` is a placeholder name with an assumed price, and OpenAI cache-write fees are not modeled.
-- **Net of overhead.** The bench subtracts `read_blob` retrieval tokens and keep-warm ping cost from savings. This corpus triggers neither.
+- **Prices** are list prices per model, with cache reads and writes priced separately. The Claude fixtures use `claude-sonnet-5-6` and the OpenAI-format ones `gpt-6.1-terra`, with 5m, 1h and 30m cache writes at each provider's rate.
+- **Net of overhead.** The bench subtracts `read_blob` retrieval tokens and keep-warm ping cost from savings. This corpus triggers neither; the Phase 3 filter sessions below do fetch blobs.
 - **Your own usage.** `npm run bench -- --trace <file>` prices recorded provider usage and compares it with the billed amounts in the trace.
 - **Live A/B runs:** none published yet.
-- **Dashboard and `stats` dollar figures are estimates, not an invoice.** They do not subtract retrieval tokens. A model with no known price, and the `stingyroute stats` comparison, use the Shadow Bill placeholder `SHADOW_BILL_INPUT_PER_1M` / `SHADOW_BILL_OUTPUT_PER_1M` (defaults `$0.50` input and `$2.00` output per 1M tokens), which is not any model's list price.
+- **Dashboard and `stats` dollar figures are estimates, not an invoice.** Net savings subtract keep-warm pings and arriving `read_blob` results. The Shadow Bill uses each model's list price. A model with no known price uses the placeholder `SHADOW_BILL_INPUT_PER_1M` / `SHADOW_BILL_OUTPUT_PER_1M` (defaults `$0.50` input and `$2.00` output per 1M tokens), which is not any model's list price. Set both to other values and they apply to every model.
+
+The bench also replays newer features one at a time, on 33 further fixtures that are not in the table above. These are small, synthetic sessions built to exercise each feature, so read them as a check that it works, not as a forecast:
+
+| Feature, off by default | Input cost off | Input cost on | Net |
+| --- | ---: | ---: | ---: |
+| 1h cache TTL for lanes that keep pausing 5 to 60 minutes (`STINGYROUTE_TTL_APPLY=1`) | $0.3309 | $0.2589 | 21.8% lower |
+| Filters for arriving build, test and record output (`STINGYROUTE_ARRIVAL_FILTERS=1`) | $0.2527 | $0.2408 | 4.7% lower |
+
+The filter row already pays for two sessions that fetch the raw output back. Those two sessions cost more with the filter than without it. Filters add nothing where the regular trimmer already shortens the output.
 
 An earlier "46% fewer tokens, 48% lower cost" figure came from one 6-task run on one cheap model. It is retired.
 
 ## Compatibility and safety
 
-- **Auto mode.** On requests carrying `safeguards` or `fallback_check`, `anthropic-beta`, the body, `safeguard_results`, tool_use IDs, error bodies and SSE pings pass through unchanged. They are never trimmed, deduplicated, offloaded or sent to another provider. With API keys this needs an Anthropic provider on `api.anthropic.com` and a `claude-` model; otherwise StingyRoute refuses the request. The bench checks these fixtures byte for byte.
+- **Auto mode.** On requests carrying `safeguards` or `fallback_check`, `anthropic-beta`, the body, `safeguard_results`, tool_use IDs, error bodies and SSE pings pass through unchanged. They are never trimmed, deduplicated, offloaded or sent to another provider, so auto-mode sessions get no trimming savings. With API keys this needs an Anthropic provider on `api.anthropic.com` and a `claude-` model; otherwise StingyRoute refuses the request. The bench checks these fixtures byte for byte.
 - **No command rewriting.** The hooks never rewrite Bash commands. They can shorten tool output and deny loops.
 - **Caching.** Where a request uses provider prompt caching, StingyRoute does not rewrite what was already sent. On routes without caching, including most free tiers, it can shorten older tool output, trim tool lists and drop thinking to fit provider limits.
 - **Per-client stops.** Budget and loop stops answer in the shape the client treats as final: `429` with `x-should-retry: false` for Claude Code and OpenCode, `limit: 0` for Gemini CLI, `402` for Cline, OpenClaw and OpenHands. Never `529`.

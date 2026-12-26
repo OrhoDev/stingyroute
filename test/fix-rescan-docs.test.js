@@ -41,7 +41,7 @@ describe("rescan docs and pack regressions", () => {
   it("P2 savings figures are labelled for what they measure", () => {
     for (const file of ["README.md", "docs/docs.html", "docs/index.html", "docs/llms.txt", "skills/stingyroute/SKILL.md"]) {
       const text = read(file).replace(/<[^>]+>|\*/g, "");
-      if (!text.includes("27.5%")) continue;
+      if (!text.includes("27.7%")) continue;
       assert.match(text, /fixture replay/i, file);
       assert.match(text, /input cost/i, file);
       assert.match(text, /not a live/i, file);

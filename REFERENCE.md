@@ -117,7 +117,10 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 
 - `GET /api/stats` returns the `/health` payload, including `savings` and `pace`.
 - `savings.netSaved` is tokens StingyRoute stripped plus input tokens it moved to a free or cheaper tier. `savings.cachePreserved` is provider cache reads, which are not StingyRoute compression.
-- Dollar values are estimates at API list price (`src/pricing.js`, or prices in `providers.json`). Unknown models use `shadowBillInputPer1M` / `shadowBillOutputPer1M`. Offload savings are counted only from this version on.
+- Dollar values are estimates at API list price (`src/pricing.js`, or prices in `providers.json`). Unknown models use `shadowBillInputPer1M` / `shadowBillOutputPer1M` and are labelled estimates. If those are set to anything but 0.50 / 2.00, they apply to every model. In `/api/stats`, `shadowBillBasis` is `{ basis: "model" | "override", fallbackInputPer1M, fallbackOutputPer1M, label }`, and the top-level `shadowBillInputPer1M` / `shadowBillOutputPer1M` are `null` unless there is an override.
+- Prices include 1h cache writes (2x input), the Haiku 5.5 tier above 100k prompt tokens and the OpenAI tier above 272k. Stripped tokens are valued in the same uncached, cache read and cache write proportions as the prompt they came from.
+- Net savings subtract `keepWarmPingUsd` and `retrievalUsd` (`read_blob` results at the rate they arrived at). `STINGYROUTE_TOOL_COST=off` also stops the retrieval count.
+- Offload savings are counted only from this version on.
 - `pace` covers the Claude 5h and 7d windows from the last `anthropic-ratelimit-unified-*` headers. It is empty after a restart until Claude answers a turn.
 - `settings.subscriptionPassthrough.autoOffloadAtUtilization` (above 0, at most 1; default `null`, off) offloads the turns named by `offloadHints.classes` and `agentTypes` once 5h utilization reaches it, even with `offloadHints.enabled` false. Turns with deferred tools (Claude Code tool search) are never offloaded. It needs `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`. The offload target may be a paid provider if your waterfall has one.
 
@@ -149,7 +152,7 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 ### Claude Code auto mode (`src/auto-mode.js`, `src/guarded-api.js`)
 
 - Protocol: [https://code.claude.com/docs/en/llm-gateway-protocol](https://code.claude.com/docs/en/llm-gateway-protocol). The `anthropic-beta` header and the `safeguards` body field travel as a pair; `safeguard_results` comes back in the final `message_delta` or at the top level.
-- A request with `safeguards`, or with `"fallback_check":1` in `metadata.user_id`, is never offloaded or translated. A fallback classifier request on the subscription is also not trimmed, given the ledger, or answered by a loop guard.
+- A request with `safeguards`, or with `"fallback_check":1` in `metadata.user_id`, is never offloaded or translated. On the subscription both go out as received: not trimmed, filtered, deduplicated or given the ledger. After a `safeguards` request, later turns of that conversation are not trimmed either, so the cached prefix stays the same. Auto-mode sessions therefore get no trimming savings. A fallback classifier request is also never answered by a loop guard.
 - On API-key `/v1/messages` it goes byte for byte to `api.anthropic.com` with the key of an enabled `anthropic` provider, under the daily cap. It needs a `claude-` model name. Without such a provider or model it gets a 400 naming the field, as do `/v1/chat/completions`, `/v1/responses` and the Codex passthrough.
 - `/v1/messages` accepts 2 MB over the normal body limit for requests carrying `safeguards`.
 - `/api/stats` totals: `safeguardRequests`, `safeguardResponses`, `fallbackCheckRequests`.
@@ -260,10 +263,11 @@ It also prints the same corpus three ways (client direct, feature off, feature o
 
 - `npm run bench -- --trace <file>` prices recorded usage, given as a JSON array, `{ "records": [...] }` or JSON lines of `{ "arm": "off", "model": "claude-sonnet-5-6", "usage": { ... }, "billedUsd": 0.01, "kind": "keep_warm_ping" }`. `usage` is the provider's own object (Anthropic or OpenAI). `arm` is `direct`, `off` or `on`; `billedUsd` and `kind` are optional. Output and thinking tokens come only from here.
 - Fixtures under `test/fixtures/phase3/` are included: JSON, or modules exporting `fixtures`. Each is `{ name, mode, turns: [{ at, lane, headers, body }] }` with `mode` one of `claude-sub`, `codex-sub`, `api-anthropic`, `api-openai`, and optional `verbatim`, `on`, `off` (settings) and `onEnv`, `offEnv` (environment).
+- `bench/phase3.js` turns the raw samples there (`m/` idle patterns, `n/` diagnostics, `o/` tool outputs) into sessions and prints them in their own table, one feature at a time. A file that cannot be read fails the run.
 
 ### Doctor port check (`src/doctor.js`)
 
-`stingyroute doctor` reports whether the configured port is free, held by a StingyRoute (by the shape of `/health`), or held by another program such as Headroom, whose proxy also defaults to 8787. It only reads, and never stops a process. `stingyroute start` prints the same message when the port is taken. Use `--port` or `PORT` to move.
+`stingyroute doctor` reports whether the configured port is free, held by a StingyRoute (by the shape of `/health`), or held by another program such as Headroom, whose proxy also defaults to 8787. It only reads, and never stops a process. `stingyroute start` prints the same message when the port is taken. Use `--port` or `PORT` to move. When the listener is a StingyRoute, its MCP schema advice is printed too.
 
 ### Cache-aware offload (`settings.cacheAwareRouting`, `src/affinity.js`)
 
@@ -337,13 +341,37 @@ Traffic is classified by the first source present:
 | `subscription` | `false` | Claude subscription passthrough. Off by default because pings spend your plan's rate limits while you send nothing, and the OAuth header stays in memory between turns. |
 | `intervalMs` | `270000` | Idle time before a ping (at most 290000). |
 | `maxPings` | `11` | Pings per idle period, about 50 minutes. |
-| `adaptiveTtl` | `true` | After a cache expires during a pause over 5 minutes, use `ttl: "1h"` for the rest of that session. 1h writes cost more. Only covers traffic switched on above. |
+| `adaptiveTtl` | `true` | After a cache expires during a pause of 5 to 60 minutes, use `ttl: "1h"` for the rest of that session. 1h writes cost more. Only covers traffic switched on above. |
 
 - A ping replays the last cache-marked request with `max_tokens: 1` and no streaming. It is billed: API-key pings count toward the daily budget and stop when the next one would pass it. A ping waits while a paid request is in flight, and a cancelled ping is charged at its estimated cost.
 - A thread stops pinging on the first HTTP or network error, a ping that reads nothing from cache, or `maxPings`. A new turn cancels the pending ping.
 - Not pinged: requests with only `1h` markers, `thinking.type: "enabled"` (a thinking budget cannot fit in 1 token), auxiliary and compaction calls.
 - While a ping is pending, that request and its auth header are held in memory (16 threads, 64 MB at most). They are never logged or written to disk.
 - `/api/stats` reports `keepWarm`, and fleet rows carry `keepWarmPings`, `keepWarmStoppedReason` and `adaptiveTtlPromotions`.
+
+### Cache lifetime advice (`src/ttl-advisor.js`)
+
+- Each cached Claude lane gets a 5m or 1h recommendation from its last idle gaps: 1h only when gaps of 5 to 60 minutes keep coming back. A 5m write costs 1.25x input and a 1h write 2x.
+- Advice only by default. `STINGYROUTE_TTL_APPLY=1` adds `ttl: "1h"` to the tools and system markers, only on a cold start, and then keeps it until the next cold start. Reading a 5m entry through a 1h marker does not extend it, so warm lanes are never switched.
+- Client 1h markers win, 1h markers stay ahead of 5m ones, and `safeguards` / `fallback_check` requests are never touched. A lane whose upgraded request gets a 400 is not upgraded again.
+- A cold resume is a turn after the entry expired that rewrote at least part of what it had cached. Its estimated extra cost is in `keepWarm.ttlAdvisor.recentColdResumes`.
+- `keepWarm.ttlAdvisor.openai` lists 12h retention advice and warnings for the Responses API. It changes no request.
+
+### Arrival filters (`src/arrival-filters.js`)
+
+`STINGYROUTE_ARRIVAL_FILTERS=1` (default off) shortens build, test, install and large record outputs in proxied requests, for clients without hooks.
+
+- Only results that answer the latest model turn are considered. The replacement is recorded per session, survives a restart, and is resent byte for byte.
+- The raw text, with secrets redacted, is saved as `blob:<id>` and the output ends with the `read_blob` hint. Record arrays are only sampled when the client has `read_blob`.
+- Left alone: failures and warnings, file reads, printed files, diffs, images, outputs under 1,500 characters, already filtered outputs, and `safeguards` / `fallback_check` requests.
+- On subscription passthrough and native Gemini, an output the regular trimmer already shortens as well is left to it.
+- Any error forwards the original.
+
+### MCP schema and tool cost diagnostics (`src/mcp-bloat.js`, `src/tool-cost.js`)
+
+- `mcp` in `/api/stats` estimates schema tokens per MCP server and tool, upfront or deferred, and counts requests whose `defer_loading` or `tool_reference` blocks were lost upstream. It also spots a session that dropped deferral after a 400 or 422. Advice only. `STINGYROUTE_MCP_DIAGNOSTICS=off` turns it off.
+- `toolCost` divides each request's list-price cost among the tool results that arrived in it, by estimated size. The parts add up to the request cost. `STINGYROUTE_TOOL_COST=off` turns it off.
+- Both are in memory, bounded, and reset on restart.
 
 ### Cheap digests (`settings.cheapDigests`, `src/digest.js`)
 

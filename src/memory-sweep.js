@@ -197,7 +197,7 @@ export function sweepWorkingMemory(messages, options = {}) {
       const original = contentToText(next[older.index].content);
       if (!original || original.startsWith("[Superseded by later identical call")) break;
       const hash = archiveBlob(original, blobDir, writeBlobs);
-      const replacement = `[Superseded by later identical call to ${older.call.name} — blob:${hash}]`;
+      const replacement = `[Superseded by later identical call to ${older.call.name}; blob:${hash}]`;
       stats.memorySweepTokensSaved += Math.max(0, estimateTokensFromText(original) - estimateTokensFromText(replacement));
       next[older.index] = replaceToolContent(next[older.index], replacement);
       stats.memorySupersededCount += 1;
@@ -242,7 +242,7 @@ export function sweepWorkingMemory(messages, options = {}) {
         if (!original || original.startsWith("[Resolved failed attempt")) return;
         const hash = archiveBlob(original, blobDir, writeBlobs);
         const preview = original.replace(/\s+/g, " ").slice(0, 100);
-        const replacement = `[Resolved failed attempt #${offset + 1}: ${preview} — blob:${hash}]`;
+        const replacement = `[Resolved failed attempt #${offset + 1}: ${preview}; blob:${hash}]`;
         stats.memorySweepTokensSaved += Math.max(0, estimateTokensFromText(original) - estimateTokensFromText(replacement));
         next[item.index] = replaceToolContent(next[item.index], replacement);
         stats.memoryErrorsCollapsedCount += 1;

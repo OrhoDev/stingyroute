@@ -398,7 +398,9 @@ export function cacheRoi(provider, usage) {
   const cachedTokens = usage.cached || 0;
   const cacheWriteTokens = usage.cacheWrite || 0;
   const cacheReadSavingsUsd = (cachedTokens * (inputRate - cachedReadRate)) / 1_000_000;
-  const cacheWritePremiumUsd = (cacheWriteTokens * (writeRate - inputRate)) / 1_000_000;
+  const hourTokens = Math.min(cacheWriteTokens, usage.cacheWrite1h || 0);
+  const hourRate = inputRate * (provider.cacheWrite1hMultiplier ?? 2);
+  const cacheWritePremiumUsd = ((cacheWriteTokens - hourTokens) * (writeRate - inputRate) + hourTokens * (hourRate - inputRate)) / 1_000_000;
   return {
     cacheReadSavingsUsd,
     cacheWritePremiumUsd,
@@ -461,8 +463,11 @@ export function estimateTokenCost(provider, usage, config) {
   const inputRate = (priced.inputCostPer1M || 0) * cliff.input;
   const cachedRate = (priced.cachedInputCostPer1M ?? priced.inputCostPer1M ?? 0) * cliff.input;
   const writeRate = inputRate * (priced.cacheWriteMultiplier ?? 1.25);
+  // A 1h write costs 2x input.
+  const hour = Math.min(parts.cacheWrite, finiteNonNeg(usage.cacheWrite1h));
+  const hourRate = inputRate * (priced.cacheWrite1hMultiplier ?? 2);
   const outputRate = (priced.outputCostPer1M || 0) * cliff.output;
-  return (parts.uncached * inputRate + parts.cached * cachedRate + parts.cacheWrite * writeRate + parts.completion * outputRate) / 1_000_000;
+  return (parts.uncached * inputRate + parts.cached * cachedRate + (parts.cacheWrite - hour) * writeRate + hour * hourRate + parts.completion * outputRate) / 1_000_000;
 }
 
 function safeCostUsd(value) {
@@ -491,7 +496,9 @@ export function computeCost(provider, usage, config) {
 function requestSavings(config, { provider, requestedModel, offloaded, rawTokens, forwardedTokens, completionTokens, costUsd, billed }) {
   const fallback = fallbackPrice(config.runtime);
   const own = pricingProvider(provider, config);
-  const ownInput = Number(own.inputCostPer1M || 0);
+  const cliff = cliffMultipliers(own, billed?.promptTokens);
+  const ownInput = Number(own.inputCostPer1M || 0) * cliff.input;
+  const ownRead = Number(own.cachedInputCostPer1M ?? own.inputCostPer1M ?? 0) * cliff.input;
   return routedSavings({
     rawTokens,
     forwardedTokens,
@@ -502,7 +509,7 @@ function requestSavings(config, { provider, requestedModel, offloaded, rawTokens
     switched: normalizeModel(requestedModel) !== normalizeModel(provider.model),
     baseline: rateCard(requestedModel, config.providers, billed?.promptTokens),
     parts: billed && { promptTokens: billed.promptTokens, cacheReadTokens: billed.cached, cacheWriteTokens: billed.cacheWrite },
-    served: { input: ownInput, output: Number(own.outputCostPer1M || 0) },
+    served: { input: ownInput, output: Number(own.outputCostPer1M || 0) * cliff.output, cacheRead: ownRead, write: ownInput * (own.cacheWriteMultiplier ?? 1.25) },
     fallback,
   });
 }
@@ -808,6 +815,7 @@ function sseToOpenAIResponse(provider, sseText, model) {
         prompt_tokens_details: { cached_tokens: state.usage.cached },
         cache_read_input_tokens: state.usage.cached,
         cache_creation_input_tokens: state.usage.cacheWrite || 0,
+        ...(state.usage.cache_creation ? { cache_creation: state.usage.cache_creation } : {}),
         anthropic_usage: true,
       },
     };
@@ -1049,6 +1057,7 @@ function fleetTurn(model, usage, billed, optimized, offloaded) {
     inputTokens: Math.max(0, (billed.promptTokens || 0) - cacheReadTokens - cacheWriteTokens),
     cacheReadTokens,
     cacheWriteTokens,
+    cacheWrite1hTokens: usage.cacheWrite1h || 0,
     outputTokens: usage.completion || 0,
     anatomy: optimized.prefixAnatomy,
     offloaded,
@@ -1670,8 +1679,9 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const costSource = resolved.costSource;
       const shadow = requestShadow(config, requestedModel, rawEstimate, billed);
       const shadowUsd = shadow.usd;
-      const roi = cacheRoi(provider, usage);
-      const cliff = cliffMultipliers(provider, optimized.forwardedTokens);
+      const priced = pricingProvider(provider, config);
+      const roi = cacheRoi(priced, usage);
+      const cliff = cliffMultipliers(priced, billed.promptTokens || optimized.forwardedTokens);
       recordFleetTurn(fleet, fleetTurn(provider.model, usage, billed, optimized, offloaded));
       // The vision sidecar is an internal call, not a reply anyone asked for.
       if (!sidecar) {
@@ -1889,8 +1899,9 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   const costSource = resolved.costSource;
   const shadow = requestShadow(config, result.requestedModel, result.rawEstimate, billed);
   const shadowUsd = shadow.usd;
-  const roi = cacheRoi(result.provider, parsed);
-  const cliff = cliffMultipliers(result.provider, result.optimized.forwardedTokens);
+  const priced = pricingProvider(result.provider, config);
+  const roi = cacheRoi(priced, parsed);
+  const cliff = cliffMultipliers(priced, billed.promptTokens || result.optimized.forwardedTokens);
   recordFleetTurn(result.fleet, fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded));
   const meter = createSplitMeter();
   if (result.provider.dialect === "gemini") {

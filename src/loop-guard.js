@@ -4,7 +4,7 @@ import { sortKeysDeep } from "./optimizer.js";
 export const BLOCKED_PREFIX = "BLOCKED: Loop detected";
 
 export function blockedMessage(count) {
-  return `BLOCKED: Loop detected — repeated the same tool call ${count} times with identical arguments. Change approach or stop.`;
+  return `BLOCKED: Loop detected: repeated the same tool call ${count} times with identical arguments. Change approach or stop.`;
 }
 
 function canonicalArgs(raw) {

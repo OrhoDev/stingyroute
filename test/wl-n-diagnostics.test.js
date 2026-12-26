@@ -360,8 +360,9 @@ describe("workload N dashboard", () => {
     recordOutputTurn(totals, who(evil), { model: "m", outputTokens: 10, meter });
     observeRequest({ headers: {}, client: { model: "m", tools: [{ name: `mcp__${evil}__x` }], messages: [{ role: "user", content: "a" }] } }, 200);
     recordToolTurn(who("s"), { model: "claude-sonnet-5-6", inputTokens: 10 }, {}, { messages: [{ role: "assistant", tool_calls: [{ id: "c", function: { name: evil } }] }, { role: "tool", tool_call_id: "c", content: "x" }] });
-    render({ output: outputStats(totals), mcp: mcpStats(), toolCost: toolCostStats() });
-    for (const id of ["thinkingRows", "mcpServers", "mcpTools", "toolNames", "toolCalls"]) assert.ok(byId.get(id).textContent.includes("<img"), id);
+    const ttlAdvisor = { lanes: [{ session: evil, agentId: evil, advice: "1h", reason: "x" }], recentColdResumes: [{ session: "s", model: evil, note: evil }], openai: { warnings: [{ model: evil, note: "n" }] } };
+    render({ output: outputStats(totals), mcp: mcpStats(), toolCost: toolCostStats(), keepWarm: { ttlAdvisor } });
+    for (const id of ["thinkingRows", "mcpServers", "mcpTools", "toolNames", "toolCalls", "ttlLanes", "ttlResumes", "ttlOpenai", "ttlLine"]) assert.ok(byId.get(id).textContent.includes("<img"), id);
     assert.match(byId.get("thinkingRows").textContent, /unavailable/);
     assert.match(byId.get("thinkingRows").textContent, /exact/);
     render({});

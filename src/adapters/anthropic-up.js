@@ -337,6 +337,7 @@ export function anthropicToOpenAI(anthropic, model) {
       prompt_tokens_details: { cached_tokens: cached },
       cache_read_input_tokens: cached,
       cache_creation_input_tokens: cacheWrite,
+      ...(usage.cache_creation ? { cache_creation: usage.cache_creation } : {}),
       anthropic_usage: true,
     },
   };
@@ -391,6 +392,7 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
       completion_tokens: 0,
       cached: event.message?.usage?.cache_read_input_tokens || 0,
       cacheWrite: event.message?.usage?.cache_creation_input_tokens || 0,
+      cache_creation: event.message?.usage?.cache_creation,
       anthropic_usage: true,
     };
     return {
@@ -463,6 +465,7 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
     if (event.usage?.input_tokens != null) state.usage.prompt_tokens = event.usage.input_tokens;
     if (event.usage?.cache_read_input_tokens != null) state.usage.cached = event.usage.cache_read_input_tokens;
     if (event.usage?.cache_creation_input_tokens != null) state.usage.cacheWrite = event.usage.cache_creation_input_tokens;
+    if (event.usage?.cache_creation != null) state.usage.cache_creation = event.usage.cache_creation;
     state.usage.completion_tokens = event.usage?.output_tokens || state.usage.completion_tokens;
     const reason = event.delta?.stop_reason === "tool_use" ? "tool_calls" : event.delta?.stop_reason === "max_tokens" ? "length" : "stop";
     return {
@@ -478,6 +481,7 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
         prompt_tokens_details: { cached_tokens: state.usage.cached },
         cache_read_input_tokens: state.usage.cached,
         cache_creation_input_tokens: state.usage.cacheWrite || 0,
+        ...(state.usage.cache_creation ? { cache_creation: state.usage.cache_creation } : {}),
         anthropic_usage: true,
       },
     };

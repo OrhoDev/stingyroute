@@ -210,6 +210,19 @@ function canReadBlobs(body, headers) {
   return settled || hasReadBlob(Array.isArray(body.tools) ? body.tools.filter((tool) => tool?.defer_loading !== true) : []);
 }
 
+// Requests with `safeguards` go out as received, because the server reviews what they carry. Later turns of the same
+// lane do too, so its cached prefix does not switch between a trimmed and a full history.
+const verbatimLanes = new Set();
+const VERBATIM_MAX = 1000;
+
+function verbatimLane(lane, body) {
+  if (!carriesSafeguards(body)) return verbatimLanes.has(lane);
+  verbatimLanes.delete(lane);
+  verbatimLanes.add(lane);
+  if (verbatimLanes.size > VERBATIM_MAX) verbatimLanes.delete(verbatimLanes.values().next().value);
+  return true;
+}
+
 function trimBody(body, headers, config) {
   const settings = config.settings || {};
   const compression = settings.passthroughCompression || "light";
@@ -236,8 +249,8 @@ function record(config, model, usage, meter, tokensStripped, { req, body, at } =
   const cacheWrite = usage.cache_creation_input_tokens || 0;
   const output = usage.output_tokens || 0;
   const name = redactLogText(model || "").slice(0, 200);
-  recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
-  recordOutput(loadState(), body ? fleetIdentity(req.headers, body) : null, { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, meter }, config);
+  recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
+  recordOutput(loadState(), body ? fleetIdentity(req.headers, body) : null, { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, cacheWrite1hTokens: usage.cache_creation?.ephemeral_1h_input_tokens || 0, outputTokens: output, meter }, config);
   if (body) {
     recordHintTurn(hintHeaders(req), { tokens: input + cacheRead + cacheWrite + output }, at);
     recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
@@ -350,11 +363,13 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       res.end(payload);
       return;
     }
+    // The steps below still see the request, so each remembers to leave this conversation alone.
+    const verbatim = verbatimLane(lane, parsed);
     const seen = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime?.blobSpilloverDir || path.join(process.cwd(), "blobs") });
-    const arrived = filterArrivals(seen, { headers: req.headers, blobDir: config.runtime?.blobSpilloverDir });
-    let trimmed = trimBody(arrived.body, req.headers, config);
-    trimmed = { ...trimmed, tokensStripped: (trimmed.tokensStripped || 0) + arrived.savedTokens };
-    if (lineDedupAllowed(parsed, lane, config.settings)) {
+    const arrived = filterArrivals(seen, { headers: req.headers, blobDir: config.runtime?.blobSpilloverDir, trimCompression: config.settings?.passthroughCompression || "light" });
+    let trimmed = verbatim ? { body: parsed, tokensStripped: 0 } : trimBody(arrived.body, req.headers, config);
+    if (!verbatim) trimmed = { ...trimmed, tokensStripped: (trimmed.tokensStripped || 0) + arrived.savedTokens };
+    if (lineDedupAllowed(parsed, lane, config.settings) && !verbatim) {
       const deduped = dedupToolLines(trimmed.body);
       if (deduped !== trimmed.body) {
         const saved = estimateTextTokens(trimmed.body) - estimateTextTokens(deduped);
@@ -371,7 +386,7 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
         recordCacheBooster(loadState(), "anthropicSystemSplit");
       }
     }
-    const noted = injectLedger(sent, ledger, { enabled: config.settings?.sessionLedgerInject === true });
+    const noted = injectLedger(sent, ledger, { enabled: config.settings?.sessionLedgerInject === true && !verbatim });
     if (noted !== sent) {
       const text = spliceJson(payload.toString("utf8"), sent, noted);
       if (text != null) [payload, sent] = [text, noted];

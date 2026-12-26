@@ -11,6 +11,7 @@ import { guardedReason } from "./auto-mode.js";
 import { createTtlAdvisor } from "./ttl-advisor.js";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
+const HOUR_MS = 60 * 60 * 1000;
 const PING_TIMEOUT_MS = 30_000;
 // How soon to look again when a ping has to wait for a paid request to finish.
 const BUSY_RETRY_MS = 5000;
@@ -334,7 +335,8 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
         const fingerprint = config.adaptiveTtl ? prefixFingerprint("claude-sub", sent) : null;
         const hourOnly = found.every((marker) => marker.ttl === "1h");
         if (fingerprint && last?.fingerprint && !lane.promoted && !lane.promotionBlocked && !hourOnly
-          && startedAt - last.at > ttlMs && write > 0 && last.cached - read >= MIN_LOST_TOKENS && samePrefix(last.fingerprint, fingerprint)) {
+          // Past an hour the 1h entry would have expired too, so that pause is no reason to pay for one.
+          && startedAt - last.at > ttlMs && startedAt - last.at <= HOUR_MS && write > 0 && last.cached - read >= MIN_LOST_TOKENS && samePrefix(last.fingerprint, fingerprint)) {
           lane.promoted = true;
           lane.promotions += 1;
           totals.adaptiveTtlPromotions += 1;

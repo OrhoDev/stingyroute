@@ -97,7 +97,7 @@ describe("applying TTLs", () => {
     const { turn } = driver();
     turn(0);
     turn(10);
-    turn(10);
+    turn(10, { reply: usage(0, 5000, true) });
     // 30 minutes is past a 5m entry but inside the 1h one, so this is still a warm hit.
     const next = turn(30, { reply: usage(5000, 100, true) });
     assert.equal(next.cold, false);

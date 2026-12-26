@@ -440,8 +440,11 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
       </ul>
 
       <h3>Adaptive 1h TTL</h3>
-      <p>If a session sits idle for more than 5 minutes and then has to rewrite a prefix that had not changed, later turns in that session ask for <code>ttl: "1h"</code>. 1h cache writes cost more than 5m writes. <code>adaptiveTtl</code> is on by default but does nothing until one of the two switches above covers the traffic.</p>
+      <p>If a session sits idle for more than 5 minutes and then has to rewrite a prefix that had not changed, later turns in that session ask for <code>ttl: "1h"</code>. A pause over 60 minutes does not count, because a 1h entry would have expired too. 1h cache writes cost more than 5m writes. <code>adaptiveTtl</code> is on by default but does nothing until one of the two switches above covers the traffic.</p>
       <p><code>/api/stats</code> reports ping counts, stop reasons, and TTL promotions under <code>keepWarm</code>.</p>
+
+      <h3 id="cache-lifetime">Cache lifetime advice</h3>
+      <p>The dashboard sorts each cached Claude session by how long it pauses. Sessions that keep pausing 5 to 60 minutes are cheaper on a 1h cache, and the rest on 5m. It also lists cold resumes: turns that rewrote the cache after a pause, with an estimate of the extra cost. This is advice only. Set <code>STINGYROUTE_TTL_APPLY=1</code> to apply it to tools and system prompt markers when a session next writes a cold cache. A warm cache is never changed, because Anthropic does not extend a 5m entry to 1h on a read. Your own 1h markers and auto-mode requests are left alone.</p>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
 
@@ -509,7 +512,7 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
       </ul>
 
       <h3>Local dashboard</h3>
-      <p>The dashboard at <code>http://127.0.0.1:8787/</code> shows savings, paid spend, tokens, free and cache rates, the provider waterfall, and a request feed. <code>stingyroute stats</code> prints the ledger in the terminal. Its <strong>USD Saved</strong> figure compares against the Shadow Bill, which prices the original unoptimized request at the configured baseline <code>SHADOW_BILL_INPUT_PER_1M</code> / <code>SHADOW_BILL_OUTPUT_PER_1M</code> (defaults $0.50 input and $2.00 output per 1M tokens). That baseline is a placeholder comparison yardstick, not any model's list price, so treat dollar figures derived from it as estimates. The dashboard uses it only for models with no known price.</p>
+      <p>The dashboard at <code>http://127.0.0.1:8787/</code> shows savings, paid spend, tokens, free and cache rates, the provider waterfall, and a request feed. <code>stingyroute stats</code> prints the ledger in the terminal. Its <strong>USD Saved</strong> figure compares against the Shadow Bill, which prices the original unoptimized request at the requested model's list price. A model with no known price is estimated at <code>SHADOW_BILL_INPUT_PER_1M</code> / <code>SHADOW_BILL_OUTPUT_PER_1M</code> (defaults $0.50 input and $2.00 output per 1M tokens), a placeholder that is not any model's price. If you set these to other values, they apply to every model. <code>/api/stats</code> says which case applies in <code>shadowBillBasis</code>.</p>
       <h3 id="dashboard-views">Savings, pace, prefix tax, and agents</h3>
       <ul>
         <li><strong>Models</strong> lists each model used, free routes first: requests, tokens in and out, cost, and how close the route is to its limit. Switch between today (UTC) and all time. Counting starts when you update to this version.</li>
@@ -518,6 +521,8 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
         <li><strong>Auto-offload</strong> is optional. Set <code>subscriptionPassthrough.autoOffloadAtUtilization</code> (for example <code>0.8</code>) to start offloading the listed side turns once the 5h window passes that share, even with the offload toggle off. It needs <code>CLAUDE_CODE_GATEWAY_HINT_HEADERS=1</code>. The offload target may be a paid provider if your waterfall has one.</li>
         <li><strong>Fixed prompt overhead</strong>, under Details, shows what every turn carries before you type: tools grouped by MCP server, and prompt sections such as CLAUDE.md and the skills catalog. Token counts are estimates, and the cost is cache reads at API list price.</li>
         <li><strong>Sessions and agents</strong>, under Details, is the subagent leaderboard: requests, input, cache read and write, output, and offloaded turns per session and agent, most recently seen first, up to 50 rows.</li>
+        <li><strong>MCP tool schemas</strong>, in the same place, shows which MCP tools were sent upfront and which were deferred, and warns when a provider dropped deferral or a session fell back after a 400 or 422. Nothing is changed for you. <code>stingyroute doctor</code> prints the same advice. <code>STINGYROUTE_MCP_DIAGNOSTICS=off</code> turns it off.</li>
+        <li><strong>Cost by tool call</strong> splits each request's estimated cost among the tool results that arrived in it. The parts add up to the request cost. <code>STINGYROUTE_TOOL_COST=off</code> turns it off.</li>
       </ul>
       <p>The session and prefix views are held in memory, reset on restart, and never change a request. If subagents lose their cache after idle gaps, the dashboard suggests a 1h subagent cache TTL.</p>
       <p>The <strong>Subscriptions</strong> section has one-click toggles for Claude Sub, Codex Sub, and Offload Explore &amp; Aux. It counts subscription turns, offloaded turns, and trimmed tokens, and shows the cache hit rate: cache read / (cache read + cache write + uncached input). It warns when that rate stays below 50% after a few subscription or paid turns. When Anthropic sends <code>anthropic-ratelimit-unified-*</code> headers, the latest plan utilization appears too. That reading is kept in memory and clears on restart.</p>
@@ -587,15 +592,16 @@ requires_openai_auth = true</code></pre>
         <table>
           <thead><tr><th>Replay mode</th><th>Input cost</th></tr></thead>
           <tbody>
-            <tr><td>Client direct, no proxy</td><td>$0.2651</td></tr>
-            <tr><td>Through StingyRoute, split caching and line dedup off</td><td>$0.2160</td></tr>
-            <tr><td>Through StingyRoute, default settings (line dedup off)</td><td>$0.1935</td></tr>
-            <tr><td>Through StingyRoute, split caching + line dedup</td><td>$0.1565</td></tr>
+            <tr><td>Client direct, no proxy</td><td>$0.2454</td></tr>
+            <tr><td>Through StingyRoute, split caching and line dedup off</td><td>$0.1969</td></tr>
+            <tr><td>Through StingyRoute, default settings (line dedup off)</td><td>$0.1744</td></tr>
+            <tr><td>Through StingyRoute, split caching + line dedup</td><td>$0.1423</td></tr>
           </tbody>
         </table>
       </div>
-      <p>That is <strong>27.5% lower input cost than the same replay with split caching and line dedup off</strong>, and up to 60.4% on the <code>api-agent-fleet</code> fixture. The <code>safeguards-passthrough</code> fixture shows 0.0% change, meaning those requests were forwarded byte-identical. Line dedup is off by default, so the 27.5% figure needs it turned on.</p>
-      <p>The bench also reports uncached input, cache read and cache write tokens, counts unexpected prefix changes (target 0), and subtracts <code>read_blob</code> retrieval tokens and keep-warm ping cost. <code>npm run bench -- --trace &lt;file&gt;</code> prices recorded provider usage. Output and thinking tokens are only reported from a trace. The corpus name <code>gpt-6</code> is a placeholder priced at an assumed $2 input and $0.20 cached per 1M.</p>
+      <p>That is <strong>27.7% lower input cost than the same replay with split caching and line dedup off</strong>, and up to 60.4% on the <code>api-agent-fleet</code> fixture. The <code>safeguards-passthrough</code> fixture shows 0.0% change, meaning those requests were forwarded byte-identical. Line dedup is off by default, so the 27.7% figure needs it turned on.</p>
+      <p>The bench also reports uncached input, cache read and cache write tokens, counts unexpected prefix changes (target 0), and subtracts <code>read_blob</code> retrieval tokens and keep-warm ping cost. <code>npm run bench -- --trace &lt;file&gt;</code> prices recorded provider usage. Output and thinking tokens are only reported from a trace. The OpenAI-format fixtures are priced as <code>gpt-6.1-terra</code>.</p>
+      <p>Newer opt-in features are replayed one at a time on 33 further small synthetic fixtures, outside the table above. <code>STINGYROUTE_TTL_APPLY=1</code> took the cache-lifetime sessions from $0.3309 to $0.2589 (21.8% lower), and <code>STINGYROUTE_ARRIVAL_FILTERS=1</code> took the build, test and record sessions from $0.2527 to $0.2408 (4.7% lower), after paying for two <code>read_blob</code> retrievals.</p>
       <p>This is a <strong>fixture replay of input cost</strong>, priced at list rates. It is not a live provider bill, it does not measure output tokens, and real sessions will vary. Dollar figures on the dashboard are estimates at API list price, not an invoice. Live provider-bill runs have not been published yet.</p>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>

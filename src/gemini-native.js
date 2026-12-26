@@ -10,7 +10,7 @@ import { admitAgent, conversationLane, laneFor, sendStop } from "./agent-guard.j
 import { checkHistoryLoop } from "./loop-guard.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { runtimeIdentity } from "./runtimes.js";
-import { applyCooldown, budgetOnlyHeld, computeShadow, effectiveRoutingMode, headerHasFlag, isForwardedModelFree, quotaKey, resolveAgent, resolveCost, shouldFailover, skipReason } from "./router.js";
+import { applyCooldown, budgetOnlyHeld, effectiveRoutingMode, headerHasFlag, isForwardedModelFree, quotaKey, resolveAgent, resolveCost, shouldFailover, skipReason } from "./router.js";
 import { loadState, recordCompletion, recordLoopBlock, recordOutput, recordRequestStart, reserveBudget } from "./state.js";
 import { NO_READ_BLOB_MAX_CHARS, clientHeaders, relay, spliceJson } from "./passthrough-common.js";
 import { fleetIdentity, recordFleetTurn } from "./fleet.js";
@@ -18,7 +18,7 @@ import { noteWake } from "./wake.js";
 import { filterArrivals } from "./arrival-filters.js";
 import { createSplitMeter } from "./output-waste.js";
 import { noteClientRequest } from "./mcp-bloat.js";
-import { priceFor } from "./pricing.js";
+import { priceFor, shadowFor } from "./pricing.js";
 import { redactLogText, redactSecrets } from "./redact.js";
 
 const ROUTE = /^\/v1beta\/models\/([^/]+):(generateContent|streamGenerateContent|countTokens)$/;
@@ -274,7 +274,7 @@ export async function handleGemini(req, res, config, route, { readBodyBytes, fin
   }
   noteWake(headers, body, config.settings, { model: route.model });
 
-  let trimmed = filterArrivals(body, { headers, blobDir: config.runtime?.blobSpilloverDir }).body;
+  let trimmed = filterArrivals(body, { headers, blobDir: config.runtime?.blobSpilloverDir, trimCompression: config.settings?.passthroughCompression || "light" }).body;
   try {
     trimmed = trimTools(trimmed, config);
   } catch (err) {
@@ -356,7 +356,7 @@ async function attempt(req, res, config, turn) {
       // The last usageMetadata wins.
       pickUsage: (event) => [event].flat().map((item) => item?.usageMetadata),
       observe: (event) => [event].flat().forEach((item) => meter.observe(openaiShape(item))),
-      onDone: (usage) => record(config, { state, provider, profileName, agent, routingMode, headers, body, estimatedTokens, skipped, failovers, meter }, usage),
+      onDone: (usage) => record(config, { state, provider, requestedModel: route.model, profileName, agent, routingMode, headers, body, estimatedTokens, skipped, failovers, meter }, usage),
       onUnreachable: (err) => {
         if (next) return;
         if (!last && !res.headersSent && !res.destroyed) next = "error";
@@ -386,7 +386,7 @@ function openaiShape(payload) {
 }
 
 function record(config, turn, reported) {
-  const { state, provider, profileName, agent, routingMode, headers, body, estimatedTokens, skipped, failovers, meter } = turn;
+  const { state, provider, requestedModel, profileName, agent, routingMode, headers, body, estimatedTokens, skipped, failovers, meter } = turn;
   const cached = reported.cachedContentTokenCount || 0;
   const prompt = (reported.promptTokenCount || 0) + (reported.toolUsePromptTokenCount || 0) || estimatedTokens;
   const completion = (reported.candidatesTokenCount || 0) + (reported.thoughtsTokenCount || 0);
@@ -401,9 +401,10 @@ function record(config, turn, reported) {
   const sizes = { model: redactLogText(provider.model), inputTokens: Math.max(0, prompt - cached), cacheReadTokens: cached, cacheWriteTokens: 0, outputTokens: completion };
   recordFleetTurn(fleet, sizes);
   recordOutput(state, fleet, { ...sizes, isFree: Boolean(provider.isFree), meter }, config);
+  const shadow = shadowFor({ runtime: config.runtime, providers: config.providers, model: requestedModel, rawTokens: prompt + stripped, promptTokens: prompt, cacheReadTokens: cached, outputTokens: completion });
   recordCompletion(state, {
     isFree: Boolean(provider.isFree), cachedTokens: cached, rawTokens: prompt + stripped, forwardedTokens: prompt, promptTokens: prompt, completionTokens: completion,
-    costUsd, costSource, shadowUsd: computeShadow(config.runtime, prompt, completion), agent, profile: profileName, provider: provider.id,
+    costUsd, costSource, shadowUsd: shadow.usd, shadowBasis: shadow.basis, agent, profile: profileName, provider: provider.id,
     model: redactLogText(provider.model), route: [...failovers.map((row) => row.id), provider.id], failovers, routingMode, routeType: "gemini-native", skipReasons: skipped,
   });
   console.log(redactLogText(`[${agent}/${profileName}] ${provider.id}/${provider.model} | in:${prompt}(cached:${cached}) out:${completion} | gemini`));

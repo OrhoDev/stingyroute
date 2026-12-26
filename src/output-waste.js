@@ -166,6 +166,7 @@ export function recordOutputTurn(totals, identity, turn, { providers, fallback }
     inputTokens: count(turn.inputTokens),
     cacheReadTokens: count(turn.cacheReadTokens),
     cacheWriteTokens: count(turn.cacheWriteTokens),
+    cacheWrite1hTokens: count(turn.cacheWrite1hTokens),
     outputTokens: count(turn.outputTokens),
   };
   // A reply without usage says nothing.

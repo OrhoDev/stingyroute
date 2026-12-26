@@ -22,6 +22,7 @@ import { loadState, flushStateSync, cacheMetrics, acquireStateLock, releaseState
 import { listenProxy } from "../src/server.js";
 import { findCloudflared, startTunnel, stopTunnel, cloudflaredInstallHelp } from "../src/tunnel.js";
 import { checkPort, runDoctor } from "../src/doctor.js";
+import { shadowBasis } from "../src/pricing.js";
 import { runtimeSnippets } from "../src/runtime-setup.js";
 import { runSync } from "../src/sync.js";
 import { runAddWizard, runModelsCommand } from "../src/add-provider.js";
@@ -149,8 +150,9 @@ async function cmdInit() {
     "HOST=127.0.0.1",
     `PROXY_API_KEY=${proxyKey}`,
     "DAILY_BUDGET_DEFAULT=0.50",
-    "SHADOW_BILL_INPUT_PER_1M=0.50",
-    "SHADOW_BILL_OUTPUT_PER_1M=2.00",
+    "# Set both to price the Shadow Bill at one flat rate instead of each model's list price.",
+    "# SHADOW_BILL_INPUT_PER_1M=0.50",
+    "# SHADOW_BILL_OUTPUT_PER_1M=2.00",
     "BLOB_SPILLOVER_DIR=",
     ...Object.entries(keys).map(([k, v]) => `${k}=${v}`),
     "",
@@ -263,12 +265,10 @@ function formatRate(rate) {
 
 function cmdStats(args) {
   loadDotEnv(process.cwd(), Boolean(args.local));
-  let shadowIn = 0.5;
-  let shadowOut = 2;
+  let runtime = {};
   try {
     const config = loadConfig({ local: Boolean(args.local) });
-    shadowIn = config.runtime.shadowBillInputPer1M;
-    shadowOut = config.runtime.shadowBillOutputPer1M;
+    runtime = config.runtime;
   } catch {
     // Stats can still print the ledger if providers.json is missing.
   }
@@ -294,7 +294,7 @@ function cmdStats(args) {
   console.log(`${pad("Reported Cost", 28)} ${formatUsd(t.reportedCostUsd)}`);
   console.log(`${pad("Estimated Cost", 28)} ${formatUsd(t.estimatedCostUsd)}`);
   console.log(`${pad("Shadow Bill", 28)} ${formatUsd(t.shadowBillUsd)}`);
-  console.log(`${pad("USD Saved", 28)} ${formatUsd(saved)} vs $${Number(shadowIn).toFixed(2)}/$${Number(shadowOut).toFixed(2)} per 1M`);
+  console.log(`${pad("USD Saved", 28)} ${formatUsd(saved)} vs the Shadow Bill (${shadowBasis(runtime).label})`);
   console.log(`${pad("Log Noise Tokens", 28)} ${t.logNoiseStrippedTokens || 0}`);
   console.log(`${pad("Tail Dedup Text", 28)} ${t.tailDedupTextTokens || 0}`);
   console.log(`${pad("Tail Dedup Images", 28)} ${t.tailDedupImagesCount || 0}`);

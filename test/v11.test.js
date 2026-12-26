@@ -77,9 +77,9 @@ describe("v1.1 savings pack", () => {
       { blobSpilloverDir: blobDir },
     );
     assert.equal(first.body.messages[1].content, payload);
-    assert.match(first.body.messages[3].content, /\[Unchanged from earlier turn #1 — sha256:[0-9a-f]{12}\]/);
+    assert.match(first.body.messages[3].content, /\[Unchanged from earlier turn #1; sha256:[0-9a-f]{12}\]/);
     assert.equal(first.body.messages[2].content[0].image_url.url, image);
-    assert.match(first.body.messages[4].content[0].text, /\[Same image as earlier turn #2, unchanged — sha256:[0-9a-f]{12}\]/);
+    assert.match(first.body.messages[4].content[0].text, /\[Same image as earlier turn #2, unchanged; sha256:[0-9a-f]{12}\]/);
 
     const stubbed = optimizeRequest(
       {
@@ -95,7 +95,7 @@ describe("v1.1 savings pack", () => {
       { blobSpilloverDir: blobDir },
     );
     assert.equal(stubbed.body.messages[0].content, payload);
-    assert.match(stubbed.body.messages[2].content, /\[Unchanged from earlier turn #0 — sha256:[0-9a-f]{12}\]/);
+    assert.match(stubbed.body.messages[2].content, /\[Unchanged from earlier turn #0; sha256:[0-9a-f]{12}\]/);
 
     const far = [{ role: "tool", content: payload }];
     for (let i = 0; i < 17; i += 1) far.push({ role: "user", content: "pad-" + i });

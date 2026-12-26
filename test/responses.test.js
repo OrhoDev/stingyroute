@@ -615,7 +615,7 @@ describe("responses frontend", () => {
     assert.equal(events.at(-1).event, "response.incomplete");
     assert.equal(events.at(-1).data.response.status, "incomplete");
     const converted = chatResponseToResponses({
-      choices: [{ message: { role: "assistant", content: "BLOCKED: Loop detected — stop." }, finish_reason: "stop" }],
+      choices: [{ message: { role: "assistant", content: "BLOCKED: Loop detected: stop." }, finish_reason: "stop" }],
       usage: { prompt_tokens: 0, completion_tokens: 0 },
     }, "auto");
     assert.match(converted.output[0].content[0].text, /BLOCKED: Loop detected/);

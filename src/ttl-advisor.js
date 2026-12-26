@@ -98,7 +98,7 @@ export function createTtlAdvisor({ now = Date.now, env = process.env, log = cons
   function laneFor(key, identity, mode) {
     const lane = lanes.get(key) || {
       mode, session: identity.session, agentId: identity.agentId, model: "", hasTools: false, generation: 0,
-      lastAt: 0, touchedAt: 0, entryTtlMs: TTL_5M_MS, cached: 0, held: "5m", advice: { ttl: "5m", reason: "no_history" },
+      lastAt: 0, touchedAt: 0, entryTtlMs: TTL_5M_MS, shortTtlMs: TTL_5M_MS, cached: 0, held: "5m", advice: { ttl: "5m", reason: "no_history" },
       gaps: [], blocked: false, turns: 0, cacheReadTokens: 0, cacheWriteTokens: 0, write5mTokens: 0, write1hTokens: 0,
     };
     lanes.delete(key);
@@ -107,8 +107,8 @@ export function createTtlAdvisor({ now = Date.now, env = process.env, log = cons
     return lane;
   }
 
-  function reportColdResume(lane, { model, idleMs, lost, share1h }) {
-    const card = rateCard(model);
+  function reportColdResume(lane, { model, idleMs, lost, share1h, promptTokens }) {
+    const card = rateCard(model, undefined, promptTokens);
     const flat = fallbackPrice();
     const price = card || { input: flat.input, cacheRead: flat.cacheRead, write5m: flat.input * 1.25, write1h: flat.input * 2 };
     const write = (price.write5m ?? price.input) * (1 - share1h) + (price.write1h ?? price.input) * share1h;
@@ -139,7 +139,14 @@ export function createTtlAdvisor({ now = Date.now, env = process.env, log = cons
     lane.advice = classifyLane(gaps, { subagent, scheduled: scheduledLane(headers) });
     if (cold) lane.held = lane.advice.ttl;
     const held = lane.held;
+    const idleMs = startedAt - lane.touchedAt;
+    const resumed = Boolean(lane.lastAt) && lane.model === model;
     let applied = false;
+    // Auto-mode requests on the API-key route never report back here, but they do keep the lane's cache alive.
+    if (guardedReason(body) === "safeguards") {
+      if (cold) lane.entryTtlMs = lane.shortTtlMs = TTL_5M_MS;
+      Object.assign(lane, { gaps, model, hasTools, lastAt: startedAt, touchedAt: startedAt });
+    }
 
     return {
       cold,
@@ -163,12 +170,11 @@ export function createTtlAdvisor({ now = Date.now, env = process.env, log = cons
         const write = usage?.cache_creation_input_tokens || 0;
         const write5m = usage?.cache_creation?.ephemeral_5m_input_tokens || 0;
         const write1h = usage?.cache_creation?.ephemeral_1h_input_tokens || 0;
-        const idleMs = startedAt - lane.touchedAt;
-        // A changed model or a shrunk history also rewrites, so only an idle lane of the same model counts.
-        if (lane.lastAt && lane.model === model && idleMs >= TTL_5M_MS) {
+        // A changed model or a shrunk history also rewrites, so only an expired lane of the same model counts.
+        if (resumed && idleMs >= lane.shortTtlMs) {
           const lost = Math.min(write, Math.max(0, lane.cached - read));
           if (lost >= MIN_LOST_TOKENS) {
-            reportColdResume(lane, { model, idleMs, lost, share1h: write1h ? write1h / (write1h + write5m) : 0 });
+            reportColdResume(lane, { model, idleMs, lost, share1h: write1h ? write1h / (write1h + write5m) : 0, promptTokens: read + write + (usage?.input_tokens || 0) });
           }
         }
         lane.gaps = gaps;
@@ -176,7 +182,11 @@ export function createTtlAdvisor({ now = Date.now, env = process.env, log = cons
         lane.hasTools = hasTools;
         lane.lastAt = startedAt;
         lane.touchedAt = startedAt;
-        lane.entryTtlMs = write1h || found.some((marker) => marker.ttl === "1h") ? TTL_1H_MS : TTL_5M_MS;
+        // A 1h marker only counts when the entry was written with it. On a warm hit a 5m entry stays 5m.
+        const hourWritten = usage?.cache_creation ? write1h > 0 : write > 0;
+        const hour = found.some((marker) => marker.ttl === "1h") && (cold ? hourWritten : lane.entryTtlMs === TTL_1H_MS);
+        lane.entryTtlMs = hour ? TTL_1H_MS : TTL_5M_MS;
+        lane.shortTtlMs = hour && found.every((marker) => marker.ttl === "1h") ? TTL_1H_MS : TTL_5M_MS;
         lane.cached = read + write;
         lane.turns += 1;
         lane.cacheReadTokens += read;

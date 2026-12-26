@@ -1,6 +1,8 @@
 // Synthetic, anonymized agent sessions. No captured traffic: every string is generated here, deterministically.
 // A turn is { at (seconds), headers, body (the exact text the client sends), lane, compacted }.
 
+import { OPENAI_MODEL } from "./harness.js";
+
 const BETA = "oauth-2025-04-20,context-1m-2025-08-07";
 const MODEL = "claude-sonnet-5-6";
 const EPHEMERAL = { type: "ephemeral" };
@@ -11,7 +13,7 @@ const GUIDE = lines(120, (i) => `Rule ${i + 1}: when editing module ${i % 17}, k
 const ATTRIBUTION = "x-anthropic-billing-header: cc_version=2.1.350; cc_entrypoint=cli;";
 const environment = (run) => `# Environment\nWorking directory: /work/repo-${run}\nToday's date: 2026-12-${10 + run}\ngitStatus: ${run} files changed`;
 
-const TOOLS = [
+export const TOOLS = [
   { name: "Bash", description: "Run a shell command and return its output.", input_schema: { type: "object", properties: { command: { type: "string" } } } },
   { name: "Read", description: "Read a file from disk.", input_schema: { type: "object", properties: { file_path: { type: "string" } } } },
 ];
@@ -39,7 +41,7 @@ function history(prompt, steps, tag) {
   return out;
 }
 
-const claudeHeaders = (session, extra = {}) => ({
+export const claudeHeaders = (session, extra = {}) => ({
   authorization: "Bearer sk-ant-oat01-BENCH-TOKEN",
   "anthropic-beta": BETA,
   "anthropic-version": "2023-06-01",
@@ -49,7 +51,7 @@ const claudeHeaders = (session, extra = {}) => ({
 });
 
 // Claude Code marks the system prompt and the newest message.
-function claudeBody({ system, messages, model = MODEL, extra = {} }) {
+export function claudeBody({ system, messages, model = MODEL, extra = {} }) {
   const marked = messages.map((msg, i) => {
     if (i !== messages.length - 1) return msg;
     const content = typeof msg.content === "string" ? [{ type: "text", text: msg.content }] : msg.content.slice();
@@ -59,7 +61,7 @@ function claudeBody({ system, messages, model = MODEL, extra = {} }) {
   return JSON.stringify({ model, max_tokens: 4096, stream: true, system, tools: TOOLS, messages: marked, ...extra });
 }
 
-const claudeSystem = (run) => [
+export const claudeSystem = (run) => [
   { type: "text", text: ATTRIBUTION },
   { type: "text", text: GUIDE, cache_control: EPHEMERAL },
   { type: "text", text: environment(run), cache_control: EPHEMERAL },
@@ -138,7 +140,7 @@ export function apiOpenAiFixtures() {
       messages.push({ role: "assistant", content: null, tool_calls: [{ id, type: "function", function: { name: "Bash", arguments: JSON.stringify({ command: `npm test -- --attempt ${step}` }) } }] });
       messages.push({ role: "tool", tool_call_id: id, content: testRun(step) });
     }
-    return { at: i * 20, lane: "oa:main", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: "auto", messages }) };
+    return { at: i * 20, lane: "oa:main", headers: { "content-type": "application/json" }, body: JSON.stringify({ model: OPENAI_MODEL, messages }) };
   });
   return [{ name: "openai-chat-agent", mode: "api-openai", turns }];
 }
@@ -162,7 +164,7 @@ export function codexFixtures() {
         session_id: "bench-codex",
         "x-codex-turn-state": "turn-state-bench",
       },
-      body: JSON.stringify({ model: "gpt-6", stream: true, instructions: GUIDE, prompt_cache_key: "bench-codex", input }),
+      body: JSON.stringify({ model: OPENAI_MODEL, stream: true, instructions: GUIDE, prompt_cache_key: "bench-codex", input }),
     };
   });
   return [{ name: "codex-session", mode: "codex-sub", turns }];
@@ -189,6 +191,26 @@ export function guardFixtures() {
         lane: "safe-api:main",
         headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": beta },
         body: `{ "model":"${MODEL}", "max_tokens":64, "stream":true,  "safeguards":[{"type":"dangerous_tool_use"}], "system":${JSON.stringify(claudeSystem(1))}, "messages":${JSON.stringify(repeated.slice(0, 7 + i * 4))} }`,
+      })),
+    },
+    {
+      // Output long enough for every trimmer, filter and dedup step to want it.
+      name: "safeguards-long-output",
+      mode: "claude-sub",
+      verbatim: true,
+      onEnv: { STINGYROUTE_ARRIVAL_FILTERS: "1", STINGYROUTE_TTL_APPLY: "1" },
+      turns: [0, 1].map((i) => ({
+        at: i * 20,
+        lane: "safe-long:main",
+        headers: claudeHeaders("bench-safe-long", { "anthropic-beta": beta }),
+        body: claudeBody({
+          system: claudeSystem(1),
+          messages: [{ role: "user", content: "Build it." }, ...Array.from({ length: i + 1 }, (_, n) => [
+            { role: "assistant", content: [{ type: "tool_use", id: `toolu_long_${n}`, name: "Bash", input: { command: "./gradlew build" } }] },
+            { role: "user", content: [{ type: "tool_result", tool_use_id: `toolu_long_${n}`, content: Array.from({ length: 900 }, (_, k) => `> Task :module${k}:compileJava UP-TO-DATE`).join("\n") }] },
+          ]).flat()],
+          extra: { safeguards: [{ type: "dangerous_tool_use" }] },
+        }),
       })),
     },
     {

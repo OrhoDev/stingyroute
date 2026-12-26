@@ -285,29 +285,43 @@ describe("arrival filters through the proxy", () => {
     "gemini native": { url: "/v1beta/models/gemini-helium:generateContent", headers: { "x-goog-api-key": "client-key" }, shape: shapes.gemini, sent: (body) => body.contents.flatMap((turn) => turn.parts).filter((part) => part.functionResponse).map((part) => part.functionResponse.response.output) },
   };
 
+  // Gradle output, which the older same-protocol trimmers leave long.
+  const GRADLE = fixture("gradle").output;
+  const NEXT = GRADLE.replaceAll(":module", ":part");
+  const build = (shape, outputs) => JSON.parse(JSON.stringify(shape.build(outputs)).replaceAll("pytest -v", "./gradlew build"));
+
   for (const [name, { url, headers, shape, sent }] of Object.entries(paths)) {
     it(`${name}: forwards the same bytes on every turn`, async () => {
       seen.length = 0;
-      const turns = [[PYTEST], [PYTEST, SECOND], [PYTEST, SECOND, "done"]];
-      for (const outputs of turns) assert.equal(await post(url, headers, shape.build(outputs)), 200);
+      const turns = [[GRADLE], [GRADLE, NEXT], [GRADLE, NEXT, "done"]];
+      for (const outputs of turns) assert.equal(await post(url, headers, build(shape, outputs)), 200);
       const forwarded = seen.map((raw) => sent(JSON.parse(raw)));
       assert.equal(forwarded.length, 3);
-      assert.match(forwarded[0][0], /passing test lines omitted[\s\S]*blob:[0-9a-f]{16}/);
+      assert.match(forwarded[0][0], /progress lines omitted[\s\S]*blob:[0-9a-f]{16}/);
       assert.equal(forwarded[1][0], forwarded[0][0]);
       assert.deepEqual(forwarded[2].slice(0, 2), forwarded[1]);
-      assert.ok(forwarded[1][1].length < SECOND.length);
+      assert.ok(forwarded[1][1].length < NEXT.length);
     });
   }
 
-  // The older passthrough trim still runs on these requests, so compare with the switch off.
-  it("claude passthrough: the switch changes nothing on a safeguards request", async () => {
+  it("claude passthrough: leaves output the regular trimmer already shortens to that trimmer", async () => {
+    seen.length = 0;
+    const body = (id) => anthropic([PYTEST], { metadata: { user_id: id } });
+    await post("/v1/messages", paths["claude passthrough"].headers, body("dup-1"));
+    process.env.STINGYROUTE_ARRIVAL_FILTERS = "0";
+    await post("/v1/messages", paths["claude passthrough"].headers, body("dup-2"));
+    process.env.STINGYROUTE_ARRIVAL_FILTERS = "1";
+    assert.equal(seen[0].replace("dup-1", "dup-2"), seen[1]);
+    assert.ok(seen[0].length < JSON.stringify(body("dup-1")).length);
+  });
+
+  it("claude passthrough: a safeguards request goes out as received", async () => {
     seen.length = 0;
     const body = anthropic([PYTEST], { safeguards: { mode: "auto" }, metadata: { user_id: "session-g" } });
     await post("/v1/messages", paths["claude passthrough"].headers, body);
     process.env.STINGYROUTE_ARRIVAL_FILTERS = "0";
     await post("/v1/messages", paths["claude passthrough"].headers, body);
     process.env.STINGYROUTE_ARRIVAL_FILTERS = "1";
-    assert.equal(seen[0], seen[1]);
-    assert.doesNotMatch(seen[0], /blob:/);
+    assert.deepEqual(seen, [JSON.stringify(body), JSON.stringify(body)]);
   });
 });

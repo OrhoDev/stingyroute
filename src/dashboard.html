@@ -482,6 +482,17 @@
             <thead><tr><th>Tool</th><th>Server</th><th>Loading</th><th class="num">Est. tokens</th></tr></thead>
             <tbody id="mcpTools"></tbody>
           </table></div>
+          <h3>Anthropic cache lifetime (advice)</h3>
+          <p class="section-note" id="ttlLine">No cached Claude turn seen yet</p>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Session</th><th>Advice</th><th>Reason</th><th class="num">Turns</th><th class="num">5m writes</th><th class="num">1h writes</th></tr></thead>
+            <tbody id="ttlLanes"></tbody>
+          </table></div>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Cold resume</th><th>Model</th><th class="num">Idle min</th><th class="num">Rewritten tokens</th><th class="num">Est. extra cost</th></tr></thead>
+            <tbody id="ttlResumes"></tbody>
+          </table></div>
+          <p class="section-note" id="ttlOpenai" hidden></p>
         </div>
         </details>
       </section>
@@ -551,11 +562,6 @@
       const hours = Math.floor(mins / 60);
       const rem = mins % 60;
       return "resets in " + hours + "h" + (rem ? " " + rem + "m" : "");
-    }
-    function shadowBaseline(data) {
-      const input = Number(data.shadowBillInputPer1M ?? 0.5);
-      const output = Number(data.shadowBillOutputPer1M ?? 2);
-      return "vs $" + input.toFixed(2) + "/$" + output.toFixed(2) + " per 1M";
     }
     function money(n) {
       const v = Number(n || 0);
@@ -1497,6 +1503,26 @@
         [tool.name], [tool.server], [tool.deferred ? "deferred" : "upfront"], [tokens(tool.tokens)]
       ]), "No MCP tools in the newest lane", 4);
     }
+    function renderTtl(data) {
+      const ttl = (data.keepWarm || {}).ttlAdvisor || {};
+      const lanes = ttl.lanes || [];
+      const resumes = ttl.recentColdResumes || [];
+      document.getElementById("ttlLine").textContent = lanes.length
+        ? (ttl.applying ? "Applied to new cache writes" : "Advice only, STINGYROUTE_TTL_APPLY=1 applies it") + " \u00b7 " + plural(ttl.coldResumes || 0, "cold resume")
+          + ", \u2248" + money(ttl.coldResumeExtraUsd) + " extra. " + (resumes.length ? resumes[0].note : "")
+        : "No cached Claude turn seen yet";
+      fillRows("ttlLanes", lanes.map((row) => [
+        [String(row.session || "").slice(0, 8), row.agentId], [row.advice], [String(row.reason || "").replaceAll("_", " ")], [tokens(row.turns)], [tokens(row.write5mTokens)], [tokens(row.write1hTokens)]
+      ]), "No cached Claude turn seen yet", 6);
+      fillRows("ttlResumes", resumes.map((row) => [
+        [String(row.session || "").slice(0, 8), row.at], [row.model], [tokens(row.idleMinutes)], [tokens(row.rewrittenTokens)], ["\u2248" + money(row.extraUsd), row.billing]
+      ]), "No cold resumes seen", 5);
+      const openai = ttl.openai || {};
+      const notes = [...(openai.warnings || []), ...(openai.advice || [])];
+      const line = document.getElementById("ttlOpenai");
+      line.hidden = !notes.length;
+      line.textContent = notes.map((row) => row.model + ": " + row.note).join(" ");
+    }
     function renderToolCost(data) {
       const cost = data.toolCost || {};
       const totals = cost.totals || {};
@@ -1704,6 +1730,7 @@
       renderThinking(data);
       renderMcp(data);
       renderToolCost(data);
+      renderTtl(data);
       updateModeSwitch(data);
       updateConfigButton(data.tunnel);
       if (configOpen) setKeyControlsLocked(Boolean(data.tunnel) || Boolean(configDraft && configDraft.tunnelActive));
