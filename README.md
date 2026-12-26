@@ -68,6 +68,7 @@ Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/insta
 - Keeps prompt prefixes cache-stable and [boosts provider caching](docs/docs.html#cache-boosters), with a warning when one OpenAI `prompt_cache_key` passes 15 requests a minute.
 - Trims bulky tool output [the same way on every turn](docs/docs.html#tool-trimming).
 - Can [keep the Anthropic cache warm](docs/docs.html#keep-warm) while you are idle. Off by default.
+- Can pin each session to one of [several API keys](REFERENCE.md#session-pinned-key-pools-apikeyenvs-srccredential-pooljs), and replace [repeated lines across tool outputs](REFERENCE.md#cross-output-line-dedup-settingslinededup-srcline-dedupjs) (off by default).
 - Stops identical tool-call loops and spots [re-reading loops after context compaction](docs/docs.html#compaction-guard).
 - Can move [titles, summaries and read-only explorer subagents](REFERENCE.md#side-lane-offload-for-api-key-traffic-settingsauxoffload-srcaux-offloadjs) to free or cheap models on API-key setups, one model per lane, leaving main turns alone. Off by default.
 - Can [lower effort and output limits](REFERENCE.md#side-lane-effort-and-output-caps-settingslanecaps-srclane-capsjs) on those side lanes. Off by default.

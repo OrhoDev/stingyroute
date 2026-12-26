@@ -943,7 +943,7 @@ export function recordSubscriptionOffload(state, tokens) {
   scheduleSave();
 }
 
-const BOOSTER_NAMES = ["promoteGpt62Instructions", "stabilizeToolOrder", "anthropicAutoCache", "openrouterSessionPin", "injectPromptCacheKey"];
+const BOOSTER_NAMES = ["promoteGpt62Instructions", "stabilizeToolOrder", "anthropicAutoCache", "openrouterSessionPin", "injectPromptCacheKey", "anthropicSystemSplit"];
 const boosterTotal = (name) => `booster${name[0].toUpperCase()}${name.slice(1)}`;
 
 // Counts requests a cache booster changed, at most once per booster per request.

@@ -1054,7 +1054,7 @@ const PROBLEM_LINE = /\b(?:warn(?:ing)?|errors?|err!|fail(?:ed|ure|s)?|exception
 const PROBLEM_TEXT = /error|warn|fail|exception/i;
 
 // `--- PASS: TestX` is go test output, not the header of a diff.
-function isUnifiedDiff(text) {
+export function isUnifiedDiff(text) {
   return looksLikeDiff(stripAnsi(text).replace(/^--- (?:PASS|FAIL|SKIP): .*$/gm, ""));
 }
 

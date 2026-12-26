@@ -192,11 +192,52 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 | `injectPromptCacheKey` | `true` | API-key `/v1/responses` sent to `api.openai.com` providers: forwards the client's `prompt_cache_key`, or adds one derived from the conversation when it sent none. The flag controls only the added key. |
 | `injectPromptCacheKeyPassthrough` | `false` | Opt-in for Codex passthrough: adds the derived `prompt_cache_key` when the client sent none. |
 
-- Subscription passthrough stays byte-faithful unless `promoteGpt62InstructionsPassthrough` or `injectPromptCacheKeyPassthrough` is on. Check that the Codex backend accepts a request without `instructions` before relying on it.
+| `anthropicSystemSplit` | `true` | Routed requests to `anthropic` dialect providers: one breakpoint at the end of the static system prefix. See below. |
+| `anthropicSystemSplitPassthrough` | `false` | Opt-in for Claude subscription passthrough. Whole blocks only, never a split string. |
+
+- Subscription passthrough stays byte-faithful unless `promoteGpt62InstructionsPassthrough`, `injectPromptCacheKeyPassthrough`, `anthropicSystemSplitPassthrough` or `lineDedup` is on. Check that the Codex backend accepts a request without `instructions` before relying on it.
 - Subscription passthrough bytes can also change through `cacheKeepWarm.subscription` with `adaptiveTtl` (1h TTL), described below.
 - Each choice is fixed per conversation (in memory, 1h idle), so editing settings does not rewrite a cached prefix. A restart forgets it.
 - `/api/stats` reports `cacheBoosters`: requests each booster changed.
 - A `prompt_cache_key` with more than 15 `/v1/responses` requests in a minute (OpenAI providers and Codex passthrough) is listed in `cacheKeyWarnings` on `/api/stats` (newest first, 20 keys, kept in `state.json`). It is advisory: nothing is delayed or changed.
+
+### System prompt split caching (`src/system-split.js`)
+
+- The static prefix is the system text before the first line that names the environment, git status, the date or time, the working directory or a session id, or that holds a timestamp. An `x-anthropic-billing-header` block stays first and is not tested.
+- The breakpoint goes at the end of that prefix. A string or block holding both parts is split in two with the text unchanged.
+- Markers in `tools`, `system`, `messages` (tool results included) and top-level all count. At four, nothing is added. It is a 1h marker when a later one is 1h.
+- The position is held per conversation lane while the text before it is unchanged. Prefixes under about 1,024 tokens are left alone, as are providers with `explicitCacheControl: false`.
+- Never applied to requests with `safeguards` or `fallback_check`.
+
+### Cross-output line dedup (`settings.lineDedup`, `src/line-dedup.js`)
+
+Off by default, because it changes what the model reads.
+
+- A run of at least 3 lines and 120 characters that repeats an earlier tool result becomes `[N lines identical to lines A-B of the earlier tool result ID, from "..." to "..."]`.
+- Only the later result changes. Its bytes depend only on the results before it, so every later turn resends them.
+- File reads, diffs and tools with no name are never rewritten, though later output may point at them.
+- The setting is fixed per conversation when first seen. Requests with `safeguards`, `fallback_check` or `context_management` are not deduplicated, and a lane that sent the first two stays that way.
+- Covers both subscription passthroughs and the three routed API routes.
+
+### Session-pinned key pools (`apiKeyEnvs`, `src/credential-pool.js`)
+
+Add more keys for one provider next to `apiKeyEnv`, at most 16:
+
+```json
+{ "id": "claude", "apiKeyEnv": "ANTHROPIC_API_KEY", "apiKeyEnvs": ["ANTHROPIC_API_KEY_2"] }
+```
+
+- A session is pinned to one key at its first request. Subagents share their session's key.
+- A key answering 401, 403, 429 or 5xx cools down for 60 seconds.
+- A session is warm for 5 minutes after a success on Anthropic (1h with a 1h marker, longer with keep-warm) and 30 minutes elsewhere. A warm session keeps its key and gets the upstream error, with no failover to another key or provider.
+- A new or cold session moves to a healthy key, retrying within the same request. When every key is cooling, it goes to the next provider.
+- Guarded auto mode requests use the session's key on the same Anthropic provider.
+- RPM, TPM and daily limits are still counted per provider, not per key. Balance lookups use one key.
+- Pins are in memory (2,000 sessions). A restart picks the same key for a session by hash, but forgets cooldowns.
+
+### Offline replay benchmark (`npm run bench`)
+
+`bench/fixtures.js` holds synthetic agent sessions. `bench/run.js` replays them through the proxy against fake upstreams, checks that a second replay sends the same bytes, that earlier messages are resent unchanged and that safeguards traffic is verbatim, then prices the input under a simulated prompt cache. The figures are estimates, not billed amounts. `scripts/bench.js` is a separate live benchmark.
 
 ### Cache-aware offload (`settings.cacheAwareRouting`, `src/affinity.js`)
 

@@ -8,6 +8,7 @@
   },
   "scripts": {
     "test": "node --test",
+    "bench": "node ./bench/run.js",
     "start": "node ./bin/stingyroute.js start"
   },
   "engines": {
