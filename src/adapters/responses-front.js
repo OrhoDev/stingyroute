@@ -6,9 +6,13 @@ const HOSTED_TOOL_TYPES = new Set([
   "web_search_preview",
   "file_search",
   "code_interpreter",
-  "computer_use_preview",
   "image_generation",
 ]);
+
+// Computer use cannot be expressed in Chat Completions. It only works forwarded to OpenAI's own /v1/responses.
+export const COMPUTER_TOOL_TYPES = new Set(["computer", "computer_use_preview", "computer_use"]);
+export const COMPUTER_ITEM_TYPES = new Set(["computer_call", "computer_call_output"]);
+const NEEDS_NATIVE = "needs a provider that serves OpenAI's /v1/responses natively (api.openai.com, or nativeResponses: true on the provider).";
 
 function badRequest(message) {
   return Object.assign(new Error(message), { status: 400 });
@@ -130,6 +134,7 @@ function mapTools(tools) {
   for (const tool of tools) {
     if (!tool || typeof tool !== "object") continue;
     const type = tool.type || (tool.function || tool.name ? "function" : "");
+    if (COMPUTER_TOOL_TYPES.has(type)) throw badRequest(`Tool type "${type}" ${NEEDS_NATIVE}`);
     if (HOSTED_TOOL_TYPES.has(type) || (type && type !== "function")) {
       throw badRequest(`Unsupported tool type "${type || "unknown"}" in stateless /v1/responses mode. Only type "function" tools are allowed.`);
     }
@@ -221,6 +226,8 @@ export function responsesRequestToChat(body) {
     for (const item of input) {
       if (!item || typeof item !== "object") continue;
       if (item.type === "reasoning") continue;
+      // Skipping these would silently lose the actions and screenshots.
+      if (COMPUTER_ITEM_TYPES.has(item.type)) throw badRequest(`Input item "${item.type}" ${NEEDS_NATIVE}`);
 
       if (item.type === "function_call") {
         pendingAssistant = flushAssistantText(messages, pendingAssistant);

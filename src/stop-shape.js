@@ -3,7 +3,8 @@
 import { runtimeIdentity } from "./runtimes.js";
 
 // Cline and OpenClaw retry every 429 and ignore x-should-retry. 402 reads as a billing error, which they do not retry.
-const PAYMENT_REQUIRED = new Set(["cline", "openclaw", "openhands"]);
+// Freefall retries every 429 too. browser-use retries a 429 up to 10 more times unless the SDK or header says not to.
+const PAYMENT_REQUIRED = new Set(["cline", "openclaw", "openhands", "freefall", "browser-use"]);
 
 /**
  * { status, payload } for a client that needs its own shape, or null for the default. `dialect` is "anthropic",

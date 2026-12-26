@@ -12,7 +12,7 @@ function isCodex(headers) {
     || Boolean(headers["x-openai-subagent"]) || Object.keys(headers).some((name) => name.startsWith("x-codex-"));
 }
 
-const CLIENT_NAMES = new Set(["opencode", "gemini-cli", "cline", "openclaw", "openhands", "goose", "pi", "aider"]);
+const CLIENT_NAMES = new Set(["opencode", "gemini-cli", "cline", "openclaw", "openhands", "goose", "pi", "aider", "browser-use", "freefall"]);
 
 // The client by its own User-Agent, or by `x-stingyroute-client`, which the setup snippets add for clients whose
 // User-Agent says nothing.
@@ -25,6 +25,8 @@ function clientName(headers) {
   if (/openclaw/i.test(agent)) return "openclaw";
   if (/openhands/i.test(agent)) return "openhands";
   if (/opencode/i.test(agent)) return "opencode";
+  if (/^freefall\//i.test(agent)) return "freefall";
+  if (/\bbrowser-use\//i.test(agent)) return "browser-use";
   return "";
 }
 
@@ -57,7 +59,7 @@ export function runtimeIdentity(headers = {}) {
   return client ? identity(client) : null;
 }
 
-export const CLIENT_LABELS = { opencode: "OpenCode", goose: "Goose", pi: "Pi", cline: "Cline", openclaw: "OpenClaw", openhands: "OpenHands", "gemini-cli": "Gemini CLI", aider: "Aider" };
+export const CLIENT_LABELS = { opencode: "OpenCode", goose: "Goose", pi: "Pi", cline: "Cline", openclaw: "OpenClaw", openhands: "OpenHands", "gemini-cli": "Gemini CLI", aider: "Aider", "browser-use": "browser-use", freefall: "Freefall" };
 
 // Child sessions roll up to the root session, so a session cap covers its subagents, however deep they nest.
 export const ROOT_MAX = 1000;
