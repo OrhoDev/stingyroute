@@ -215,6 +215,53 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - Tool errors are only visible on Anthropic-format requests (`is_error`). OpenAI and Responses clients are escalated on repeated calls only.
 - A reply blocked by the loop guard also moves the next attempt up. State is held in memory, one entry per conversation and subagent, and resets on restart.
 
+### Side-lane offload for API-key traffic (`settings.auxOffload`, `src/aux-offload.js`)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `false` | Moves eligible side lanes on `/v1/chat/completions`, `/v1/messages` and `/v1/responses` to `target`. |
+| `target` | `"free"` | Profile whose waterfall serves offloaded lanes. It may list cheap paid providers. |
+| `explorer` | `true` | Read-only explorer subagents and reviewers. |
+| `auxiliary` | `true` | Titles, classifiers, summaries, memory consolidation. |
+| `compaction` | `false` | Compaction summaries. The summary replaces the main context, so it is a separate opt-in. |
+
+Traffic is classified by the first source present:
+
+| Order | Source | Offloadable | Never offloaded |
+| --- | --- | --- | --- |
+| 1 | `x-claude-code-request-class`, `x-claude-code-agent-type` | agent type `Explore`; class `auxiliary`, `compaction` | `main`, `fork`, every other agent type |
+| 2 | `x-claude-code-agent-id`, `x-claude-code-parent-agent-id` | nothing: a separate lane, but not known to be read-only or not a fork | all |
+| 3 | `x-openai-subagent` | `review` (explorer), `memory_consolidation` (auxiliary), `compact` (compaction) | `collab_spawn`, custom labels |
+| 4 | `x-stingyroute-role`, `x-stingyroute-agent` | role `explorer` or `reviewer` (explorer), `summarizer` (auxiliary) | `heartbeat`, other roles, or no role |
+
+- Claude Code sends the hint headers behind a custom base URL only with `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`. `stingyroute claude` sets it for the child process only. Set it yourself if you start `claude` another way.
+- Never offloaded: requests with a `safeguards` field, `"fallback_check":1` in `metadata.user_id`, or agent type `fork`. An explorer lane that sends one stays on its own route from then on. This is the only time an offloaded lane changes model while its provider is configured.
+- The first request of a lane decides. It tries the target waterfall in order, and the provider and model that answer are pinned for the life of the lane. If none answers, or an explorer lane already has assistant replies, the lane stays on its own route.
+- A pinned lane never fails over. Quota, budget and upstream errors go back to the client. Removing or disabling the pinned provider, or switching the feature off, returns the lane to its own route.
+- The original route's limits still apply: free-only, paid-only, `excludeTrainingFree`, `maxRequestCostUsd` and the daily budget. A spent cap leaves only free providers. A paid-only request is offloaded only to a paid-only target.
+- Pins are kept in `offload-lanes.json` in the StingyRoute home (hashed lane ids, 2,000 most recently used).
+- Subscription passthrough is not covered and stays unchanged. It has its own `offloadHints`.
+- `x-stingyroute-*` headers are never sent upstream. `x-codex-turn-state` passes both ways on Codex subscription passthrough. Routed requests are translated to another API, so it is not relayed there.
+
+### Side-lane effort and output caps (`settings.laneCaps`, `src/lane-caps.js`)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `false` | Caps side lanes on the three API-key routes. Independent of `auxOffload`. |
+| `effort` | `"low"` | `"low"`, `"medium"`, or `null` to leave effort alone. |
+| `maxTokens` | `null` | Upper limit on output tokens. A low value cuts replies and tool calls short. |
+| `auxiliary` | `true` | Titles, classifiers, summaries (including role `summarizer`), memory consolidation. |
+| `explorer` | `true` | Read-only explorer subagents and reviewers. |
+| `heartbeat` | `true` | Requests with `x-stingyroute-role: heartbeat`. No client marks heartbeats by itself. |
+
+- Lanes are classified as in the table above. Main, worker, fork and compaction traffic is never capped, nor are subscription passthrough, requests with `safeguards`, or `fallback_check` requests.
+- A lane is capped from its first request or never. A first request that already holds assistant replies is left alone, so a heartbeat inside a main conversation is not capped. The decision and its values are saved with the lane pins, so a settings edit or restart does not change a running lane. Switching the feature off does.
+- An explorer or heartbeat lane that sends `safeguards` or `fallback_check` stays uncapped from then on.
+- The client's stricter value wins: a lower effort or a smaller `max_tokens` is kept. A higher one is lowered.
+- Effort is sent as `output_config.effort` to Anthropic providers and `reasoning_effort` to OpenAI-format providers, and only to models known to take it (Claude Opus 4.5+, Sonnet 4.6+, Haiku 5.5, Fable, Mythos, and `o3`, `o4`, `gpt-5`+ on `api.openai.com`). Set `supportsReasoningEffort` on a provider to override. Gemini-format providers get the output limit only.
+- The value is set even when the client sent none, so a model whose own default is lower would be raised to it.
+- `max_tokens` is not lowered to or below an Anthropic thinking budget.
+
 ### Anthropic cache keep-warm (`settings.cacheKeepWarm`, `src/cache-keep-warm.js`)
 
 | Setting | Default | Effect |
