@@ -5,7 +5,7 @@
 <h1 align="center">StingyRoute</h1>
 
 <p align="center">
-  Local spend control and prompt-cache debugging for coding agents, and for computer-use and browser agents.<br />
+  A local spend-control and cache-safe proxy for autonomous, computer-use, and coding agents.<br />
   Bring your own API keys.
 </p>
 
@@ -13,64 +13,66 @@
   <b>Node.js 20+</b> &nbsp;·&nbsp; <b>0 npm dependencies</b> &nbsp;·&nbsp; <b>MIT</b>
 </p>
 
-StingyRoute is a local proxy between your coding agent and the model providers you already pay for. It trims bulky tool output, caps daily paid spend, stops looping agents, and shows where your tokens go on a local dashboard. It runs on your machine, binds to `127.0.0.1` by default, and has no telemetry.
+Setting this up with an AI agent or LLM? Point it at [docs/llms.txt](docs/llms.txt) for the full overview or [docs/install.txt](docs/install.txt) for copy-paste setup.
+
+## What is StingyRoute?
+
+StingyRoute is a local proxy that sits between your AI agents and the model providers you already use. It works with autonomous browser and desktop agents (Freefall, browser-use, Playwright MCP, OpenClaw, OpenHands, Claude Computer Use, OpenAI Responses `computer`) as well as coding agents (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline, Goose, Pi, Aider).
+
+It runs on `127.0.0.1:8787` on your machine, has zero npm dependencies, and sends no telemetry.
+
+## Why StingyRoute?
+
+API-based agents fail in quiet, expensive ways. A browser agent gets stuck clicking the same screen twenty times in a row, a noisy build log inflates every following turn, or an aggressive compressor rewrites earlier messages and silently busts your prompt cache.
+
+StingyRoute handles that locally without getting in the way of your agent. It routes cheap turns to free tiers first if you want, caps daily paid spend per agent, stops stuck loops with the exact non-retryable error your client understands, and shows where your tokens, screenshots, and tool calls actually went on a local dashboard.
 
 ## Quick start
 
-If a provider key is already in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY`), there is nothing to configure. Once StingyRoute is published to npm:
-
-```bash
-npx stingyroute claude    # start the proxy if needed and run Claude Code through it
-npx stingyroute start     # or just run the proxy and dashboard
-```
-
-It is not on npm yet, so for now clone it and run it with Node:
+If a provider key is already in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY`), there is nothing to configure:
 
 ```bash
 git clone https://github.com/OrhoDev/stingyroute.git
 cd stingyroute
-node ./bin/stingyroute.js claude [args...]   # or: codex [args...]
-node ./bin/stingyroute.js start              # proxy and dashboard only
+node ./bin/stingyroute.js claude    # start the proxy if needed and run Claude Code through it
+node ./bin/stingyroute.js start     # or just run the proxy and dashboard
 ```
 
-Once this repository is public, `npx github:OrhoDev/stingyroute claude` does the same in one line.
-
-With no `providers.json`, StingyRoute builds its config in memory from the keys it finds. It refers to them by variable name, never prints them, and keeps the default daily paid budget of `$0.50`. Claude Code's model names need an Anthropic or OpenRouter key, and Codex's need an OpenAI or OpenRouter key. Run `init` to save a config, add other providers or pick a routing mode, or if you have no key in your environment:
+You can also run it in one line without cloning:
 
 ```bash
-node ./bin/stingyroute.js init     # paste the provider keys you have, leave the rest blank
+npx github:OrhoDev/stingyroute claude
 ```
 
-The proxy and dashboard run on `http://127.0.0.1:8787`. There is nothing to install. `node ./bin/stingyroute.js receipt` prints a short spend summary from the running proxy.
+With no `providers.json`, StingyRoute builds its config in memory from your environment keys, never prints them, and starts with a `$0.50` daily paid budget. Run `node ./bin/stingyroute.js init` to save a config, add providers, or switch between `free-first`, `free-only`, and `paid-only` routing.
 
-For other clients, use the settings `init` prints (your provider keys stay in StingyRoute, and clients send the generated `PROXY_API_KEY`), or print a runtime's config with `node ./bin/stingyroute.js setup <runtime>`: `opencode`, `opencode-v1`, `gemini-cli`, `cline`, `openclaw`, `openhands`, `goose`, `pi`, `aider`, `freefall` or `browser-use`. Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/install.txt).
+For other agents, print the exact config with `node ./bin/stingyroute.js setup <runtime>`: `freefall`, `browser-use`, `opencode`, `opencode-v1`, `gemini-cli`, `cline`, `openclaw`, `openhands`, `goose`, `pi`, or `aider`.
 
-**Port 8787 taken?** Headroom's proxy defaults to it too. Run `node ./bin/stingyroute.js doctor` to see what is on the port, then start with `--port 8788` or set `PORT`. StingyRoute never stops another process.
+Run `node ./bin/stingyroute.js receipt` anytime for a quick spend summary from the running proxy:
 
-## Two kinds of agent
+```text
+All time
+  Paid spend                                           $1.00
+  Shadow bill (list price)                             $6.45
+  Cache hit rate                                       80.8%
+  Requests                                               727
+  Loops blocked (all time)                                32
+```
 
-- **Coding agents:** Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline and others.
-- **Computer-use and browser agents:** the Freefall planner, browser-use, Playwright MCP through its host agent, Claude Computer Use and browser use, and the OpenAI Responses `computer` tool.
+**Port 8787 taken?** Run `node ./bin/stingyroute.js doctor` to check, then start with `--port 8788` or set `PORT`.
 
-Not supported: ChatGPT Skydive (live video inside the ChatGPT app) and WebSocket live modes. [Details and limits](docs/docs.html#computer-use).
+## What it covers
 
-## What it does
+- **Spend control and loop stops.** Daily paid caps per agent and profile, free-first waterfalls with automatic failover, and loop breakers for repeated tool calls, compaction livelocks, and identical computer-use screens.
+- **Computer-use visibility.** Tracks screenshot counts, repeats, estimated image tokens, snapshot sizes, and warns on oversized, Retina, or mid-session resized screenshots without modifying them.
+- **Cache-safe by default.** Never rewrites already-cached prompt prefixes. Optional optimizations (arrival filters for noisy logs, line dedup, screenshot pruning, and DOM/accessibility-tree filtering with raw text recoverable via `read_blob`) stay off until you enable them.
+- **Providers.** Works with Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Vaaya, and local Ollama. Not supported: ChatGPT Skydive and WebSocket live modes.
 
-- **Local spend control.** Daily paid budget caps per agent and profile, loop and compaction-livelock breakers, and free-first, free-only or paid-only routing. [Profiles and budgets](docs/docs.html#profiles-budgets).
-- **Cache debugging.** The dashboard shows what every turn pays for its fixed prefix. For subscription passthrough it also lists prompt cache misses with a likely reason (not yet for API-key traffic). [Dashboard views](docs/docs.html#dashboard-views).
-- **Claude Code auto-mode safety.** Requests carrying `safeguards` or `fallback_check` go to Anthropic byte for byte.
-- **Computer-use visibility.** Screenshot, repeat and snapshot-size counts, estimated image tokens and their share of input cost, and warnings for oversized, Retina or resized screenshots. Read-only.
-- **Computer-use optimization (opt-in).** Unchanged-screenshot dedup, pruning of old screenshots once the cache is cold, DOM and accessibility-tree filtering with the raw text recoverable through `read_blob`, and an identical-frame loop breaker. All off until you turn them on. [Settings](REFERENCE.md).
-- **OpenAI Responses computer use.** `computer` tool requests and `previous_response_id` chains go untranslated to an OpenAI provider on `api.openai.com`. On any provider in `providers.json`, `nativeResponses: true` does the same for another host that serves the Responses API, `"always"` also forwards ordinary Responses requests, and `false` turns native forwarding off. [Which one to use](docs/docs.html#native-responses).
-- **Smaller requests.** Tool output trimming, a split Anthropic system cache breakpoint on API traffic, and optional [cross-output line dedup](REFERENCE.md#cross-output-line-dedup-settingslinededup-srcline-dedupjs) (`settings.lineDedup`, off by default).
-- **Diagnostics.** The dashboard estimates cost per tool call and per MCP tool schema, shows exact thinking tokens where the provider reports them, and flags sessions that rewrite their cache after a long pause. [Details](REFERENCE.md#cache-lifetime-advice-srcttl-advisorjs).
-- **Optional extras, off by default.** [Filter build and test output as it arrives](REFERENCE.md#arrival-filters-srcarrival-filtersjs), [keep the Anthropic cache warm](docs/docs.html#keep-warm), or [move side lanes to cheaper models](REFERENCE.md#side-lane-offload-for-api-key-traffic-settingsauxoffload-srcaux-offloadjs).
-
-Works with Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline, OpenClaw, OpenHands, Goose, Pi, Aider and other Anthropic, OpenAI or Gemini compatible clients. Providers include Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Vaaya and local Ollama.
+Full settings, endpoints, and dashboard details live in [docs/docs.html](docs/docs.html) and [REFERENCE.md](REFERENCE.md).
 
 ## How we measure savings
 
-`npm run bench` replays 66 synthetic agent turns through a real proxy on loopback, with fake upstreams. No keys and no paid calls. It prices input tokens at list rates with a simulated prompt cache.
+`npm run bench` replays 66 synthetic agent turns through a real loopback proxy with fake upstreams. No keys and no paid calls. It prices input tokens at list rates with a simulated prompt cache.
 
 | Replay | Uncached input tok | Cache read tok | Cache write tok | Input cost |
 | --- | ---: | ---: | ---: | ---: |
@@ -79,55 +81,38 @@ Works with Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline, OpenClaw, OpenHa
 | StingyRoute, default settings (line dedup off) | | | | $0.1744 |
 | StingyRoute, split caching and line dedup on | 2,500 | 198,754 | 52,518 | $0.1423 |
 
-The often quoted figure, **27.7% lower input cost**, is the last row against the second: a **fixture replay of input cost, not a live bill**. Line dedup is off by default, so do not expect that figure without turning it on. Much of the gap to "client direct" comes from the API-key fixture that sends no cache markers of its own; a client that already manages its cache well has less to gain. The corpus contains no model replies, so output and thinking tokens are not measured, and real sessions will vary.
+The **27.7% lower input cost** figure compares the last row against the second: a **fixture replay of input cost, not a live bill**. Line dedup is off by default, and real sessions vary. Run `npm run bench -- --trace <file>` to price your own recorded usage.
 
-- **Prices** are list prices per model, with cache reads and writes priced separately. The Claude fixtures use `claude-sonnet-5-6` and the OpenAI-format ones `gpt-6.1-terra`, with 5m, 1h and 30m cache writes at each provider's rate.
-- **Net of overhead.** The bench subtracts `read_blob` retrieval tokens and keep-warm ping cost from savings. This corpus triggers neither; the Phase 3 filter sessions below do fetch blobs.
-- **Your own usage.** `npm run bench -- --trace <file>` prices recorded provider usage and compares it with the billed amounts in the trace.
-- **Live A/B runs:** none published yet.
-- **Dashboard and `stats` dollar figures are estimates, not an invoice.** Net savings subtract keep-warm pings and arriving `read_blob` results. The Shadow Bill uses each model's list price. A model with no known price uses the placeholder `SHADOW_BILL_INPUT_PER_1M` / `SHADOW_BILL_OUTPUT_PER_1M` (defaults `$0.50` input and `$2.00` output per 1M tokens), which is not any model's list price. Set both to other values and they apply to every model.
-
-The bench also replays newer features one at a time, on 33 further fixtures that are not in the table above. These are small, synthetic sessions built to exercise each feature, so read them as a check that it works, not as a forecast:
-
-| Feature, off by default | Input cost off | Input cost on | Net |
-| --- | ---: | ---: | ---: |
-| 1h cache TTL for lanes that keep pausing 5 to 60 minutes (`STINGYROUTE_TTL_APPLY=1`) | $0.3309 | $0.2589 | 21.8% lower |
-| Filters for arriving build, test and record output (`STINGYROUTE_ARRIVAL_FILTERS=1`) | $0.2527 | $0.2408 | 4.7% lower |
-
-The filter row already pays for two sessions that fetch the raw output back. Those two sessions cost more with the filter than without it. Filters add nothing where the regular trimmer already shortens the output.
-
-An earlier "46% fewer tokens, 48% lower cost" figure came from one 6-task run on one cheap model. It is retired.
+Dashboard and `receipt` dollar figures are estimates, not an invoice. Models without a known price use `SHADOW_BILL_INPUT_PER_1M` / `SHADOW_BILL_OUTPUT_PER_1M` (defaults `$0.50` input and `$2.00` output per 1M tokens). An earlier "46% fewer tokens, 48% lower cost" figure is retired.
 
 ## Compatibility and safety
 
-- **Auto mode.** On requests carrying `safeguards` or `fallback_check`, `anthropic-beta`, the body, `safeguard_results`, tool_use IDs, error bodies and SSE pings pass through unchanged. They are never trimmed, deduplicated, offloaded or sent to another provider, so auto-mode sessions get no trimming savings. With API keys this needs an Anthropic provider on `api.anthropic.com` and a `claude-` model; otherwise StingyRoute refuses the request. The bench checks these fixtures byte for byte.
-- **No command rewriting.** The hooks never rewrite Bash commands. They can shorten tool output and deny loops.
-- **Caching.** Where a request uses provider prompt caching, StingyRoute does not rewrite what was already sent. On routes without caching, including most free tiers, it can shorten older tool output, trim tool lists and drop thinking to fit provider limits.
-- **Per-client stops.** Budget and loop stops answer in the shape the client treats as final: `429` with `x-should-retry: false` for Claude Code and OpenCode, `limit: 0` for Gemini CLI, `402` for Cline, OpenClaw, OpenHands, Freefall and browser-use. Never `529`.
-- **Origin checks.** Browser `Origin` values other than localhost / `127.0.0.1` / `[::1]` get HTTP 403 on all routes. In tunnel mode, a browser Origin whose host matches the configured tunnel host (`config.runtime.tunnelHost`) is also allowed.
-- **Free suffixes.** An invented `:free` suffix is free only when the provider sets `allowArbitraryFreeSuffix: true`.
+- **Auto mode and native passthrough.** Claude Code auto-mode checks (`safeguards`) and OpenAI Responses `computer` / `previous_response_id` chains pass through unchanged. Hooks never rewrite Bash commands.
+- **Per-client stop shapes.** Budget and loop stops answer with the error each client treats as final (`429` with `x-should-retry: false` for Claude Code and OpenCode, `limit: 0` for Gemini CLI, `402` for Cline, OpenClaw, OpenHands, Freefall, and browser-use).
+- **Local security.** Browser `Origin` values other than `localhost`, `127.0.0.1`, or `[::1]` get HTTP `403` on all routes (plus the configured `tunnelHost` when tunnel mode is enabled). An invented `:free` suffix is free only when the provider sets `allowArbitraryFreeSuffix: true`.
 
 ## Advanced: local subscription passthrough
 
-Optional, off by default, loopback only. StingyRoute can sit in front of your own Claude Code or Codex CLI and forward your own login unchanged to Anthropic or OpenAI. Requests keep their native format; tool output is trimmed (set `passthroughCompression` to `off` to stop that).
+Optional, off by default, loopback only. StingyRoute can sit in front of your own local Claude Code or Codex CLI and forward your login unchanged to Anthropic or OpenAI while tracking cache reads and pacing:
 
 ```bash
 node ./bin/stingyroute.js setup claude-sub   # or: setup codex-sub
 node ./bin/stingyroute.js start
 ```
 
-The login token is never logged or written to disk. It is held in memory between turns only if you switch on subscription keep-warm. Do not set `ANTHROPIC_API_KEY` or `ANTHROPIC_AUTH_TOKEN` in that shell, since either one replaces your subscription login.
+Your login token is never logged or written to disk.
 
 ## Terms
 
-You are responsible for complying with your providers' terms. StingyRoute does not share, pool or resell accounts. Anthropic's [gateway docs](https://code.claude.com/docs/en/llm-gateway) describe pointing `ANTHROPIC_BASE_URL` at a gateway, including while your claude.ai login stays the active credential. Anthropic's [Usage Policy](https://www.anthropic.com/legal/aup) (effective December 8, 2026) prohibits services that route requests through consumer subscriptions, and the [Claude Code docs](https://code.claude.com/docs/en/legal-and-compliance) say developers may not collect, store, or intermediate claude.ai credentials. Read them before turning subscription passthrough on. If in doubt, use API keys.
+You are responsible for complying with your providers' terms. StingyRoute does not share, pool or resell accounts. Anthropic's [Usage Policy](https://www.anthropic.com/legal/aup) and [Claude Code compliance docs](https://code.claude.com/docs/en/legal-and-compliance) restrict routing consumer subscriptions through third-party services; read them before turning subscription passthrough on. If in doubt, use API keys.
 
 ## Docs
 
-- Overview: [`docs/index.html`](docs/index.html)
-- Full docs: [`docs/docs.html`](docs/docs.html)
-- Agent install guide: [`docs/install.txt`](docs/install.txt)
-- Architecture and provider reference: [`REFERENCE.md`](REFERENCE.md)
+- Agent / LLM overview: [docs/llms.txt](docs/llms.txt)
+- Agent install guide: [docs/install.txt](docs/install.txt)
+- Landing page: [docs/index.html](docs/index.html)
+- Full documentation: [docs/docs.html](docs/docs.html)
+- Architecture and provider reference: [REFERENCE.md](REFERENCE.md)
 
 ## License
 
