@@ -7,7 +7,7 @@ import { dedupToolLines, lineDedupAllowed } from "./line-dedup.js";
 import { laneKey } from "./affinity.js";
 import { openaiBlockedJson } from "./loop-guard.js";
 import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
-import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordCacheBooster, recordCacheKeyRpm, recordOutput } from "./state.js";
+import { loadState, recordLoopBlock, recordVisualLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordCacheBooster, recordCacheKeyRpm, recordOutput } from "./state.js";
 import { injectLedger } from "./ledger.js";
 import { injectPassthroughCacheKey, promotePassthroughInstructions, trackCacheKeyRequest } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
@@ -236,7 +236,10 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   const stop = admitAgent(laneFor(req.headers, parsed), { body: parsed, settings: config.settings, res });
   if (stop) return sendStop(res, stop, "openai");
   const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
-  if (looping) return sendStop(res, looping, "openai");
+  if (looping) {
+    recordVisualLoopBlock(loadState());
+    return sendStop(res, looping, "openai");
+  }
 
   // A compressed or unreadable body goes through untouched.
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {

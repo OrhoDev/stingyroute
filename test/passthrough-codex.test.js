@@ -380,6 +380,18 @@ describe("Codex CLI subscription passthrough", () => {
     assert.equal(loadState().totals.codexSubRequests || 0, 0);
   });
 
+  it("counts a visual-loop stop in loopsBlocked", async () => {
+    await start({ settings: { computerUse: { frameLoopThreshold: 3 } } });
+    const input = [{ role: "user", content: "go" }, ...[0, 1, 2].flatMap((i) => [
+      { type: "computer_call", call_id: `c${i}`, actions: [{ type: "screenshot" }] },
+      { type: "computer_call_output", call_id: `c${i}`, output: { type: "computer_screenshot", image_url: "data:image/png;base64,AAAA" } },
+    ])];
+    const res = await request({ headers: codexHeaders(), body: JSON.stringify({ model: "gpt-6.3-astra", input }) });
+    assert.equal(res.status, 429);
+    assert.equal(seen.length, 0);
+    assert.equal(loadState().totals.loopsBlocked, 1);
+  });
+
   it("never writes the token to logs, state or error responses", async () => {
     await start();
     await request({ headers: codexHeaders(), body: JSON.stringify({ model: `gpt Bearer ${TOKEN}`, stream: true, input: [] }) });

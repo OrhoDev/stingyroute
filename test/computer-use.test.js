@@ -6,7 +6,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createProxyServer } from "../src/server.js";
-import { setStatePath, flushStateSync, resetMemoryForTests } from "../src/state.js";
+import { setStatePath, loadState, flushStateSync, resetMemoryForTests } from "../src/state.js";
 import { DEFAULT_SETTINGS, mergeEditableConfig, validateConfig } from "../src/config.js";
 import { LANE_MAX, applyComputerUse, checkVisualLoop, coldAfter, computerUseLanes, resetComputerUse } from "../src/computer-use.js";
 import { DEFAULT_COMPUTER_USE, normalizeComputerUse } from "../src/computer-use-config.js";
@@ -368,7 +368,9 @@ describe("through the proxy", () => {
     assert.equal(res.headers["x-should-retry"], "false");
     assert.equal(JSON.parse(res.text).error.type, "rate_limit_error");
     assert.equal(seen.length, 0);
+    assert.equal(loadState().totals.loopsBlocked, 1);
     assert.equal((await request("/v1/messages", sub("p3"), history(["a", "b"]))).status, 200);
+    assert.equal(loadState().totals.loopsBlocked, 1);
   });
 
   it("forwards a safeguards request byte for byte", async () => {

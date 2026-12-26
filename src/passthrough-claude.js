@@ -6,7 +6,7 @@ import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { heldChoice, laneKey, noteChoice, notePrimaryCache } from "./affinity.js";
 import { estimateTokensFromText, optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
-import { loadState, recordLoopBlock, recordFallbackCheck, recordSafeguardRequest, recordSafeguardResponse, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn, recordOutput } from "./state.js";
+import { loadState, recordLoopBlock, recordVisualLoopBlock, recordFallbackCheck, recordSafeguardRequest, recordSafeguardResponse, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn, recordOutput } from "./state.js";
 import { injectLedger } from "./ledger.js";
 import { boosterSettings, readBlobUsable } from "./cache-boosters.js";
 import { dedupToolLines, lineDedupAllowed } from "./line-dedup.js";
@@ -339,7 +339,10 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
     const stop = admitAgent(agentLane, { body: parsed, settings: config.settings, res, classifier });
     if (stop) return sendStop(res, stop, "anthropic");
     const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
-    if (looping) return sendStop(res, looping, "anthropic");
+    if (looping) {
+      recordVisualLoopBlock(loadState());
+      return sendStop(res, looping, "anthropic");
+    }
   }
   // The client's own safety check goes out as it came: no guard may answer it and nothing may be added to it.
   if (classifier) {

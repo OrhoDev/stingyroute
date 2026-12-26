@@ -9,7 +9,7 @@ import { createProxyServer } from "../src/server.js";
 import { setStatePath, flushStateSync, resetMemoryForTests, loadState } from "../src/state.js";
 import { DEFAULT_SETTINGS, validateConfig } from "../src/config.js";
 import { applyComputerUse, checkVisualLoop, resetComputerUse } from "../src/computer-use.js";
-import { resetAgentGuard } from "../src/agent-guard.js";
+import { agentGuardSnapshot, resetAgentGuard } from "../src/agent-guard.js";
 import { planNativeResponses } from "../src/native-responses.js";
 import { responsesRequestToChat } from "../src/adapters/responses-front.js";
 import { runtimeIdentity } from "../src/runtimes.js";
@@ -57,8 +57,8 @@ async function start(options) {
 }
 
 // Sends a string as is, so tests can compare bytes.
-const send = (body, headers = {}) => new Promise((resolve, reject) => {
-  const req = http.request({ hostname: "127.0.0.1", port, method: "POST", path: "/v1/responses", headers: { "content-type": "application/json", ...headers }, agent: false }, (res) => {
+const send = (body, headers = {}, path = "/v1/responses") => new Promise((resolve, reject) => {
+  const req = http.request({ hostname: "127.0.0.1", port, method: "POST", path, headers: { "content-type": "application/json", ...headers }, agent: false }, (res) => {
     const chunks = [];
     res.on("data", (chunk) => chunks.push(chunk));
     res.on("end", () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString("utf8") }));
@@ -387,5 +387,53 @@ describe("stop shapes for browser-use and Freefall", () => {
     }
     assert.equal(runtimeIdentity({ "x-stingyroute-client": "browser-use" }).client, "browser-use");
     assert.equal(shapeStop({ "user-agent": "OpenAI/Python 2" }, { kind: "session_budget", message: "stop" }, "openai"), null);
+  });
+});
+
+describe("loopsBlocked counts visual-loop stops", () => {
+  const settings = { computerUse: { frameLoopThreshold: 3 } };
+  const session = { "x-claude-code-session-id": "loops" };
+  const looping = () => history(shots("a", "a", "a"));
+
+  // More stops than maxLoopBlocks, then a fresh screen on the same lane: counting must not start a cooldown.
+  async function assertCounted(stop, fresh) {
+    for (let i = 1; i <= 4; i += 1) {
+      assert.equal((await stop()).status, 429);
+      assert.equal(loadState().totals.loopsBlocked, i);
+    }
+    assert.equal(agentGuardSnapshot().stops[0].kind, "visual_loop");
+    assert.equal((await fresh()).status, 200);
+    assert.equal(loadState().totals.loopsBlocked, 4);
+  }
+
+  it("on the Anthropic API-key route", async () => {
+    await start({ settings, provider: { supportsVision: true } });
+    const post = (body) => send(body, session, "/v1/messages");
+    reply = () => ({ json: { choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } } });
+    await assertCounted(() => post({ ...looping(), model: "auto", max_tokens: 64 }), () => post({ ...history(shots("a", "b")), model: "auto", max_tokens: 64 }));
+  });
+
+  it("on Chat Completions", async () => {
+    await start({ settings, provider: { supportsVision: true } });
+    reply = () => ({ json: { choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1, completion_tokens: 1 } } });
+    const chat = (...frames) => ({
+      model: "auto",
+      messages: [{ role: "user", content: "go" }, ...frames.flatMap((frame, i) => [
+        { role: "assistant", content: null, tool_calls: [{ id: `c${i}`, type: "function", function: { name: "computer", arguments: '{"action":"screenshot"}' } }] },
+        { role: "tool", tool_call_id: `c${i}`, content: [{ type: "image_url", image_url: { url: png(frame) } }] },
+      ])],
+    });
+    const post = (body) => send(body, session, "/v1/chat/completions");
+    await assertCounted(() => post(chat("a", "a", "a")), () => post(chat("a", "b")));
+  });
+
+  it("along a previous_response_id chain", async () => {
+    await start({ settings, provider: { supportsVision: true } });
+    reply = (n) => ({ json: response(`resp_${n}`, [computerCall(`c${n}`, "screenshot")]) });
+    const turn = (previous, call, frame) => send({ model: "gpt-test", tools, previous_response_id: previous, input: [screenshot(call, frame)] }, session);
+    assert.equal((await turn("resp_0", "c0", "a")).status, 200);
+    assert.equal((await turn("resp_1", "c1", "a")).status, 200);
+    assert.equal(loadState().totals.loopsBlocked, 0);
+    await assertCounted(() => turn("resp_2", "c2", "a"), () => turn("resp_2", "c2", "b"));
   });
 });

@@ -1002,6 +1002,12 @@ export function recordLoopBlock(state) {
   scheduleSave();
 }
 
+// Counts only: a visual loop clears when the user types, so it must not add up to the lane's runaway-loop cooldown.
+export function recordVisualLoopBlock(state) {
+  state.totals.loopsBlocked = (state.totals.loopsBlocked || 0) + 1;
+  scheduleSave();
+}
+
 export function recordCompactionGuard(state, { compacted, detected, blocked }) {
   if (!compacted && !detected) return;
   const totals = state.totals;

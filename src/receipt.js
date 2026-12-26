@@ -50,6 +50,9 @@ export function renderReceipt(data = {}) {
   const subRead = num(totals.claudeSubCacheReadTokens) + num(totals.codexSubCacheReadTokens);
   if (subRead) out.push(line("  Subscription cache reads", `${count(subRead)} tok`));
   out.push(line("  Requests", count(totals.requests)));
+  // Claude Code and Codex subscription turns are kept out of `requests`, so they get their own row.
+  const subTurns = num(totals.claudeSubRequests) + num(totals.codexSubRequests);
+  if (subTurns) out.push(line("  Subscription turns", count(subTurns)));
 
   out.push(rule, "Since the proxy started");
   const busts = data.cacheBusts || [];

@@ -7,7 +7,7 @@ import { openaiHeaders } from "./adapters/openai.js";
 import { COMPUTER_ITEM_TYPES, COMPUTER_TOOL_TYPES, chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
 import { applyCooldown, budgetOnlyHeld, effectiveRoutingMode, isForwardedModelFree, resolveAgent, resolveCost, resolveRoute, skipReason, billedUsageParts } from "./router.js";
 import {
-  estimateInputTokens, loadState, recordBudgetCap, recordCompletion, recordLoopBlock, recordOutput,
+  estimateInputTokens, loadState, recordBudgetCap, recordCompletion, recordLoopBlock, recordOutput, recordVisualLoopBlock,
   recordRequestStart, reserveBudget,
 } from "./state.js";
 import { conversationKey } from "./cache-boosters.js";
@@ -174,7 +174,10 @@ export async function handleNativeResponses(req, res, config, { plan, raw, parse
   const agent = resolveAgent(headers);
   const stateful = isStateful(parsed);
   const loopCheck = checkChainLoop(parsed, { headers, settings: config.settings });
-  if (loopCheck?.stop) return sendStop(res, loopCheck.stop, "openai");
+  if (loopCheck?.stop) {
+    recordVisualLoopBlock(loadState());
+    return sendStop(res, loopCheck.stop, "openai");
+  }
 
   let body = parsed;
   if (!stateful) {

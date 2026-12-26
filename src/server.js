@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn, recordSafeguardRequest, recordFallbackCheck } from "./state.js";
+import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordVisualLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn, recordSafeguardRequest, recordFallbackCheck } from "./state.js";
 import { admitAgent, agentGuardSnapshot, laneFor, sendStop, withAgentContext } from "./agent-guard.js";
 import { carriesSafeguards, guardedMessage, guardedReason, isFallbackCheck } from "./auto-mode.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
@@ -476,7 +476,10 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     const stop = admitAgent(laneFor(headers, parsed), { body: parsed, settings: config.settings, res, paid: true, classifier: isFallbackCheck(parsed) });
     if (stop) return sendStop(res, stop, anthropic ? "anthropic" : "openai");
     const looping = checkVisualLoop(parsed, { headers, settings: config.settings });
-    if (looping) return sendStop(res, looping, anthropic ? "anthropic" : "openai");
+    if (looping) {
+      recordVisualLoopBlock(loadState());
+      return sendStop(res, looping, anthropic ? "anthropic" : "openai");
+    }
     if (guarded) noteGuardedLane(config, parsed, headers);
     // Changes nothing here, but keeps the rest of this conversation from being rewritten.
     if (guarded) applyComputerUse(parsed, { headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
@@ -729,7 +732,10 @@ async function handleResponses(req, res, config) {
   noteWake(req.headers, parsed, config.settings);
   noteResponsesRequest(parsed, req.headers);
   const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
-  if (looping) return sendStop(res, looping, "openai");
+  if (looping) {
+    recordVisualLoopBlock(loadState());
+    return sendStop(res, looping, "openai");
+  }
   // Stateful and computer use requests go to OpenAI's own Responses API, untranslated.
   const native = planNativeResponses(config, parsed, req.headers);
   if (native) return handleNativeResponses(req, res, config, { plan: native, raw, parsed });

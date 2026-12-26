@@ -196,6 +196,14 @@ describe("receipt", () => {
     assert.match(text, /Loops blocked \(all time\) +2/);
   });
 
+  it("shows Claude and Codex subscription turns under Requests, only when there are any", () => {
+    const text = renderReceipt({ ok: true, totals: { requests: 0, claudeSubRequests: 1200, codexSubRequests: 34 } });
+    assert.match(text, /Requests +0\n +Subscription turns +1,234\n/);
+    assert.match(renderReceipt({ ok: true, totals: { claudeSubRequests: 3 } }), /Subscription turns +3/);
+    assert.match(renderReceipt({ ok: true, totals: { codexSubRequests: 2 } }), /Subscription turns +2/);
+    assert.doesNotMatch(renderReceipt(stats), /Subscription turns/);
+  });
+
   it("leaves out screenshot and MCP sections when there is nothing to show", () => {
     const text = renderReceipt({ ok: true, totals: {} });
     assert.doesNotMatch(text, /Screenshots|MCP/);
