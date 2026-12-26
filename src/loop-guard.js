@@ -1,5 +1,6 @@
 import crypto from "node:crypto";
 import { sortKeysDeep } from "./optimizer.js";
+import { estimateTokensFromBody } from "./tokens.js";
 
 export const BLOCKED_PREFIX = "BLOCKED: Loop detected";
 
@@ -445,7 +446,7 @@ export function checkCompactionLivelock(messages, settings = {}, { sessionId = "
   const window = Math.max(threshold, positiveInt(settings.compactionRereadWindow, DEFAULT_REREAD_WINDOW));
 
   const session = getSession(sessionKey(messages, sessionId, client), now);
-  const tokens = Math.ceil(JSON.stringify(messages).length / 3);
+  const tokens = estimateTokensFromBody(messages);
   const { done, lastTurn } = completedCalls(messages);
   const ids = new Set(done.map((item) => item.id));
   const marker = compactionMarker(messages);

@@ -1,9 +1,6 @@
 import { writeBlob } from "./blobs.js";
 import { protectedToolIndexes } from "./optimizer.js";
-
-function estimateTokensFromText(text) {
-  return Math.ceil(String(text || "").length / 3);
-}
+import { estimateTokensFromText } from "./tokens.js";
 
 function contentToText(content) {
   if (typeof content === "string") return content;

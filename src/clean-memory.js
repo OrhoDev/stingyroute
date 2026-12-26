@@ -4,15 +4,12 @@ import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import { atomicWriteFile, restrictFile } from "./config.js";
 import { redactSecrets } from "./optimizer.js";
+import { estimateTokensFromText } from "./tokens.js";
 
 const PROTECTED_HEADING = /^(?:#{1,6}\s+)?(?:Rules|Hard Rules|Security|SOUL)\b/i;
 const DATE_RE = /\b(\d{4}-\d{2}-\d{2})\b/;
 const IMMUTABLE_OPEN = /<!--\s*immutable\s*-->/i;
 const IMMUTABLE_CLOSE = /<!--\s*\/immutable\s*-->/i;
-
-function estimateTokensFromText(text) {
-  return Math.ceil(String(text || "").length / 3);
-}
 
 function normalizeBullet(text) {
   return String(text || "")

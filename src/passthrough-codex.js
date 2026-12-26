@@ -2,7 +2,7 @@
 // The caller's ChatGPT token is used for the one upstream request and is never stored or logged.
 import path from "node:path";
 import { isDirectLoopback, keysMatch } from "./net-guard.js";
-import { estimateTokensFromText, optimizeNativeResponsesTrailing } from "./optimizer.js";
+import { optimizeNativeResponsesTrailing } from "./optimizer.js";
 import { dedupToolLines, lineDedupAllowed } from "./line-dedup.js";
 import { laneKey } from "./affinity.js";
 import { openaiBlockedJson } from "./loop-guard.js";
@@ -21,6 +21,7 @@ import { admitAgent, laneFor, sendStop } from "./agent-guard.js";
 import { noteResponsesRequest } from "./ttl-advisor.js";
 import { filterArrivals } from "./arrival-filters.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
+import { estimateTokensFromBody } from "./tokens.js";
 
 const CHATGPT_ORIGIN = "https://chatgpt.com";
 const CODEX_BASE_PATH = "/backend-api/codex";
@@ -275,7 +276,7 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   if (lineDedupAllowed(parsed, laneKey(parsed, req.headers), config.settings)) {
     const deduped = dedupToolLines(trimmed.body);
     if (deduped !== trimmed.body) {
-      const saved = estimateTokensFromText(JSON.stringify(trimmed.body)) - estimateTokensFromText(JSON.stringify(deduped));
+      const saved = estimateTokensFromBody(trimmed.body) - estimateTokensFromBody(deduped);
       trimmed = { ...trimmed, body: deduped, tokensStripped: (trimmed.tokensStripped || 0) + Math.max(0, saved) };
     }
   }

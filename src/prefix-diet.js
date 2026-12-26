@@ -1,6 +1,4 @@
-function estimateTokensFromText(text) {
-  return Math.ceil(String(text || "").length / 3);
-}
+import { estimateTokensFromBody, estimateTokensFromText } from "./tokens.js";
 
 // Cutting between the two halves of an emoji leaves a lone surrogate, which providers reject as invalid JSON.
 export function sliceText(text, max) {
@@ -366,7 +364,7 @@ export function dedupeSystemText(text) {
 
 export function trimOlderNarration(messages, provider, settings) {
   const mode = settings?.memorySweep || "free-only";
-  const tokens = estimateTokensFromText(JSON.stringify(messages || []));
+  const tokens = estimateTokensFromBody(messages || []);
   const milestone = mode === "milestone" && tokens >= (settings?.compactAtTokens ?? 80000);
   if (!(provider?.isFree === true || milestone)) return { messages, saved: 0 };
   const keep = settings?.keepRecentToolMessages ?? 2;
@@ -455,7 +453,7 @@ export function buildPrefixAnatomy(body) {
   const other = messages.filter((msg) => msg?.role !== "system" && msg?.role !== "developer");
   const systemTokens = estimateTokensFromText(systemText);
   const toolsTokens = estimateTokensFromText(JSON.stringify(tools));
-  const messagesTokens = estimateTokensFromText(JSON.stringify(other));
+  const messagesTokens = estimateTokensFromBody(other);
   const groups = new Map();
   const servers = new Map();
   const toolRows = tools.map((tool) => {

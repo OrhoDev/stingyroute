@@ -3,9 +3,9 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { stingyHome, ensureHome, atomicWriteJson, restrictDir } from "./config.js";
 import { redactSecrets } from "./redact.js";
+import { estimateTokensFromText, IMAGE_TOKEN_ESTIMATE } from "./tokens.js";
 
 const DATA_IMAGE_RE = /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i;
-export const IMAGE_TOKEN_ESTIMATE = 800;
 const DESCRIBE_PROMPT =
   "Describe this image tersely and factually for an AI agent: layout, visible text, buttons/labels, error messages, numbers, and state. No filler.";
 const IMAGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -320,10 +320,6 @@ export function storeCachedImage(key, value, maxEntries = 500) {
     evictIfNeeded(cache, maxEntries);
     return cache.entries[key];
   });
-}
-
-function estimateTokensFromText(text) {
-  return Math.ceil(String(text || "").length / 3);
 }
 
 export function imageSourceFromPart(part) {
