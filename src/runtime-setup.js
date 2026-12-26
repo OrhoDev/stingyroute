@@ -72,7 +72,8 @@ export function runtimeSnippets(origin = "http://127.0.0.1:8787") {
     "freefall": [
       "Freefall planner, set in Freefall's environment:",
       `FREEFALL_ANTHROPIC_BASE_URL=${origin}`,
-      `FREEFALL_OPENAI_BASE_URL=${origin}`,
+      `FREEFALL_OPENAI_BASE_URL=${origin}/v1`,
+      `FREEFALL_OPENROUTER_BASE_URL=${origin}/v1`,
       `API key Freefall sends: ${key}`,
       "Live/WebSocket mode is not proxied: StingyRoute does not relay WebSockets, so its budgets and loop stops do not cover it.",
     ],

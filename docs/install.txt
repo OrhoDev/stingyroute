@@ -108,7 +108,7 @@ Print a runtime's config with "node ./bin/stingyroute.js setup <runtime>":
 opencode, opencode-v1, gemini-cli, cline, openclaw, openhands, goose, pi, aider,
 freefall, browser-use.
 
-freefall prints FREEFALL_ANTHROPIC_BASE_URL and FREEFALL_OPENAI_BASE_URL.
+freefall prints FREEFALL_ANTHROPIC_BASE_URL, FREEFALL_OPENAI_BASE_URL (/v1), and FREEFALL_OPENROUTER_BASE_URL (/v1).
 Live/WebSocket mode is not proxied. browser-use prints OPENAI_BASE_URL,
 ANTHROPIC_BASE_URL and PROXY_API_KEY settings; budget and loop stops are
 shaped so that it does not retry them.

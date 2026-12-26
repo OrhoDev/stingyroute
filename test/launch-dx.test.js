@@ -142,7 +142,8 @@ describe("setup freefall and browser-use", () => {
     const freefall = await run(["setup", "freefall"], env);
     assert.equal(freefall.code, 0, freefall.stderr);
     assert.match(freefall.stdout, /^FREEFALL_ANTHROPIC_BASE_URL=http:\/\/127\.0\.0\.1:8787$/m);
-    assert.match(freefall.stdout, /^FREEFALL_OPENAI_BASE_URL=http:\/\/127\.0\.0\.1:8787$/m);
+    assert.match(freefall.stdout, /^FREEFALL_OPENAI_BASE_URL=http:\/\/127\.0\.0\.1:8787\/v1$/m);
+    assert.match(freefall.stdout, /^FREEFALL_OPENROUTER_BASE_URL=http:\/\/127\.0\.0\.1:8787\/v1$/m);
     assert.match(freefall.stdout, /WebSocket mode is not proxied/);
     const browser = await run(["--port", "9100", "setup", "browser-use"], env);
     assert.equal(browser.code, 0, browser.stderr);
