@@ -271,6 +271,34 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 
 ---
 
+### `read_blob` tool (`stingyroute mcp`)
+
+- Read-only (`readOnlyHint: true`) over the local blob store. `id` is `blob:<id>` or the bare 16-hex id.
+- `mode` is optional. Omitted, it is inferred: `json_path`, else `query` (search), else `start_line`/`end_line` (lines), else chars.
+
+| Mode | Parameters | Returns |
+| --- | --- | --- |
+| `chars` | `offset` (0), `limit` (4000, max 8000) | Raw text, next `offset`. |
+| `lines` | `start_line` (1), `end_line` (last, inclusive) | `N: text` rows, next `start_line`. A line too long for one reply continues with `mode=chars`. |
+| `search` | `query`, `start_line`, `end_line`, `max_matches` (50, max 200) | `N: text` rows for lines containing `query` (plain text, case-insensitive), next `start_line`. Long lines are cut around the match. |
+| `json_path` | `json_path`, `offset`, `limit` | The value, pretty-printed. Dotted keys and `[n]` only (`results[0].name`, `[2].id`). Keys containing dots, brackets, spaces, quotes, commas, `*`, `?` or parentheses cannot be addressed. |
+
+- Every reply ends with a bracketed note: what is shown, the total line count, whether output was cut, and the next cursor or `next: none`. Content is capped at about 8,000 characters.
+- Unknown or expired handles, bad ranges, non-JSON blobs and invalid paths return `isError: true` with the valid range or a hint.
+
+### Spill marker format
+
+A marker that replaces or follows cut output, on its own line, with `<id>` the 16-hex blob id (`spillMarker(id)` in `src/blobs.js`):
+
+```
+[truncated; blob:<id>; read_blob id=blob:<id> mode=lines start_line=1 end_line=80]
+```
+
+- It is a function of the id only and is written once at spill time, so later turns resend identical bytes.
+- New spill sites (Workload G digests) should use it. Older markers (`[truncated; full raw output saved: blob:<id>]` and similar) stay as they are, and `read_blob` reads their handles too.
+
+---
+
 ## 3. Harness Hook Contracts
 
 | Harness | Config Paths | Post-Tool Rewrite? | Pre-Tool Deny | Critical Traps |

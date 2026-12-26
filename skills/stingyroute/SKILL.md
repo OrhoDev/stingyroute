@@ -65,7 +65,7 @@ node ./bin/stingyroute.js mcp --print-config
 
 - `fetch_clean`: fetch a public http(s) page and return cleaned text, for bulky docs or web pages (`url`, optional `maxChars`).
 - `review_local`: review a workspace file or git diff through the local proxy (`target`: `git-diff`, `git-staged`, or `file`; `path`, `question`, `model`).
-- `read_blob`: read a slice of output that StingyRoute spilled to a blob, found by its `[blob:<id>]` marker (`id`, `offset`, `limit`).
+- `read_blob`: read part of output that StingyRoute spilled to a blob. Pass the `blob:<id>` handle from the marker as `id`. Use `start_line`/`end_line` for a line range, `query` to search, `json_path` for one JSON value, or `offset`/`limit` for characters.
 - `delegate_cheap`: run a side task with its input through the local proxy instead of spending the main model's tokens (`task`, `input`, `profile`).
 - `read_image_cached`: describe a local image, reusing the image cache on a hit (`path`).
 
