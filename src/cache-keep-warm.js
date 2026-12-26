@@ -7,6 +7,8 @@ import { DEFAULT_CACHE_KEEP_WARM } from "./config.js";
 import { fleetIdentity } from "./fleet.js";
 import { prefixFingerprint } from "./state.js";
 import { redactLogText } from "./redact.js";
+import { guardedReason } from "./auto-mode.js";
+import { createTtlAdvisor } from "./ttl-advisor.js";
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const PING_TIMEOUT_MS = 30_000;
@@ -126,6 +128,8 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
   let armedBytes = 0;
   let closed = false;
   const totals = { keepWarmPings: 0, cacheReadTokens: 0, cacheWriteTokens: 0, adaptiveTtlPromotions: 0 };
+  // Watches every Anthropic turn, keep-warm on or off.
+  const advisor = createTtlAdvisor({ now, log });
 
   const settings = () => getSettings?.() || DEFAULT_CACHE_KEEP_WARM;
   const covers = (mode, current = settings()) => (mode === "sub" ? current.subscription === true : current.enabled === true);
@@ -157,7 +161,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
   function laneFor(key, identity, mode) {
     const lane = lanes.get(key) || {
       mode, session: identity.session, agentId: identity.agentId,
-      generation: 0, model: "", hasTools: false, last: null, promoted: false, promotionBlocked: false,
+      generation: 0, model: "", hasTools: false, last: null, promoted: false, hourActive: false, promotionBlocked: false,
       pings: 0, promotions: 0, stoppedReason: "",
     };
     lanes.delete(key);
@@ -239,6 +243,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
     settle(entry, usage || null, true);
     log(`[keep-warm] ping ${entry.pingCount}/${current.maxPings} | cached:${read}`);
     if (!read) return stop(key, lane, "cache_miss");
+    advisor.touch(key, sentAt);
     entry.touchedAt = sentAt;
     if (entry.pingCount >= current.maxPings) return stop(key, lane, "max_pings");
     schedule(key, lane, current.intervalMs);
@@ -267,9 +272,11 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
     const name = identity.agentId || identity.agentType || (identity.requestClass === "main" ? "" : identity.requestClass) || "main";
     const key = `${mode}|${identity.session}|${name}`;
     const current = settings();
+    const advice = advisor.begin({ key, mode, headers, body, identity });
     if (!covers(mode, current)) {
       disarm(key);
-      return null;
+      // Keep-warm is off for this traffic. The advisor still reports, and applies TTLs only when opted in.
+      return advice && { promote: (sent) => advice.apply(sent), failed: (status) => advice.failed(status), done: (usage, { body: sent }) => advice.done(usage, sent) };
     }
     const lane = laneFor(key, identity, mode);
     const model = String(body.model || "");
@@ -285,9 +292,13 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
     let promotedHere = false;
 
     return {
-      // Returns the body to send: `sent` itself unless this thread has been moved to the 1h TTL.
+      // Returns the body to send: `sent` itself unless this thread has been moved to the 1h TTL. One policy owns the
+      // markers of a request: the adaptive TTL once it has taken effect, the advisor until then.
       promote(sent) {
-        if (!settings().adaptiveTtl || !lane.promoted) return sent;
+        if (guardedReason(sent)) return sent;
+        // A warm 5m entry keeps its 5 minutes whatever the marker says, so the change waits for a cold write.
+        if (lane.promoted && (!advice || advice.cold)) lane.hourActive = true;
+        if (!settings().adaptiveTtl || !lane.hourActive) return advice ? advice.apply(sent) : sent;
         const next = promoteTtl(sent);
         promotedHere = next !== sent;
         return next;
@@ -295,16 +306,19 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
 
       // The upstream refused the turn.
       failed(status) {
+        advice?.failed(status);
         if (stale()) return;
         // Not every model or gateway takes a 1h TTL. Do not keep breaking the session with it.
         if (status === 400 && promotedHere) {
           lane.promoted = false;
+          lane.hourActive = false;
           lane.promotionBlocked = true;
         }
       },
 
       // Call after a successful reply. `body` is what was sent, `payload` its exact text or bytes.
       done(usage, { url, headers: sendHeaders, body: sent, payload, allow, onSend, onSettled, onResponse }) {
+        advice?.done(usage, sent);
         if (stale()) return;
         const config = settings();
         if (!covers(mode, config)) return;
@@ -324,7 +338,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
           lane.promoted = true;
           lane.promotions += 1;
           totals.adaptiveTtlPromotions += 1;
-          log("[keep-warm] cache expired while idle: using the 1h TTL for the rest of this session");
+          log("[keep-warm] cache expired while idle: using the 1h TTL from the next cold write of this session");
         }
         lane.last = { at: now(), cached: read + write, fingerprint };
 
@@ -360,7 +374,7 @@ export function createKeepWarm({ getSettings, now = Date.now, ttlMs = CACHE_TTL_
         adaptiveTtlPromotions: lane.promotions,
       });
     }
-    return { enabled: current.enabled === true, subscription: current.subscription === true, totals: { ...totals }, sessions };
+    return { enabled: current.enabled === true, subscription: current.subscription === true, totals: { ...totals }, sessions, ttlAdvisor: advisor.stats() };
   }
 
   function shutdown() {

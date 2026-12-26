@@ -1,8 +1,11 @@
 // List prices for turning saved tokens into an estimated dollar value, and the savings arithmetic.
 // Every figure built here is an estimate at API list price, not an invoice.
 
-// USD per 1M tokens: [input, output, cache read]. Anthropic first-party rates as of December 2026,
-// plus the paid models in providers.json.example. A model that is not listed is priced at the fallback.
+// USD per 1M tokens: [input, output, cache read]. List prices read on December 26, 2026
+// (docs/PHASE3_CHEAPENING_RESEARCH.md Section 1.1), plus the paid models in providers.json.example.
+// Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
+// OpenAI, Standard tier: https://developers.openai.com/api/docs/pricing
+// A model that is not listed is priced at the fallback.
 const TABLE = {
   "claude-fable-5-2": [8, 40, 0.2],
   "claude-mythos-5-2": [8, 40, 0.2],
@@ -22,8 +25,30 @@ const TABLE = {
   "claude-sonnet-4-5": [3, 15, 0.3],
   "claude-haiku-5-5": [0.1, 0.5, 0.01],
   "claude-haiku-4-5": [1, 5, 0.1],
+  "gpt-6.3-astra": [8, 40, 0.4],
+  "gpt-6.2-sol": [2, 10, 0.1],
+  "gpt-6.1-terra": [1, 5, 0.05],
+  "gpt-6-luna": [0.1, 0.5, 0.01],
   "gpt-4.1-mini": [0.4, 1.6, 0.1],
   "deepseek-chat": [0.28, 0.42, 0.028],
+};
+
+// Cache write rates as multiples of base input.
+// https://platform.claude.com/docs/en/build-with-claude/prompt-caching
+// https://developers.openai.com/api/docs/guides/prompt-caching
+const CLAUDE_WRITES = { write5m: 1.25, write1h: 2 };
+const GPT_WRITES = { write30m: 1.25, write12h: 2.5 };
+
+// Long-prompt tiers. The whole request is billed at the higher rates once the prompt, cached tokens included, passes
+// the threshold. `input` also multiplies cache reads and writes.
+const HAIKU_TIER = { above: 100_000, input: 5, output: 5 };
+const GPT_TIER = { above: 272_000, input: 2, output: 1.5 };
+const TIERS = {
+  "claude-haiku-5-5": HAIKU_TIER,
+  "gpt-6.3-astra": GPT_TIER,
+  "gpt-6.2-sol": GPT_TIER,
+  "gpt-6.1-terra": GPT_TIER,
+  "gpt-6-luna": GPT_TIER,
 };
 
 // The same model written as "anthropic/claude-sonnet-4.5", "claude-sonnet-4-5-20250929" or "...[1m]".
@@ -66,11 +91,73 @@ export function fallbackPrice(runtime = {}) {
 
 const usd = (tokens, per1M) => ((tokens || 0) * (per1M || 0)) / 1_000_000;
 
+// The tier of a model in the field names the router's cost estimate reads, or {} when it has none.
+export function longContextDefaults(model) {
+  const name = normalizeModel(model);
+  if (!Object.hasOwn(TIERS, name)) return {};
+  const tier = TIERS[name];
+  return { longContextThreshold: tier.above, longContextInputMultiplier: tier.input, longContextOutputMultiplier: tier.output };
+}
+
+// Every rate of a known model for a prompt of `promptTokens`, or null. `write` is the short-TTL cache write.
+export function rateCard(model, providers, promptTokens = 0) {
+  const base = priceFor(model, providers);
+  if (!base) return null;
+  const name = normalizeModel(model);
+  const tier = Object.hasOwn(TIERS, name) && promptTokens > TIERS[name].above ? TIERS[name] : null;
+  const input = base.input * (tier?.input ?? 1);
+  const card = {
+    input,
+    output: base.output * (tier?.output ?? 1),
+    cacheRead: base.cacheRead * (tier?.input ?? 1),
+    write: input,
+    longContext: Boolean(tier),
+  };
+  const writes = name.startsWith("claude-") ? CLAUDE_WRITES : /^gpt-(5\.[6-9]|[6-9])/.test(name) ? GPT_WRITES : null;
+  if (writes) {
+    for (const [field, multiple] of Object.entries(writes)) card[field] = input * multiple;
+    card.write = card.write5m ?? card.write30m;
+  }
+  return card;
+}
+
+// The values config.js and .env.example ship with. Anything else was set by the user on purpose.
+const PLACEHOLDER = { input: 0.5, output: 2 };
+
+function shadowOverride(runtime) {
+  return Number(runtime.shadowBillInputPer1M ?? PLACEHOLDER.input) !== PLACEHOLDER.input
+    || Number(runtime.shadowBillOutputPer1M ?? PLACEHOLDER.output) !== PLACEHOLDER.output;
+}
+
+// The bill without StingyRoute. `rawTokens` is the prompt the client sent, split between uncached input, cache read
+// and cache write in the proportions the provider reported. `basis` says how far the figure can be trusted:
+// "model" is that model's list price, "override" the user's own shadow rates, "fallback" an estimate for a model
+// with no known price.
+export function shadowFor({ runtime = {}, providers, model, rawTokens = 0, promptTokens = 0, cacheReadTokens = 0, cacheWriteTokens = 0, outputTokens = 0 }) {
+  const total = rawTokens || promptTokens;
+  const card = shadowOverride(runtime) ? null : rateCard(model, providers, total);
+  if (!card) {
+    const flat = fallbackPrice(runtime);
+    return { usd: usd(total, flat.input) + usd(outputTokens, flat.output), basis: shadowOverride(runtime) ? "override" : "fallback" };
+  }
+  return { usd: inputAt(card, total, { promptTokens, cacheReadTokens, cacheWriteTokens }) + usd(outputTokens, card.output), basis: "model" };
+}
+
+// `tokens` of input at a rate card, split the way the provider split the prompt it actually saw.
+function inputAt(card, tokens, { promptTokens, cacheReadTokens = 0, cacheWriteTokens = 0 } = {}) {
+  const scale = promptTokens > 0 ? tokens / promptTokens : 0;
+  const read = Math.min(tokens, cacheReadTokens * scale);
+  const write = Math.min(tokens - read, cacheWriteTokens * scale);
+  return usd(tokens - read - write, card.input) + usd(read, card.cacheRead) + usd(write, card.write ?? card.input);
+}
+
 // What one routed request saved. `baseline` is the price of the model the client asked for, or null.
 // Free-tier and offloaded turns are compared with it (or the fallback); other turns only count what was stripped.
-export function routedSavings({ rawTokens, forwardedTokens, completionTokens, costUsd, isFree, offloaded, switched, baseline, served, fallback }) {
+export function routedSavings({ rawTokens, forwardedTokens, completionTokens, costUsd, isFree, offloaded, switched, baseline, served, fallback, parts }) {
   const stripped = Math.max(0, (rawTokens || 0) - (forwardedTokens || 0));
-  const atBaseline = (price) => usd(forwardedTokens, price.input) + usd(completionTokens, price.output);
+  // With the provider's cache split, a known baseline is not charged full input for tokens it would have read from cache.
+  const atBaseline = (price) => usd(completionTokens, price.output)
+    + (parts && price.cacheRead !== undefined && price.write !== undefined ? inputAt(price, forwardedTokens || 0, parts) : usd(forwardedTokens, price.input));
   const cheaper = Boolean(switched && baseline && (costUsd || 0) < atBaseline(baseline));
   const moved = Boolean(isFree || offloaded || cheaper);
   const price = moved ? baseline || fallback : served;
@@ -103,6 +190,7 @@ export function subscriptionSavings({ model, tokensStripped, cacheReadTokens, pr
 }
 
 // The two headline figures. Tokens recorded before prices were tracked are valued at the fallback.
+// Net savings subtract what keep-warm pings cost. read_blob retrievals are not recorded, so they are not subtracted.
 export function savingsSummary(totals = {}, runtime = {}) {
   const fallback = fallbackPrice(runtime);
   const n = (name) => Number(totals[name] || 0);
@@ -111,10 +199,19 @@ export function savingsSummary(totals = {}, runtime = {}) {
   const offloaded = n("offloadedTokens");
   const offloadedUsd = n("offloadedSavedUsd");
   const subRead = n("claudeSubCacheReadTokens") + n("codexSubCacheReadTokens");
+  const pingUsd = n("keepWarmSpendUsd");
+  // Anything not priced from a known model or the user's own rates, older history included, is an estimate.
+  const shadowEstimatedUsd = Math.max(0, n("shadowBillUsd") - n("shadowModelUsd") - n("shadowOverrideUsd"));
   return {
+    shadowBill: {
+      usd: n("shadowBillUsd"),
+      estimatedUsd: shadowEstimatedUsd,
+      label: shadowEstimatedUsd > 1e-9 ? "includes estimates at the fallback rate" : "list price",
+    },
     netSaved: {
       tokens: stripped + offloaded,
-      usd: strippedUsd + offloadedUsd,
+      usd: strippedUsd + offloadedUsd - pingUsd,
+      keepWarmPingUsd: pingUsd,
       strippedTokens: stripped,
       strippedUsd,
       offloadedTokens: offloaded,

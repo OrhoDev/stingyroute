@@ -17,6 +17,7 @@ import { createSplitMeter } from "./output-waste.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
 import { guardedMessage, guardedReason } from "./auto-mode.js";
 import { admitAgent, laneFor, sendStop } from "./agent-guard.js";
+import { noteResponsesRequest } from "./ttl-advisor.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
 const CHATGPT_ORIGIN = "https://chatgpt.com";
@@ -239,6 +240,7 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
     return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage, meter) => record(config, "", usage, meter, 0) });
   }
 
+  noteResponsesRequest(parsed, req.headers);
   const view = compactionView(parsed);
   const meta = {
     sessionId: String(parsed.prompt_cache_key || req.headers.session_id || req.headers["session-id"] || ""),

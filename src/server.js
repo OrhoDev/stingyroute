@@ -29,6 +29,7 @@ import { fleetRows, prefixTax } from "./fleet.js";
 import { savingsSummary } from "./pricing.js";
 import { autoOffloadActive, computePace } from "./pace.js";
 import { createKeepWarm } from "./cache-keep-warm.js";
+import { noteResponsesRequest } from "./ttl-advisor.js";
 import { geminiClientKey, geminiRoute, handleGemini, isGeminiPath } from "./gemini-native.js";
 import { runtimeLane, setRuntimeStore } from "./runtimes.js";
 import { stateStore } from "./runtime-memory.js";
@@ -684,6 +685,7 @@ async function handleResponses(req, res, config) {
   const stop = admitAgent(laneFor(req.headers, parsed), { body: parsed, settings: config.settings, res, paid: true });
   if (stop) return sendStop(res, stop, "openai");
   noteWake(req.headers, parsed, config.settings);
+  noteResponsesRequest(parsed, req.headers);
   const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
   if (looping) return sendStop(res, looping, "openai");
   parsed = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });

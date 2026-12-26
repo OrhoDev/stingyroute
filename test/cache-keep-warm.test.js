@@ -282,7 +282,7 @@ describe("keep-warm through the subscription passthrough", () => {
     assert.deepEqual([pings().length, proxy.keepWarm.pending], [0, 0]);
   });
 
-  it("moves a session to the 1h TTL after its cache expired during a long pause", async () => {
+  it("moves a session to the 1h TTL on the cold write after its cache expired during a long pause", async () => {
     await start({ keepWarm: { subscription: true, maxPings: 0 }, clockSeam: { now: () => Date.now() + clock } });
     reply = () => ok(0, 6000);
     await send(body(), sub());
@@ -292,9 +292,13 @@ describe("keep-warm through the subscription passthrough", () => {
     await send(second, sub());
     assert.equal(lane().adaptiveTtlPromotions, 1);
     assert.equal(JSON.stringify(turns()[1].json).includes('"1h"'), false);
+    // The entry just written is warm, so changing its marker now would not extend it.
     reply = () => ok(6000, 100);
     await send(second, sub());
-    const third = turns()[2].json;
+    assert.equal(JSON.stringify(turns()[2].json).includes('"1h"'), false);
+    clock += 6 * 60 * 1000;
+    await send(second, sub());
+    const third = turns()[3].json;
     assert.deepEqual([third.system[0].cache_control, third.messages[0].content[0].cache_control], [{ type: "ephemeral", ttl: "1h" }, { type: "ephemeral", ttl: "1h" }]);
     assert.equal(proxy.keepWarm.stats().totals.adaptiveTtlPromotions, 1);
   });
@@ -319,8 +323,10 @@ describe("keep-warm through the subscription passthrough", () => {
     await send(body(), sub());
     clock += 6 * 60 * 1000;
     await send(body(), sub());
+    clock += 6 * 60 * 1000;
     reply = () => ({ status: 400 });
     assert.equal(await send(body(), sub()), 400);
+    assert.equal(turns()[2].json.system[0].cache_control.ttl, "1h");
     reply = () => ok();
     await send(body(), sub());
     assert.equal(turns()[3].json.system[0].cache_control.ttl, undefined);
