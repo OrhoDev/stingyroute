@@ -1,7 +1,9 @@
 // npm run bench: replays the fixture corpus through the proxy and checks determinism, prefix stability and
 // verbatim passthrough, then prices what the upstream received. Offline, no keys, no spend.
+// Options: --trace <file> also prices recorded provider usage (see bench/compare.js).
 import assert from "node:assert/strict";
-import { allFixtures } from "./fixtures.js";
+import { allFixtures, guardFixtures } from "./fixtures.js";
+import { compareFixture, loadExtraFixtures, printComparison, printTrace } from "./compare.js";
 import { SSE_REPLY, inputCost, prefixBreaks, replay } from "./harness.js";
 
 const OFF = { lineDedup: false, cacheBoosters: { anthropicSystemSplit: false, anthropicSystemSplitPassthrough: false } };
@@ -10,11 +12,21 @@ const SPLIT_ONLY = { ...ON, lineDedup: false };
 const usd = (value) => `$${value.toFixed(4)}`;
 const percent = (from, to) => (from ? `${(((from - to) / from) * 100).toFixed(1)}%` : "0.0%");
 
-const rows = [];
-let failures = 0;
-const totals = { client: 0, off: 0, split: 0, on: 0, turns: 0 };
+const args = process.argv.slice(2);
+const traceFlag = args.findIndex((arg) => arg === "--trace" || arg.startsWith("--trace="));
+const traceFile = traceFlag < 0 ? "" : args[traceFlag].slice("--trace=".length) || args[traceFlag + 1] || "";
+if (traceFlag >= 0 && !traceFile) throw new Error("--trace needs a file");
 
-for (const fixture of allFixtures()) {
+const rows = [];
+const compared = [];
+const guard = { turns: 0, exact: 0 };
+const extra = await loadExtraFixtures();
+const core = allFixtures();
+const guards = guardFixtures();
+let failures = 0;
+const totals = { client: 0, off: 0, split: 0, on: 0, turns: 0, defaults: 0 };
+
+for (const fixture of [...core, ...guards, ...extra.fixtures]) {
   const check = (name, fn) => {
     try {
       fn();
@@ -23,10 +35,22 @@ for (const fixture of allFixtures()) {
       console.log(`FAIL ${fixture.name}: ${name}: ${err.message.split("\n")[0]}`);
     }
   };
-  const off = await replay(fixture, OFF);
-  const on = await replay(fixture, ON);
-  const again = await replay(fixture, ON);
-  const splitOnly = await replay(fixture, SPLIT_ONLY);
+  const onSettings = { ...ON, ...fixture.on };
+  let off;
+  let on;
+  let again;
+  let splitOnly;
+  let defaults;
+  try {
+    off = await replay(fixture, { ...OFF, ...fixture.off }, fixture.offEnv);
+    on = await replay(fixture, onSettings, fixture.onEnv);
+    again = await replay(fixture, onSettings, fixture.onEnv);
+    splitOnly = await replay(fixture, SPLIT_ONLY);
+    defaults = await replay(fixture);
+  } catch (err) {
+    check("replay", () => { throw err; });
+    continue;
+  }
   check("same bytes on a second replay", () => on.forEach((r, i) => assert.equal(again[i].sent.body, r.sent.body, `turn ${i}`)));
   check("earlier messages resent unchanged", () => assert.deepEqual(prefixBreaks(on), []));
   check("client prompt_cache_key and session_id kept", () => on.forEach(({ turn, sent }) => {
@@ -39,10 +63,16 @@ for (const fixture of allFixtures()) {
     }
   }));
   if (fixture.verbatim) {
+    guard.turns += on.length;
+    guard.exact += on.filter((r, i) => [r, off[i], defaults[i]].every(({ sent, turn }) => sent.body === turn.body)).length;
+    check("anthropic-beta byte for byte", () => on.forEach(({ turn, sent }) => assert.equal(sent.headers["anthropic-beta"], turn.headers["anthropic-beta"])));
     check("safeguards request byte for byte", () => on.forEach(({ turn, sent }) => assert.equal(sent.body, turn.body)));
     check("safeguard_results and tool_use IDs byte for byte", () => on.forEach(({ response }) => assert.equal(response.text, SSE_REPLY)));
   }
   const price = (results, side) => inputCost(results.map(({ turn, sent }) => ({ at: turn.at, body: JSON.parse(side === "client" ? turn.body : sent.body) })), fixture.mode);
+  compared.push({ ...compareFixture({ fixture, off, on }), guard: guards.includes(fixture) });
+  if (!core.includes(fixture)) continue;
+  totals.defaults += price(defaults, "sent").usd;
   const cost = { client: price(on, "client"), off: price(off, "sent"), split: price(splitOnly, "sent"), on: price(on, "sent") };
   totals.client += cost.client.usd;
   totals.off += cost.off.usd;
@@ -63,6 +93,17 @@ for (const fixture of allFixtures()) {
 
 console.table(rows);
 console.log(`${totals.turns} turns | client direct ${usd(totals.client)} | J off ${usd(totals.off)} | split only ${usd(totals.split)} | split + dedup ${usd(totals.on)} | J saves ${percent(totals.off, totals.on)} of input cost over J off`);
+console.log(`Default settings (line dedup off): ${usd(totals.defaults)}, ${percent(totals.client, totals.defaults)} below client direct. "J on" turns on features that are off by default.`);
 console.log("Input-side list-price estimates (4 characters per token, simulated prompt cache) on synthetic fixtures. Not billed amounts.");
+console.log("Prices: claude-sonnet-5-6 from src/pricing.js. gpt-6 has no list price there, so $2 input and $0.20 cached per 1M are assumed.");
+console.log("Cache writes: Anthropic 1.25x input (5m) or 2x (1h). OpenAI write fees are not modeled.");
+
+if (printComparison(compared) > 0) failures += 1;
+console.log(`Safeguards passthrough: ${guard.exact}/${guard.turns} auto-mode turns byte-identical with default settings, feature off and feature on.`);
+if (guard.exact !== guard.turns) failures += 1;
+if (!extra.found) console.log("Phase 3 fixtures: test/fixtures/phase3/ not present.");
+else console.log(`Phase 3 fixtures: ${extra.fixtures.length} included${extra.skipped.length ? `, skipped ${extra.skipped.join(", ")}` : ""}. They are not in the totals of the first table.`);
+if (traceFile) printTrace(traceFile);
+else console.log("\nRun labelled: fixture replay, not a live bill. No paid calls were made. Use --trace <file> for recorded usage.");
 console.log(failures ? `${failures} check(s) FAILED` : "All determinism and passthrough checks passed.");
 process.exitCode = failures ? 1 : 0;

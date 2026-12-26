@@ -168,4 +168,36 @@ export function codexFixtures() {
   return [{ name: "codex-session", mode: "codex-sub", turns }];
 }
 
+// Auto-mode requests beyond the one in claudeFixtures. Checked like the rest, and left out of the savings totals so
+// those stay comparable between releases.
+export function guardFixtures() {
+  const beta = `${BETA},dangerous-tool-use-2026-09-03`;
+  const repeated = history("Clean the build folder.", 5, "bench-guard");
+  const fallback = (steps) => claudeBody({
+    system: claudeSystem(1),
+    messages: history("Clean the build folder.", steps, "bench-fallback"),
+    extra: { metadata: { user_id: JSON.stringify({ fallback_check: 1 }) } },
+  });
+  return [
+    {
+      name: "safeguards-api-key",
+      mode: "api-anthropic",
+      verbatim: true,
+      nativeAnthropic: true,
+      turns: [0, 1].map((i) => ({
+        at: i * 20,
+        lane: "safe-api:main",
+        headers: { "content-type": "application/json", "anthropic-version": "2023-06-01", "anthropic-beta": beta },
+        body: `{ "model":"${MODEL}", "max_tokens":64, "stream":true,  "safeguards":[{"type":"dangerous_tool_use"}], "system":${JSON.stringify(claudeSystem(1))}, "messages":${JSON.stringify(repeated.slice(0, 7 + i * 4))} }`,
+      })),
+    },
+    {
+      name: "fallback-check",
+      mode: "claude-sub",
+      verbatim: true,
+      turns: [0, 1].map((i) => ({ at: i * 20, lane: "fallback:main", headers: claudeHeaders("bench-fallback", { "anthropic-beta": beta }), body: fallback(3 + i) })),
+    },
+  ];
+}
+
 export const allFixtures = () => [...claudeFixtures(), ...apiAnthropicFixtures(), ...apiOpenAiFixtures(), ...codexFixtures()];

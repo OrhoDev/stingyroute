@@ -21,7 +21,7 @@ import {
 import { loadState, flushStateSync, cacheMetrics, acquireStateLock, releaseStateLock } from "../src/state.js";
 import { listenProxy } from "../src/server.js";
 import { findCloudflared, startTunnel, stopTunnel, cloudflaredInstallHelp } from "../src/tunnel.js";
-import { runDoctor } from "../src/doctor.js";
+import { checkPort, runDoctor } from "../src/doctor.js";
 import { runtimeSnippets } from "../src/runtime-setup.js";
 import { runSync } from "../src/sync.js";
 import { runAddWizard, runModelsCommand } from "../src/add-provider.js";
@@ -73,19 +73,17 @@ function parseArgs(argv) {
 }
 
 function printHelp() {
-  console.log(`StingyRoute: local LLM cost-saving proxy
+  console.log(`StingyRoute: local spend control, prompt-cache debugging, and computer-use optimization for coding agents
 
-Usage:
-  stingyroute init
-  stingyroute setup claude-sub [--local]    Use your Claude Pro/Max plan through StingyRoute
-  stingyroute setup codex-sub [--local]     Use your ChatGPT Plus/Pro plan through StingyRoute
+Usage (bring your own API keys):
+  stingyroute init                          Configure your own provider API keys
   stingyroute setup <runtime>               Print the config for opencode, opencode-v1, gemini-cli, cline,
                                             openclaw, openhands, goose, pi or aider
   stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]
   stingyroute [--port 8787] [--local] claude [args...]
   stingyroute [--port 8787] [--local] codex [args...]
   stingyroute stats
-  stingyroute doctor
+  stingyroute [--port 8787] doctor
   stingyroute sync
   stingyroute add
   stingyroute models <providerId-or-baseUrl> [--search <term>] [--dialect openai|gemini|anthropic]
@@ -93,6 +91,12 @@ Usage:
   stingyroute hook --target <claude|copilot|cursor|codex|antigravity|gemini-cli> [pre-tool|post-tool|pre-compact] [--print-config]
   stingyroute mcp [--print-config]
   stingyroute clip [--mode aggressive|light] [--kind auto|dom|log|file|json] [--no-redact] [--dry-run] [--stdin] [--stdout] [--max-chars N]
+
+Advanced: local subscription passthrough (optional, off by default, loopback only)
+  stingyroute setup claude-sub [--local]    Forward your own local Claude Code login to Anthropic
+  stingyroute setup codex-sub [--local]     Forward your own local Codex login to OpenAI
+  Provider terms apply. See Anthropic's Usage Policy (effective December 8, 2026):
+  https://www.anthropic.com/legal/aup
 `);
 }
 
@@ -104,7 +108,7 @@ async function ask(rl, question) {
 async function cmdInit() {
   ensureHome();
   const rl = readline.createInterface({ input, output });
-  console.log("StingyRoute init — paste API keys you have. Leave blank to skip.\n");
+  console.log("StingyRoute init: paste API keys you have. Leave blank to skip.\n");
   const keys = {};
   const prompts = [
     ["GEMINI_API_KEY", "Gemini API key"],
@@ -171,7 +175,7 @@ async function cmdInit() {
   console.log("Generic OpenAI client");
   console.log("  OPENAI_BASE_URL=http://127.0.0.1:8787/v1");
   console.log(`  OPENAI_API_KEY=${proxyKey}`);
-  console.log("\nOn a Claude Pro/Max or ChatGPT Plus/Pro plan instead? Run:");
+  console.log("\nAdvanced, optional: forward your own local Claude Code or Codex login (see provider terms):");
   console.log("  stingyroute setup claude-sub");
   console.log("  stingyroute setup codex-sub");
 }
@@ -240,6 +244,8 @@ export function cmdSetup(args) {
   const origin = `http://127.0.0.1:${Number(process.env.PORT) || 8787}`;
   const lines = kind === "claude" ? claudeSubInstructions(origin, shellConflicts) : codexSubInstructions(origin);
   console.log(lines.join("\n"));
+  console.log("\nProvider terms apply to you. Anthropic's Usage Policy (effective December 8, 2026) prohibits services that route requests through consumer subscriptions.");
+  console.log("Read https://www.anthropic.com/legal/aup and https://code.claude.com/docs/en/legal-and-compliance before using subscription passthrough.");
   const host = String(process.env.HOST || "").trim().toLowerCase();
   if (host && !["127.0.0.1", "localhost", "::1", "[::1]"].includes(host)) {
     console.log(`\nWARNING: HOST=${host}. Subscription passthrough only works when StingyRoute binds to 127.0.0.1.`);
@@ -251,7 +257,7 @@ function pad(value, width) {
 }
 
 function formatRate(rate) {
-  if (rate == null || !Number.isFinite(rate)) return "—";
+  if (rate == null || !Number.isFinite(rate)) return "-";
   return `${(rate * 100).toFixed(1)}%`;
 }
 
@@ -342,7 +348,13 @@ async function cmdStart(args) {
     throw err;
   }
   process.on("exit", releaseStateLock);
-  const server = await listenProxy(config);
+  let server;
+  try {
+    server = await listenProxy(config);
+  } catch (err) {
+    if (err.code !== "EADDRINUSE") throw err;
+    throw new Error((await checkPort(config.runtime.port, config.runtime.host)).message);
+  }
   console.log(`StingyRoute listening on http://${config.runtime.host}:${config.runtime.port}`);
   console.log(`Dashboard: http://${config.runtime.host}:${config.runtime.port}/`);
   console.log(config.runtime.envFile ? `Env: ${config.runtime.envFile}` : "Env: none. Copy .env.example to .env and set OPENROUTER_API_KEY.");
@@ -385,7 +397,7 @@ async function cmdStart(args) {
 }
 
 async function cmdDoctor(args) {
-  const config = loadConfig({ local: Boolean(args.local) });
+  const config = loadConfig({ port: args.port, local: Boolean(args.local) });
   await runDoctor(config);
 }
 

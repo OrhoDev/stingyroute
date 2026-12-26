@@ -110,15 +110,21 @@ const URLS = { "claude-sub": "/v1/messages?beta=true", "codex-sub": "/v1/respons
 const routeSettings = (mode) => (mode.startsWith("api-") ? { subscriptionPassthrough: { ...DEFAULT_SETTINGS.subscriptionPassthrough, claude: false, codex: false } } : {});
 
 // Replays one fixture through a fresh proxy and returns what the upstream and the client received, per turn.
-export async function replay(fixture, settings = {}) {
+export async function replay(fixture, settings = {}, env = {}) {
   resetAll();
+  const saved = Object.keys(env).map((name) => [name, process.env[name]]);
+  Object.assign(process.env, env);
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-bench-"));
   setStatePath(path.join(dir, "state.json"));
   process.env.BENCH_ANTHROPIC_KEY = "bench-anthropic-key";
   process.env.BENCH_OPENAI_KEY = "bench-openai-key";
   const upstream = fakeUpstream();
   const upstreamPort = await listen(upstream.server);
-  const proxy = createProxyServer(benchConfig(upstreamPort, dir, { ...routeSettings(fixture.mode), ...settings }));
+  const config = benchConfig(upstreamPort, dir, { ...routeSettings(fixture.mode), ...settings });
+  // The API-key auto-mode route only accepts Anthropic's own host. Its bytes still go to the loopback upstream,
+  // through runtime.anthropicPassthroughUrl, so only guarded fixtures may set this.
+  if (fixture.nativeAnthropic) config.providers[0].baseUrl = "https://api.anthropic.com";
+  const proxy = createProxyServer(config);
   const port = await listen(proxy);
   const log = console.log;
   console.log = () => {};
@@ -137,6 +143,10 @@ export async function replay(fixture, settings = {}) {
     flushStateSync();
     setStatePath(null);
     fs.rmSync(dir, { recursive: true, force: true });
+    for (const [name, value] of saved) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
+    }
   }
   return out;
 }
