@@ -1,0 +1,13 @@
+{
+  "name": "npm-test",
+  "family": "test",
+  "tool": "Bash",
+  "command": "npm test",
+  "mustKeep": [
+    "✖ rejects a bad token",
+    "200 !== 401",
+    "auth.test.js:12:10",
+    "ℹ fail 1"
+  ],
+  "output": "> app@1.0.0 test\n> node --test\n\n✔ keeps value 1 stable (0.1ms)\n✔ keeps value 2 stable (0.2ms)\n✔ keeps value 3 stable (0.3ms)\n✔ keeps value 4 stable (0.4ms)\n✔ keeps value 5 stable (0.5ms)\n✔ keeps value 6 stable (0.6ms)\n✔ keeps value 7 stable (0.7ms)\n✔ keeps value 8 stable (0.8ms)\n✔ keeps value 9 stable (0.9ms)\n✔ keeps value 10 stable (0.10ms)\n✔ keeps value 11 stable (0.11ms)\n✔ keeps value 12 stable (0.12ms)\n✔ keeps value 13 stable (0.13ms)\n✔ keeps value 14 stable (0.14ms)\n✔ keeps value 15 stable (0.15ms)\n✔ keeps value 16 stable (0.16ms)\n✔ keeps value 17 stable (0.17ms)\n✔ keeps value 18 stable (0.18ms)\n✔ keeps value 19 stable (0.19ms)\n✔ keeps value 20 stable (0.20ms)\n✔ keeps value 21 stable (0.21ms)\n✔ keeps value 22 stable (0.22ms)\n✔ keeps value 23 stable (0.23ms)\n✔ keeps value 24 stable (0.24ms)\n✔ keeps value 25 stable (0.25ms)\n✔ keeps value 26 stable (0.26ms)\n✔ keeps value 27 stable (0.27ms)\n✔ keeps value 28 stable (0.28ms)\n✔ keeps value 29 stable (0.29ms)\n✔ keeps value 30 stable (0.30ms)\n✔ keeps value 31 stable (0.31ms)\n✔ keeps value 32 stable (0.32ms)\n✔ keeps value 33 stable (0.33ms)\n✔ keeps value 34 stable (0.34ms)\n✔ keeps value 35 stable (0.35ms)\n✔ keeps value 36 stable (0.36ms)\n✔ keeps value 37 stable (0.37ms)\n✔ keeps value 38 stable (0.38ms)\n✔ keeps value 39 stable (0.39ms)\n✔ keeps value 40 stable (0.40ms)\n✖ rejects a bad token (3.1ms)\n  AssertionError [ERR_ASSERTION]: 200 !== 401\n      at TestContext.<anonymous> (file:///srv/app/test/auth.test.js:12:10)\nℹ tests 41\nℹ pass 40\nℹ fail 1"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "vite-build",
+  "family": "build",
+  "tool": "Bash",
+  "command": "npm run build",
+  "mustKeep": [
+    "1842 modules transformed",
+    "Some chunks are larger than 500 kB",
+    "built in 6.21s"
+  ],
+  "output": "> app@1.0.0 build\n> vite build\n\nvite v6.0.0 building for production...\ntransforming...\n✓ 1842 modules transformed.\nrendering chunks...\ncomputing gzip size...\ndist/assets/chunk-1-a1b2c3.js      1.42 kB │ gzip:  1.10 kB\ndist/assets/chunk-2-a1b2c3.js      2.42 kB │ gzip:  2.10 kB\ndist/assets/chunk-3-a1b2c3.js      3.42 kB │ gzip:  3.10 kB\ndist/assets/chunk-4-a1b2c3.js      4.42 kB │ gzip:  4.10 kB\ndist/assets/chunk-5-a1b2c3.js      5.42 kB │ gzip:  5.10 kB\ndist/assets/chunk-6-a1b2c3.js      6.42 kB │ gzip:  6.10 kB\ndist/assets/chunk-7-a1b2c3.js      7.42 kB │ gzip:  7.10 kB\ndist/assets/chunk-8-a1b2c3.js      8.42 kB │ gzip:  8.10 kB\ndist/assets/chunk-9-a1b2c3.js      9.42 kB │ gzip:  9.10 kB\ndist/assets/chunk-10-a1b2c3.js      10.42 kB │ gzip:  10.10 kB\ndist/assets/chunk-11-a1b2c3.js      11.42 kB │ gzip:  11.10 kB\ndist/assets/chunk-12-a1b2c3.js      12.42 kB │ gzip:  12.10 kB\ndist/assets/chunk-13-a1b2c3.js      13.42 kB │ gzip:  13.10 kB\ndist/assets/chunk-14-a1b2c3.js      14.42 kB │ gzip:  14.10 kB\ndist/assets/chunk-15-a1b2c3.js      15.42 kB │ gzip:  15.10 kB\ndist/assets/chunk-16-a1b2c3.js      16.42 kB │ gzip:  16.10 kB\ndist/assets/chunk-17-a1b2c3.js      17.42 kB │ gzip:  17.10 kB\ndist/assets/chunk-18-a1b2c3.js      18.42 kB │ gzip:  18.10 kB\ndist/assets/chunk-19-a1b2c3.js      19.42 kB │ gzip:  19.10 kB\ndist/assets/chunk-20-a1b2c3.js      20.42 kB │ gzip:  20.10 kB\ndist/assets/chunk-21-a1b2c3.js      21.42 kB │ gzip:  21.10 kB\ndist/assets/chunk-22-a1b2c3.js      22.42 kB │ gzip:  22.10 kB\ndist/assets/chunk-23-a1b2c3.js      23.42 kB │ gzip:  23.10 kB\ndist/assets/chunk-24-a1b2c3.js      24.42 kB │ gzip:  24.10 kB\ndist/assets/chunk-25-a1b2c3.js      25.42 kB │ gzip:  25.10 kB\ndist/assets/chunk-26-a1b2c3.js      26.42 kB │ gzip:  26.10 kB\ndist/assets/chunk-27-a1b2c3.js      27.42 kB │ gzip:  27.10 kB\ndist/assets/chunk-28-a1b2c3.js      28.42 kB │ gzip:  28.10 kB\ndist/assets/chunk-29-a1b2c3.js      29.42 kB │ gzip:  29.10 kB\ndist/assets/chunk-30-a1b2c3.js      30.42 kB │ gzip:  30.10 kB\n(!) Some chunks are larger than 500 kB after minification.\n✓ built in 6.21s"
+}

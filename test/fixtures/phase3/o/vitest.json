@@ -1,0 +1,13 @@
+{
+  "name": "vitest",
+  "family": "test",
+  "tool": "Bash",
+  "command": "npx vitest run",
+  "mustKeep": [
+    "× applies the discount",
+    "AssertionError: expected 90 to be 80",
+    "src/cart.test.ts:21:30",
+    "1 failed | 142 passed (143)"
+  ],
+  "output": " RUN  v2.1.0 /srv/app\n\n ✓ src/components/widget1.test.ts (4 tests) 1ms\n ✓ src/components/widget2.test.ts (4 tests) 2ms\n ✓ src/components/widget3.test.ts (4 tests) 3ms\n ✓ src/components/widget4.test.ts (4 tests) 4ms\n ✓ src/components/widget5.test.ts (4 tests) 5ms\n ✓ src/components/widget6.test.ts (4 tests) 6ms\n ✓ src/components/widget7.test.ts (4 tests) 7ms\n ✓ src/components/widget8.test.ts (4 tests) 8ms\n ✓ src/components/widget9.test.ts (4 tests) 9ms\n ✓ src/components/widget10.test.ts (4 tests) 10ms\n ✓ src/components/widget11.test.ts (4 tests) 11ms\n ✓ src/components/widget12.test.ts (4 tests) 12ms\n ✓ src/components/widget13.test.ts (4 tests) 13ms\n ✓ src/components/widget14.test.ts (4 tests) 14ms\n ✓ src/components/widget15.test.ts (4 tests) 15ms\n ✓ src/components/widget16.test.ts (4 tests) 16ms\n ✓ src/components/widget17.test.ts (4 tests) 17ms\n ✓ src/components/widget18.test.ts (4 tests) 18ms\n ✓ src/components/widget19.test.ts (4 tests) 19ms\n ✓ src/components/widget20.test.ts (4 tests) 20ms\n ✓ src/components/widget21.test.ts (4 tests) 21ms\n ✓ src/components/widget22.test.ts (4 tests) 22ms\n ✓ src/components/widget23.test.ts (4 tests) 23ms\n ✓ src/components/widget24.test.ts (4 tests) 24ms\n ✓ src/components/widget25.test.ts (4 tests) 25ms\n ✓ src/components/widget26.test.ts (4 tests) 26ms\n ✓ src/components/widget27.test.ts (4 tests) 27ms\n ✓ src/components/widget28.test.ts (4 tests) 28ms\n ✓ src/components/widget29.test.ts (4 tests) 29ms\n ✓ src/components/widget30.test.ts (4 tests) 30ms\n ✓ src/components/widget31.test.ts (4 tests) 31ms\n ✓ src/components/widget32.test.ts (4 tests) 32ms\n ✓ src/components/widget33.test.ts (4 tests) 33ms\n ✓ src/components/widget34.test.ts (4 tests) 34ms\n ✓ src/components/widget35.test.ts (4 tests) 35ms\n ❯ src/cart.test.ts (3 tests | 1 failed) 14ms\n   × applies the discount 6ms\n\n⎯⎯⎯⎯⎯⎯⎯ Failed Tests 1 ⎯⎯⎯⎯⎯⎯⎯\n\n FAIL  src/cart.test.ts > applies the discount\nAssertionError: expected 90 to be 80\n ❯ src/cart.test.ts:21:30\n\n Test Files  1 failed | 35 passed (36)\n      Tests  1 failed | 142 passed (143)\n   Duration  3.02s"
+}

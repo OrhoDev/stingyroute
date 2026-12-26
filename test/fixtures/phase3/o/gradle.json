@@ -1,0 +1,12 @@
+{
+  "name": "gradle",
+  "family": "build",
+  "tool": "Bash",
+  "command": "./gradlew build",
+  "mustKeep": [
+    "> Task :app:compileJava FAILED",
+    "App.java:12: error: cannot find symbol",
+    "BUILD FAILED in 14s"
+  ],
+  "output": "> Task :module1:compileJava UP-TO-DATE\n> Task :module2:compileJava UP-TO-DATE\n> Task :module3:compileJava UP-TO-DATE\n> Task :module4:compileJava UP-TO-DATE\n> Task :module5:compileJava UP-TO-DATE\n> Task :module6:compileJava UP-TO-DATE\n> Task :module7:compileJava UP-TO-DATE\n> Task :module8:compileJava UP-TO-DATE\n> Task :module9:compileJava UP-TO-DATE\n> Task :module10:compileJava UP-TO-DATE\n> Task :module11:compileJava UP-TO-DATE\n> Task :module12:compileJava UP-TO-DATE\n> Task :module13:compileJava UP-TO-DATE\n> Task :module14:compileJava UP-TO-DATE\n> Task :module15:compileJava UP-TO-DATE\n> Task :module16:compileJava UP-TO-DATE\n> Task :module17:compileJava UP-TO-DATE\n> Task :module18:compileJava UP-TO-DATE\n> Task :module19:compileJava UP-TO-DATE\n> Task :module20:compileJava UP-TO-DATE\n> Task :module21:compileJava UP-TO-DATE\n> Task :module22:compileJava UP-TO-DATE\n> Task :module23:compileJava UP-TO-DATE\n> Task :module24:compileJava UP-TO-DATE\n> Task :module25:compileJava UP-TO-DATE\n> Task :module26:compileJava UP-TO-DATE\n> Task :module27:compileJava UP-TO-DATE\n> Task :module28:compileJava UP-TO-DATE\n> Task :module29:compileJava UP-TO-DATE\n> Task :module30:compileJava UP-TO-DATE\n> Task :module31:compileJava UP-TO-DATE\n> Task :module32:compileJava UP-TO-DATE\n> Task :module33:compileJava UP-TO-DATE\n> Task :module34:compileJava UP-TO-DATE\n> Task :module35:compileJava UP-TO-DATE\n> Task :module36:compileJava UP-TO-DATE\n> Task :module37:compileJava UP-TO-DATE\n> Task :module38:compileJava UP-TO-DATE\n> Task :module39:compileJava UP-TO-DATE\n> Task :module40:compileJava UP-TO-DATE\n> Task :module41:compileJava UP-TO-DATE\n> Task :module42:compileJava UP-TO-DATE\n> Task :module43:compileJava UP-TO-DATE\n> Task :module44:compileJava UP-TO-DATE\n> Task :module45:compileJava UP-TO-DATE\n> Task :app:compileJava FAILED\n/srv/app/src/main/java/App.java:12: error: cannot find symbol\n        foo();\n        ^\n\nFAILURE: Build failed with an exception.\nBUILD FAILED in 14s\n27 actionable tasks: 2 executed, 25 up-to-date"
+}

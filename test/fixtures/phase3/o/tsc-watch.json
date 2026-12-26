@@ -1,0 +1,11 @@
+{
+  "name": "tsc-watch",
+  "family": "build",
+  "tool": "Bash",
+  "command": "npx tsc --watch",
+  "mustKeep": [
+    "src/api.ts(14,7): error TS2322: Type 'string' is not assignable to type 'number'.",
+    "Found 1 error."
+  ],
+  "output": "[10:00:00 AM] Starting compilation in watch mode...\n\n[10:11:00 AM] File change detected. Starting incremental compilation...\n\n[10:11:02 AM] Found 0 errors. Watching for file changes.\n\n[10:12:00 AM] File change detected. Starting incremental compilation...\n\n[10:12:02 AM] Found 0 errors. Watching for file changes.\n\n[10:13:00 AM] File change detected. Starting incremental compilation...\n\n[10:13:02 AM] Found 0 errors. Watching for file changes.\n\n[10:14:00 AM] File change detected. Starting incremental compilation...\n\n[10:14:02 AM] Found 0 errors. Watching for file changes.\n\n[10:15:00 AM] File change detected. Starting incremental compilation...\n\n[10:15:02 AM] Found 0 errors. Watching for file changes.\n\n[10:16:00 AM] File change detected. Starting incremental compilation...\n\n[10:16:02 AM] Found 0 errors. Watching for file changes.\n\n[10:17:00 AM] File change detected. Starting incremental compilation...\n\n[10:17:02 AM] Found 0 errors. Watching for file changes.\n\n[10:18:00 AM] File change detected. Starting incremental compilation...\n\n[10:18:02 AM] Found 0 errors. Watching for file changes.\n\n[10:19:00 AM] File change detected. Starting incremental compilation...\n\n[10:19:02 AM] Found 0 errors. Watching for file changes.\n\n[10:20:00 AM] File change detected. Starting incremental compilation...\n\n[10:20:02 AM] Found 0 errors. Watching for file changes.\n\n[10:21:00 AM] File change detected. Starting incremental compilation...\n\n[10:21:02 AM] Found 0 errors. Watching for file changes.\n\n[10:22:00 AM] File change detected. Starting incremental compilation...\n\n[10:22:02 AM] Found 0 errors. Watching for file changes.\n\n[10:40:00 AM] File change detected. Starting incremental compilation...\n\nsrc/api.ts(14,7): error TS2322: Type 'string' is not assignable to type 'number'.\n\n[10:40:02 AM] Found 1 error. Watching for file changes."
+}
