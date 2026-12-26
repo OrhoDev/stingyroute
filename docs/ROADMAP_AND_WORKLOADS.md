@@ -1,7 +1,7 @@
-﻿# StingyRoute Roadmap & Agent Workloads
+# StingyRoute Roadmap & Agent Workloads
 
-> Living implementation plan for StingyRoute. Phase 1 (PR #6) is merged to `main`, and Phase 2 Wave 1 is integrated on `feat/phase-2-wave1`.
-> Reference research: `docs/CACHE_AND_MULTIAGENT_RESEARCH.md` and `docs/AGENT_GATEWAY_RESEARCH.md`.
+> Living implementation plan for StingyRoute. Phase 1 (PR #6) is merged to `main`, Phase 2 Wave 1 is integrated on `feat/phase-2-wave1`, and Phase 2 Wave 2 is integrated on `feat/phase-2-wave2`.
+> Reference research: `docs/CACHE_AND_MULTIAGENT_RESEARCH.md`, `docs/AGENT_GATEWAY_RESEARCH.md`, and `docs/AGENT_RUNTIMES_RESEARCH.md`.
 
 ---
 
@@ -58,83 +58,56 @@ Original Wave 1 design notes, kept for reference:
 - **Workload E sources:** LiteLLM Complexity Router (`cache_aware_routing`, `classification_mode: user_turn`, `session_affinity`, `stall_escalation_enabled`): https://github.com/BerriAI/litellm/blob/main/litellm/router_strategy/complexity_router/README.md and 9router session-pinned combo routing: https://github.com/decolua/9router/blob/main/open-sse/services/combo.js
 - **Workload F sources:** RTK `PostToolUse` hook filters: https://github.com/rtk-ai/rtk, 9router proxy-level port of RTK filters: https://github.com/decolua/9router, lean-ctx unchanged re-read references: https://github.com/yvgude/lean-ctx/blob/main/docs/reference/02-daily-use.md
 
-### Phase 2 Wave 2 (4 parallel Sonnet worktrees off `feat/phase-2-wave1`)
+### Phase 2 Wave 2 (Landed on `feat/phase-2-wave2`)
 
-Agent-first research behind this wave: `docs/AGENT_GATEWAY_RESEARCH.md`. All four worktrees can run in parallel. Workload H should land before or alongside Workload G only in the sense that G writes the `read_blob` recovery hint into its spill marker, so G should use the marker format H documents.
+Wave 2 is integrated and committed on the local integration branch `feat/phase-2-wave2` (`D:\stingyroute\sr-phase2-wave2`), branched from `feat/phase-2-wave1` (`5d97a51`). Do not re-implement these; Wave 3 branches off `feat/phase-2-wave2`.
 
-#### 1. Workload A2 / Agent Guard (`sr-wl-agent-guard`, branch `feat/wl-agent-guard`)
-- **Category:** Agent-first guardrails and gateway conformance
+- **Workload A2 / Agent Guard (`1ee8e67`):** Claude Code auto-mode conformance (`src/auto-mode.js`), native Anthropic-only route for `safeguards` and `fallback_check` requests (`src/guarded-api.js`), per-agent and per-session budgets and runaway-loop breakers (`src/agent-guard.js`), and the thinking / tool call / prose output split on the dashboard.
+- **Workload H (`789b6ea`):** `read_blob` on `stingyroute mcp` extended in place with line, section (JSON path) and match modes (`src/blob-slice.js`), plus the documented spill marker format.
+- **Workload I (`bb4823a`):** Opt-in auxiliary and explorer side-lane offload for API-key traffic (`src/aux-offload.js`) and opt-in side-lane effort and output caps (`src/lane-caps.js`).
+- **Workload G (`9be8984`):** Opt-in cheap-model digests for large file reads and fetched pages, generated at hook time (`src/digest.js`).
+- **Integration fix (`3791729`):** Auto mode answers `safeguards` and `fallback_check` requests before the side-lane policies run, so `noteGuardedLane` now records them for the lane. An explorer lane that sends one still stays native, and an explorer or heartbeat lane still stays uncapped, from then on. These requests are never offloaded or capped.
+
+### Phase 2 Wave 3 (3 parallel Sonnet worktrees off `feat/phase-2-wave2`)
+
+Research behind this wave: `docs/AGENT_GATEWAY_RESEARCH.md` (Section 4.3) and `docs/AGENT_RUNTIMES_RESEARCH.md`. The three workloads run in parallel from `feat/phase-2-wave2`:
+
+- `D:\stingyroute\sr-wl-j` on `feat/wl-j-polish`
+- `D:\stingyroute\sr-wl-k` on `feat/wl-k-computer-use`
+- `D:\stingyroute\sr-wl-l` on `feat/wl-l-agent-runtimes`
+
+#### 1. Workload J (`sr-wl-j`, branch `feat/wl-j-polish`): Session-Pinned Pools, Split Caching, Line Dedup & Benchmark
+- **Category:** Cache-safe polish and measurement
 - **Primary sources:**
-  - Claude Code auto mode classifier billing: https://code.claude.com/docs/en/auto-mode-classifier-billing
-  - Claude Code LLM gateway protocol: https://code.claude.com/docs/en/llm-gateway-protocol
-  - Claude Code errors and retries (`x-should-retry: false` on spend-limit 429): https://code.claude.com/docs/en/errors
-  - OpenRouter sticky sessions via `session_id`: https://openrouter.ai/docs/features/prompt-caching
+  - claude-code-router credential pool: https://github.com/musistudio/claude-code-router/blob/main/packages/core/src/providers/credential-pool.ts
+  - Kompressor DESIGN.md (backward-only dedup): https://github.com/hystax/optscale-kompressor/blob/main/docs/DESIGN.md
 - **What to build:**
-  1. **Auto-mode passthrough conformance tests:** a request carrying `anthropic-beta: dangerous-tool-use-2026-09-03` plus the `safeguards` body field must be forwarded unchanged (with trimming on and off, and with the cold-turn ledger injection), and responses must keep `safeguard_results` (final `message_delta` when streaming, top level when not), `tool_use` IDs, and `stop_reason` casing untouched, in both streamed and non-streamed responses. Fallback classifier requests marked `"fallback_check":1` inside `metadata.user_id` must not be rejected, and a 400 with `error.details.error_code` of `auto_mode_gateway_check_retired` must pass through with status and code intact. Requests with `safeguards` can be up to about 1 MB larger, so check body size limits.
-  2. **Strict offload guard:** any request carrying `safeguards` or marked `fallback_check` never goes to a non-Claude model, another provider, or any offloaded path.
-  3. **Dashboard counters** for requests carrying `safeguards` and responses carrying `safeguard_results`, so eligibility is visible without reading logs.
-  4. **Per-agent and per-session spend caps and runaway-loop circuit breakers**, keyed by `x-claude-code-session-id` plus `x-claude-code-agent-id` (Claude Code) and session/thread metadata or `x-codex-parent-thread-id` (Codex), on top of the existing daily cap. Budget stops and hard loop stops return HTTP `429` with `x-should-retry: false` so Claude Code does not retry (it retries transient failures up to 10 times, and `CLAUDE_CODE_RETRY_WATCHDOG=1` keeps retrying). Trip only the offending agent lane. Upstream 429/529 responses pass through unchanged.
-  5. **Automatic OpenRouter `session_id` forwarding for provider pinning:** `src/cache-boosters.js` already sets `session_id` to `sr-` plus the conversation key when the client sent none. Verify that key is stable per agent session and never overwrites a client-supplied `session_id` or `x-session-id`, and fix it if not.
-- **Deadline:** from February 16, 2027 at 18:00 UTC (19:00 Sarajevo time), Claude Code v2.1.345 or later stops sending its own classifier requests, so a gateway that drops these fields turns auto mode into approval prompts or denials in unattended runs.
+  1. **Session-pinned credential/key pools:** multiple keys or accounts per provider, pinned by session at first request, with 60s cooldowns on 401/403/429/5xx. Only pick a different credential for a new session or after the pinned session's cache is cold. Never move a warm session.
+  2. **Anthropic system-prompt split caching:** an explicit `cache_control` breakpoint at the end of the static system prefix, keeping the attribution block first, staying within 4 breakpoints including those Claude Code already set, and placing it the same way on every turn.
+  3. **Backward-only cross-message line dedup:** replace repeated runs of >= 3 lines (>= 120 chars) in later tool outputs with a reference to the earlier full copy, without touching earlier messages. Deterministic per tool result so later turns resend identical bytes.
+  4. **`npm run bench` corpus replay:** anonymized Anthropic/OpenAI fixtures, including multi-agent fixtures (subagent lanes, workflow fan-out, compaction, scheduled wakes) and `safeguards` passthrough fixtures that assert byte-identical forwarding.
+- **Lower priority, only if time allows:** Codex WebSocket relay (keep `x-codex-turn-state` and incremental payloads unchanged), cold-turn recompaction (only after the provider cache has already expired; lean-ctx: https://github.com/yvgude/lean-ctx/blob/main/rust/crates/lean-ctx-proxy/src/cold_prefix.rs), opt-in stable tool-description slimming (fixed on turn 1 only), and WebFetch helper-call page caching (verify first that those helper calls route through StingyRoute). The scheduled/heartbeat traffic view moved to Workload L.
 
-#### 2. Workload H (`sr-wl-h`, branch `feat/wl-h-retrieve-mcp`)
-- **Category:** Lossless compression recovery
-- **Primary sources:**
-  - MCP stdio transport: https://modelcontextprotocol.io/specification/2026-07-28/basic/transports/stdio
-  - MCP tool results (`isError`): https://modelcontextprotocol.io/specification/2026-07-28/server/tools#tool-results
-  - Claude Code MCP output limits and `readOnlyHint`: https://code.claude.com/docs/en/mcp
-  - OptScale Kompressor retrieve handles: https://github.com/hystax/optscale-kompressor and Headroom compress-and-retrieve: https://github.com/headroomlabs-ai/headroom
+#### 2. Workload K (`sr-wl-k`, branch `feat/wl-k-computer-use`): Computer-Use and Browser Loop Optimization
+- **Category:** Screenshot and DOM heavy agent loops
+- **Builds on:** the existing image sidecar (`src/image-cache.js`), blob spill (`src/blobs.js`), `read_blob` recovery (`src/blob-slice.js`), and the agent guard loop breakers (`src/agent-guard.js`).
 - **What to build:**
-  - `stingyroute mcp` already exists as a stdio server with a `read_blob` tool (id, offset, limit in characters). Keep stdio, not Streamable HTTP.
-  - Extend `read_blob` in place (one tool, keeps the upfront schema small) with line-range slicing, JSON path slicing (small built-in parser, dotted keys and array indexes only), and keyword search.
-  - Accept the handle as it appears in the transcript (`blob:<id>`) as well as the bare 16-hex id.
-  - Return line numbers, total line count, and a next cursor for pagination.
-  - Cap each reply well under 10k tokens and under 50,000 characters (Claude Code warns above 10,000 tokens and saves text over 50,000 characters to a file), and say when output was cut.
-  - Mark the tool `readOnlyHint: true`. Unknown or expired handles, bad ranges, and invalid JSON paths return `isError: true` with a hint.
-  - Keep the existing strict handle validation (16 hex chars, no symlink, realpath inside the blob directory).
-  - Document the spill marker format that includes the recovery hint, for Workload G.
+  1. **Unchanged-screenshot dedup on arrival:** SHA-256 hash the incoming screenshot and compare it with the prior screenshot in the same session. When identical, replace the incoming screenshot with a 1-line stub `[unchanged screenshot, same as turn N, blob:ID]`. Only the arriving turn is changed; earlier turns are never mutated.
+  2. **Cold-boundary-only old-screenshot pruning:** keep only the last K screenshots, and only when the cache is already cold or the turn is already being compacted. Never prune warm turns.
+  3. **Deterministic DOM / accessibility-tree boilerplate filtering:** strip repeated boilerplate deterministically, spill the raw tree to `blob:ID`, and add the `read_blob` recovery hint in the spill marker format.
+  4. **Identical-frame visual loop breaker:** trip with `429` and `x-should-retry: false` when N consecutive turns return identical screenshot hashes, or show no-op click/scroll loops. Trip only the offending lane.
+- **Rules:** opt-in where behavior changes what the model sees, deterministic output, no mutation of earlier turns, and `safeguards` / `fallback_check` requests stay untouched.
 
-#### 3. Workload I (`sr-wl-i`, branch `feat/wl-i-aux-subagent-offload`)
-- **Category:** Multi-agent offloading
-- **Primary sources:**
-  - Claude Code gateway request headers and hint headers: https://code.claude.com/docs/en/llm-gateway-protocol#request-headers
-  - Claude Code subagents and the cache: https://code.claude.com/docs/en/prompt-caching#subagents-and-the-cache
-  - Codex client headers: https://github.com/openai/codex/blob/main/codex-rs/core/src/client.rs and https://github.com/openai/codex/blob/main/codex-rs/core/src/responses_metadata.rs
+#### 3. Workload L (`sr-wl-l`, branch `feat/wl-l-agent-runtimes`): 2026 Multi-Runtime Support
+- **Category:** Agent runtime compatibility beyond Claude Code and Codex
+- **Primary source:** `docs/AGENT_RUNTIMES_RESEARCH.md` (Sections 0, 7, 8 and 9)
 - **What to build:**
-  - Multi-agent auxiliary and explorer offload that classifies traffic in this order:
-    1. Claude Code hint headers (`x-claude-code-request-class`, `x-claude-code-agent-type`) when present. They are off by default behind a custom base URL, so `stingyroute claude` sets `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1` for the child process.
-    2. Always-sent agent-id headers (`x-claude-code-agent-id`, `x-claude-code-parent-agent-id`) to separate subagent lanes from the main lane.
-    3. Codex `x-openai-subagent` (`review`, `compact`, `memory_consolidation`, `collab_spawn`), preserving `x-codex-turn-state` unchanged in both directions.
-    4. Generic `x-stingyroute-role` / `x-stingyroute-agent` headers as a fallback for custom agent loops. Strip them before forwarding upstream.
-  - Offload only API-key auxiliary and read-only explorer lanes, pinned per lane for the whole life of that lane. Keep `main` turns cache-intact.
-  - Strictly skip requests carrying `safeguards`, requests marked `fallback_check`, and forks (`x-claude-code-agent-type: fork`), which share the parent's prefix.
-
-#### 4. Workload G (`sr-wl-g`, branch `feat/wl-g-cheap-digests`)
-- **Category:** Offloading + trimming
-- **Primary source:** RTK `rtk:delegate-reads` reference pipeline (whole-file reads > 350 lines and fetched web pages > 4,000 tokens, skipping images/PDFs): https://github.com/rtk-ai/rtk/blob/develop/docs/guide/pipelines/reference-pipelines.md
-- **What to build:**
-  - Opt-in cheap-model digests for huge file reads (>350 lines) and fetched pages (>4k tokens), storing the raw content in `spillBlob` and writing the `read_blob` recovery hint straight into the spill marker.
-  - Only digest when the saved main-model input beats the digest call's own cost plus likely later retrieval calls.
-  - Never digest code the agent is about to edit, diffs, images, PDFs, or binaries. Generated once at hook time so later turns resend identical bytes.
-
-### Phase 2 Wave 3 (Sonnet, after Wave 2 is integrated)
-
-Research-backed order (see `docs/AGENT_GATEWAY_RESEARCH.md`, Section 4.3):
-
-1. **Session-pinned credential/key pools:** multiple keys or accounts per provider, pinned by session at first request, with 60s cooldowns on 401/403/429/5xx. Only pick a different credential for a new session or after the pinned session's cache is cold (claude-code-router: https://github.com/musistudio/claude-code-router/blob/main/packages/core/src/providers/credential-pool.ts).
-2. **System-prompt split caching:** an explicit Anthropic `cache_control` breakpoint at the end of the static system prefix, keeping the attribution block first, staying within 4 breakpoints including those Claude Code already set, and placing it the same way on every turn.
-3. **Backward-only cross-message line dedup:** replace repeated runs of >= 3 lines (>= 120 chars) in later tool outputs with a reference to the earlier full copy, without touching earlier messages (Kompressor DESIGN.md: https://github.com/hystax/optscale-kompressor/blob/main/docs/DESIGN.md).
-4. **`npm run bench`:** corpus replay of anonymized Anthropic/OpenAI fixtures, with multi-agent fixtures (subagent lanes, workflow fan-out, compaction, scheduled wakes) and `safeguards` passthrough fixtures that assert byte-identical forwarding.
-
-Then, lower priority:
-
-5. **Codex WebSocket relay:** relay Codex ChatGPT-plan WebSocket sessions, keeping `x-codex-turn-state` and incremental payloads unchanged.
-6. **Scheduled/heartbeat traffic view:** label likely scheduled wakes (requests on an existing session after an idle gap longer than the cache TTL, for example OpenClaw 30-minute heartbeats versus Claude Code `/loop` 4m45s warm runs) and allow ledger injection only on cold wakes. Do not offload a main-conversation heartbeat.
-7. **Cold-turn recompaction:** only after the provider cache has already expired (lean-ctx: https://github.com/yvgude/lean-ctx/blob/main/rust/crates/lean-ctx-proxy/src/cold_prefix.rs).
-
-Still optional from the earlier Workload J list: opt-in stable tool-description slimming (fixed on turn 1 only) and WebFetch helper-call page caching (verify first that those helper calls route through StingyRoute).
-
----
+  1. **Multi-runtime header auto-detection table:** OpenCode V2 `x-opencode-session-id` as the lane and `x-opencode-parent-session-id` for child lanes, checked before the generic `x-opencode-session` (Cline and OpenClaw send that one too); Goose `agent-session-id`; Pi session headers (`x-session-id`, `session-id`, `x-client-request-id`); `User-Agent` detection for `Cline/` and `GeminiCLI`. Fall back to the existing Claude Code, Codex and `x-stingyroute-*` signals.
+  2. **Per-client budget-stop error shaping:** `429` plus `x-should-retry: false` for Claude Code and OpenCode; a Google-shaped error with `"limit: 0"` wording, or `400`, for Gemini CLI; a non-retryable 4xx for Cline and OpenClaw unless a smoke test shows a better stop. Never return 529 to clients that retry all 5xx.
+  3. **Native Gemini inbound routes:** `/v1beta/models/{model}:generateContent`, `:streamGenerateContent`, and `:countTokens`, plus `/p/<profile>/...` variants. Read the model from the URL path, accept `x-goog-api-key` and `Authorization`, stream SSE cleanly, and preserve `thoughtSignature`. API key or gateway auth only; Gemini CLI Google login stays on hooks and MCP.
+  4. **Per-runtime setup snippets and `stingyroute doctor` checks:** copy-paste configs for OpenCode V2/V1, Gemini CLI, Cline, OpenClaw, OpenHands, Goose, Pi and Aider; URL suffix checks per dialect; a warning when OpenCode Responses WebSocket transport is enabled; a warning when OpenClaw lacks `compat.supportsPromptCacheKey: true`.
+  5. **Idle-gap scheduled-wake detection and OpenRouter `session_id` mapping:** label likely scheduled wakes for runtimes with no session header (OpenClaw, Cline, OpenHands) by idle gap per client, model and credential, without offloading main-session wakes. Map any detected runtime session header to OpenRouter `session_id` on turn 1 only, and never overwrite a client `session_id` or `prompt_cache_key`.
+- **Skip:** Roo Code (shut down May 15, 2026) and Gemini CLI Google login proxying.
 
 ## 5. Verified Anti-Patterns (Do NOT Build These)
 
