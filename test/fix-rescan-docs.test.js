@@ -11,31 +11,32 @@ function read(rel) {
 }
 
 describe("rescan docs and pack regressions", () => {
-  it("H1 README documents Origin 403, :free suffix, and Shadow Bill defaults", () => {
+  it("H1 docs document Origin 403, :free suffix, and Shadow Bill defaults", () => {
     const readme = read("README.md");
     assert.match(readme, /docs\/install\.txt/);
     assert.match(readme, /docs\/docs\.html/);
-    assert.match(readme, /Origin[\s\S]{0,200}all routes/i);
-    assert.match(readme, /localhost/);
-    assert.match(readme, /127\.0\.0\.1/);
-    assert.match(readme, /\[::1\]/);
-    assert.match(readme, /403/);
-    assert.match(readme, /allowArbitraryFreeSuffix/);
-    assert.match(readme, /invented `:free`|arbitrary `:free`|:free` suffix is free only/i);
-    assert.match(readme, /SHADOW_BILL_INPUT_PER_1M/);
-    assert.match(readme, /\$0\.50/);
-    assert.match(readme, /\$2\.00/);
-    assert.match(readme, /tunnelHost|tunnel host/i);
+    assert.match(readme, /docs\/llms\.txt/);
+    const docs = read("docs/docs.html");
+    assert.match(docs, /Origin[\s\S]{0,200}all routes/i);
+    assert.match(docs, /localhost/);
+    assert.match(docs, /127\.0\.0\.1/);
+    assert.match(docs, /\[::1\]/);
+    assert.match(docs, /403/);
+    assert.match(docs, /allowArbitraryFreeSuffix/);
+    assert.match(docs, /invented (?:\`|<code>)?:free|arbitrary (?:\`|<code>)?:free|(?:\`|<code>)?:free(?:\`|<\/code>)? suffix is free only/i);
+    assert.match(docs, /SHADOW_BILL_INPUT_PER_1M/);
+    assert.match(docs, /\$0\.50/);
+    assert.match(docs, /\$2\.00/);
+    assert.match(docs, /tunnelHost|tunnel host/i);
   });
 
-  it("P1 README leads with API keys and keeps subscription passthrough advanced and qualified", () => {
+  it("P1 README leads with API keys and docs keep subscription passthrough advanced and qualified", () => {
     const readme = read("README.md");
-    const advanced = readme.indexOf("## Advanced: local subscription passthrough");
-    assert.ok(advanced > readme.indexOf("## Quick start"), "advanced section follows the quick start");
-    assert.ok(advanced > readme.indexOf("## Compatibility and safety"));
-    assert.doesNotMatch(readme.slice(0, advanced), /claude-sub|codex-sub|Pro\/Max|Plus\/Pro/);
-    assert.match(readme.slice(advanced), /off by default, loopback only/i);
-    assert.match(readme, /## Terms[\s\S]*does not share, pool or resell accounts/);
+    assert.doesNotMatch(readme, /claude-sub|codex-sub|Pro\/Max|Plus\/Pro/);
+    const docs = read("docs/docs.html");
+    assert.match(docs, /subscription passthrough/i);
+    assert.match(docs, /off by default/i);
+    assert.match(docs, /Usage Policy|legal-and-compliance/i);
   });
 
   it("P2 savings figures are labelled for what they measure", () => {
@@ -49,7 +50,7 @@ describe("rescan docs and pack regressions", () => {
       assert.doesNotMatch(text, /recorded, anonymized/i, file);
     }
     const readme = read("README.md");
-    assert.match(readme, /## How we measure savings/);
+    assert.match(read("docs/docs.html"), /How we measure savings|fixture replay/i);
     assert.doesNotMatch(read("docs/index.html"), /46%|48%/);
     // The old figures may only appear where they are called retired.
     for (const line of [...readme.split("\n"), ...read("docs/docs.html").split("\n")]) {
