@@ -4,7 +4,7 @@
 import path from "node:path";
 import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { heldChoice, laneKey, noteChoice, notePrimaryCache } from "./affinity.js";
-import { estimateTokensFromText, optimizeNativeAnthropicTrailing } from "./optimizer.js";
+import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordVisualLoopBlock, recordFallbackCheck, recordSafeguardRequest, recordSafeguardResponse, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn, recordOutput } from "./state.js";
 import { injectLedger } from "./ledger.js";
@@ -24,6 +24,7 @@ import { autoOffloadActive } from "./pace.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
 import { filterArrivals } from "./arrival-filters.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
+import { estimateTokensFromBody } from "./tokens.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
 const ROUTES = {
@@ -250,7 +251,6 @@ function trimBody(body, headers, config) {
   }
 }
 
-const estimateTextTokens = (body) => estimateTokensFromText(JSON.stringify(body));
 
 function record(config, model, usage, meter, tokensStripped, { req, body, at } = {}) {
   const input = usage.input_tokens || 0;
@@ -384,7 +384,7 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
     if (lineDedupAllowed(parsed, lane, config.settings) && !verbatim) {
       const deduped = dedupToolLines(trimmed.body);
       if (deduped !== trimmed.body) {
-        const saved = estimateTextTokens(trimmed.body) - estimateTextTokens(deduped);
+        const saved = estimateTokensFromBody(trimmed.body) - estimateTokensFromBody(deduped);
         trimmed = { ...trimmed, body: deduped, tokensStripped: (trimmed.tokensStripped || 0) + Math.max(0, saved) };
       }
     }

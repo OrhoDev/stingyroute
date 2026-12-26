@@ -20,6 +20,7 @@ import { createSplitMeter } from "./output-waste.js";
 import { noteClientRequest } from "./mcp-bloat.js";
 import { priceFor, shadowFor } from "./pricing.js";
 import { redactLogText, redactSecrets } from "./redact.js";
+import { estimateTokensFromBody } from "./tokens.js";
 
 const ROUTE = /^\/v1beta\/models\/([^/]+):(generateContent|streamGenerateContent|countTokens)$/;
 const MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
@@ -173,17 +174,6 @@ function sendBlocked(res, model, message, { stream, array }) {
   res.end(payload);
 }
 
-// A rough prompt size for limits and budgets. Inline data is counted per part, not by its base64 length.
-function estimateTokens(body) {
-  let media = 0;
-  const text = JSON.stringify(body, (name, value) => {
-    if (name !== "inlineData" && name !== "inline_data") return value;
-    media += 1;
-    return undefined;
-  });
-  return Math.ceil(text.length / 3) + media * 800;
-}
-
 // The provider priced and judged as serving the model named in the URL.
 function servingAs(provider, model, config) {
   const price = priceFor(model, config.providers);
@@ -248,7 +238,7 @@ export async function handleGemini(req, res, config, route, { readBodyBytes, fin
   if (counting) {
     // Counting costs nothing, so no budget applies. Without a Gemini provider the count is an estimate.
     if (!keyed.length) {
-      const payload = JSON.stringify({ totalTokens: estimateTokens(body) });
+      const payload = JSON.stringify({ totalTokens: estimateTokensFromBody(body) });
       res.writeHead(200, { "content-type": "application/json; charset=utf-8", "content-length": Buffer.byteLength(payload) });
       return res.end(payload);
     }
@@ -287,7 +277,7 @@ export async function handleGemini(req, res, config, route, { readBodyBytes, fin
   const sentBody = spliced == null ? body : trimmed;
 
   const routingMode = effectiveRoutingMode(config, profile, headers);
-  const estimatedTokens = estimateTokens(body);
+  const estimatedTokens = estimateTokensFromBody(body);
   const skipped = [];
   const eligible = [];
   for (const candidate of providers) {
@@ -392,7 +382,7 @@ function record(config, turn, reported) {
   const completion = (reported.candidatesTokenCount || 0) + (reported.thoughtsTokenCount || 0);
   const usage = { prompt, completion, cached, cacheWrite: 0 };
   // `estimatedTokens` sized the request as the client sent it, so the difference is what trimming removed.
-  const stripped = Math.max(0, estimatedTokens - estimateTokens(body));
+  const stripped = Math.max(0, estimatedTokens - estimateTokensFromBody(body));
   const { costUsd, costSource } = resolveCost(provider, usage, config);
   const first = Array.isArray(body.contents) ? body.contents.find((item) => item?.role !== "model") : null;
   const fleet = fleetIdentity(headers, { messages: first ? [{ role: "user", content: first.parts }] : [] });

@@ -30,7 +30,7 @@ describe("base64 images in token estimates", () => {
     assert.ok(estimateTokensFromBody({ content: DATA }) > 100_000);
   });
 
-  for (const [title, usage] of [["billed prompt tokens", { prompt_tokens: 1200, completion_tokens: 2 }], ["an estimate when usage is missing", undefined]]) {
+  for (const [title, usage] of [["billed prompt tokens", { prompt_tokens: 1200, completion_tokens: 2 }], ["an estimate when usage is missing", undefined], ["a billed prompt far above the estimate", { prompt_tokens: 2900, completion_tokens: 2 }]]) {
     it(`prices a free vision turn from ${title}`, async () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-vision-"));
       resetMemoryForTests();
