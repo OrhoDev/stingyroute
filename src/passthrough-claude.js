@@ -4,11 +4,14 @@
 import path from "node:path";
 import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { heldChoice, laneKey, noteChoice, notePrimaryCache } from "./affinity.js";
-import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
+import { estimateTokensFromText, optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { loadState, recordLoopBlock, recordFallbackCheck, recordSafeguardRequest, recordSafeguardResponse, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn, recordOutput } from "./state.js";
 import { injectLedger } from "./ledger.js";
-import { readBlobUsable } from "./cache-boosters.js";
+import { boosterSettings, readBlobUsable } from "./cache-boosters.js";
+import { dedupToolLines, lineDedupAllowed } from "./line-dedup.js";
+import { splitSystemCache } from "./system-split.js";
+import { recordCacheBooster } from "./state.js";
 import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
@@ -222,6 +225,8 @@ function trimBody(body, headers, config) {
   }
 }
 
+const estimateTextTokens = (body) => estimateTokensFromText(JSON.stringify(body));
+
 function record(config, model, usage, meter, tokensStripped, { req, body, at } = {}) {
   const input = usage.input_tokens || 0;
   const cacheRead = usage.cache_read_input_tokens || 0;
@@ -339,9 +344,24 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       res.end(payload);
       return;
     }
-    const trimmed = trimBody(parsed, req.headers, config);
+    let trimmed = trimBody(parsed, req.headers, config);
+    if (lineDedupAllowed(parsed, lane, config.settings)) {
+      const deduped = dedupToolLines(trimmed.body);
+      if (deduped !== trimmed.body) {
+        const saved = estimateTextTokens(trimmed.body) - estimateTextTokens(deduped);
+        trimmed = { ...trimmed, body: deduped, tokensStripped: (trimmed.tokensStripped || 0) + Math.max(0, saved) };
+      }
+    }
     let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
     let sent = payload === raw ? parsed : trimmed.body;
+    if (boosterSettings(config.settings).anthropicSystemSplitPassthrough && !guardedReason(parsed)) {
+      const laid = splitSystemCache(sent, { key: lane, splitText: false });
+      const text = laid === sent ? null : spliceJson(payload.toString("utf8"), sent, laid, { addKeys: true });
+      if (text != null) {
+        [payload, sent] = [text, laid];
+        recordCacheBooster(loadState(), "anthropicSystemSplit");
+      }
+    }
     const noted = injectLedger(sent, ledger, { enabled: config.settings?.sessionLedgerInject === true });
     if (noted !== sent) {
       const text = spliceJson(payload.toString("utf8"), sent, noted);

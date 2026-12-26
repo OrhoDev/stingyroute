@@ -12,6 +12,8 @@ export const DEFAULT_CACHE_BOOSTERS = Object.freeze({
   promoteGpt62Instructions: true,
   // Subscription passthrough is otherwise byte-faithful, so changing its layout is a separate opt-in.
   promoteGpt62InstructionsPassthrough: false,
+  anthropicSystemSplit: true,
+  anthropicSystemSplitPassthrough: false,
   stabilizeToolOrder: true,
   anthropicAutoCache: true,
   openrouterSessionPin: true,
@@ -49,6 +51,8 @@ export function normalizeCacheKeepWarm(value) {
   }
   return out;
 }
+
+const MAX_POOL_KEYS = 16;
 
 export function normalizeCacheBoosters(value) {
   if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error("settings.cacheBoosters must be an object");
@@ -210,6 +214,7 @@ export const DEFAULT_SETTINGS = {
   sessionLedgerInject: false,
   sessionLedgerColdAfterMs: 3_600_000,
   passthroughCompression: "light",
+  lineDedup: false,
   passthroughOutputStyle: "off",
   cacheSafeMode: "auto",
   cacheBoosters: DEFAULT_CACHE_BOOSTERS,
@@ -651,6 +656,8 @@ export function validateConfig(raw) {
   settings.agentGuard = normalizeAgentGuard(settings.agentGuard);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
+  settings.lineDedup ??= false;
+  if (typeof settings.lineDedup !== "boolean") throw new Error("settings.lineDedup must be a boolean");
   settings.auxOffload = normalizeAuxOffload(settings.auxOffload);
   settings.laneCaps = normalizeLaneCaps(settings.laneCaps);
   settings.cheapDigests = normalizeCheapDigests(settings.cheapDigests);
@@ -707,6 +714,12 @@ export function validateConfig(raw) {
             throw new Error(`provider ${provider.id} modelPrices.${model}.${field} must be a non-negative number`);
           }
         }
+      }
+    }
+    if (provider.apiKeyEnvs != null) {
+      const names = provider.apiKeyEnvs;
+      if (!Array.isArray(names) || names.length > MAX_POOL_KEYS || names.some((name) => typeof name !== "string" || !PROVIDER_KEY_ENV_RE.test(name) || BLOCKED_KEY_ENV.has(name))) {
+        throw new Error(`provider ${provider.id} apiKeyEnvs must be up to ${MAX_POOL_KEYS} environment variable names`);
       }
     }
     if (provider.supportsReasoningEffort != null && typeof provider.supportsReasoningEffort !== "boolean") {
@@ -908,6 +921,7 @@ export function sanitizeConfig(config) {
       dialect: provider.dialect,
       baseUrl: provider.baseUrl,
       apiKeyEnv: provider.apiKeyEnv || "",
+      ...(provider.apiKeyEnvs ? { apiKeyEnvs: provider.apiKeyEnvs.slice() } : {}),
       hasKey: Boolean(resolveApiKey(provider)),
       model: provider.model,
       enabled: provider.enabled !== false,
@@ -1250,8 +1264,16 @@ export function providerById(config, id) {
 }
 
 export function apiKeyFor(provider) {
-  if (!provider?.apiKeyEnv) return "";
-  return process.env[provider.apiKeyEnv] || "";
+  const primary = provider?.apiKeyEnv && process.env[provider.apiKeyEnv];
+  if (primary) return primary;
+  const extra = Array.isArray(provider?.apiKeyEnvs) ? provider.apiKeyEnvs.find((name) => process.env[name]) : "";
+  return extra ? process.env[extra] : "";
+}
+
+// Every key this provider may send, pooled ones included.
+export function apiKeysFor(provider) {
+  const names = [provider?.apiKeyEnv, ...(Array.isArray(provider?.apiKeyEnvs) ? provider.apiKeyEnvs : [])];
+  return names.map((name) => (name && process.env[name]) || "").filter(Boolean);
 }
 
 export function isLocalBaseUrl(baseUrl) {
@@ -1336,7 +1358,7 @@ export function hasControlChars(value) {
 
 function allowedProviderKeyEnv(config, envVar) {
   if (!PROVIDER_KEY_ENV_RE.test(envVar) || BLOCKED_KEY_ENV.has(envVar)) return false;
-  return (config.providers || []).some((provider) => provider.apiKeyEnv === envVar);
+  return (config.providers || []).some((provider) => provider.apiKeyEnv === envVar || provider.apiKeyEnvs?.includes(envVar));
 }
 
 function keyWriteError(message) {
@@ -1370,6 +1392,6 @@ export function applyProviderApiKey(config, payload) {
   else process.env[envVar] = nextValue;
   if (config.runtime) config.runtime.envFile = file;
 
-  const provider = (config.providers || []).find((item) => item.apiKeyEnv === envVar) || { apiKeyEnv: envVar };
+  const provider = (config.providers || []).find((item) => item.apiKeyEnv === envVar || item.apiKeyEnvs?.includes(envVar)) || { apiKeyEnv: envVar };
   return { ok: true, envVar, hasKey: Boolean(resolveApiKey(provider)) };
 }

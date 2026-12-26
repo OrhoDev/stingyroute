@@ -4,7 +4,7 @@ import https from "node:https";
 import { StringDecoder } from "node:string_decoder";
 import { checkCompactionLivelock, checkHistoryLoop } from "./loop-guard.js";
 import { loadState, recordCompactionGuard } from "./state.js";
-import { apiKeyFor } from "./config.js";
+import { apiKeysFor } from "./config.js";
 import { observeLedger } from "./ledger.js";
 import { keysMatch } from "./net-guard.js";
 
@@ -41,7 +41,7 @@ const OTHER_KEY_SHAPE = /^(sr_[0-9a-f]{32}$|sk-(?!ant-)|sk-ant-api|gsk_|AIza|xai
 export function isOtherKey(token, config) {
   return OTHER_KEY_SHAPE.test(token)
     || keysMatch(token, config.runtime?.proxyApiKey)
-    || (config.providers || []).some((provider) => keysMatch(token, apiKeyFor(provider)));
+    || (config.providers || []).some((provider) => apiKeysFor(provider).some((key) => keysMatch(token, key)));
 }
 
 // A test seam, set in code only. It may point at this machine and nowhere else.

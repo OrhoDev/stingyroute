@@ -2,7 +2,7 @@ import { fleetIdentity, recordFleetTurn } from "./fleet.js";
 import { createSplitMeter } from "./output-waste.js";
 import { laneKey, noteCacheRead, noteServed, planRoute } from "./affinity.js";
 import { fallbackPrice, normalizeModel, priceFor, routedSavings } from "./pricing.js";
-import { resolveApiKey, apiKeyFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
+import { resolveApiKey, apiKeysFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
 import { redactLogText } from "./redact.js";
 import { applyLaneCaps } from "./lane-caps.js";
 import { missingFilteredTool } from "./prefix-diet.js";
@@ -26,7 +26,10 @@ import {
   recordKeepWarmSpend,
 } from "./state.js";
 import { guardedMessage, guardedReason } from "./auto-mode.js";
-import { boostForProvider, sessionPinFor, conversationKey, hasConversationAnchor, stabilizeToolOrder, trackCacheKeyRequest, wantsAutoCache } from "./cache-boosters.js";
+import { isCredentialFailure, isPooled, leaseCredential, sessionKeyFor, warmWindowMs } from "./credential-pool.js";
+import { dedupToolLines, lineDedupAllowed } from "./line-dedup.js";
+import { splitSystemCache } from "./system-split.js";
+import { boostForProvider, boosterSettings, sessionPinFor, conversationKey, hasConversationAnchor, stabilizeToolOrder, trackCacheKeyRequest, wantsAutoCache } from "./cache-boosters.js";
 import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./optimizer.js";
 import { DESCRIBE_PROMPT, rawVisionRequested } from "./image-cache.js";
 import { maybeReconcileOpenRouterCost } from "./reconcile.js";
@@ -658,7 +661,7 @@ function applyCooldown(state, provider, settings, status, headers, text) {
   setCooldown(state, quotaKey(provider), Date.now() + seconds * 1000, provider.resetUtcHour ?? 0);
 }
 
-async function invokeProvider(provider, request, profile, config, stream, signal, warm, beta, laneCaps) {
+async function invokeProvider(provider, request, profile, config, stream, signal, warm, beta, laneCaps, split) {
   const apiKey = resolveApiKey(provider) || "ollama";
   const timeoutMs = config.settings.requestTimeoutMs || 60000;
   const capped = applyLaneCaps(request, provider, profile, laneCaps);
@@ -666,9 +669,11 @@ async function invokeProvider(provider, request, profile, config, stream, signal
   const body = provider.dialect === "anthropic" ? capped.body : flattenToolSearch(capped.body);
   if (provider.dialect === "gemini") return callGemini(provider, body, { apiKey, timeoutMs, stream, signal });
   if (provider.dialect === "anthropic") {
-    const prepare = warm || capped.finish
+    const laysOut = split && provider.explicitCacheControl !== false && !(provider.stripFields || []).includes("cache_control");
+    const prepare = warm || capped.finish || laysOut
       ? (payload) => {
-        const sent = capped.finish ? capped.finish(payload) : payload;
+        const laid = laysOut ? split(payload) : payload;
+        const sent = capped.finish ? capped.finish(laid) : laid;
         return warm ? warm.promote(sent) : sent;
       }
       : undefined;
@@ -1060,7 +1065,8 @@ function armKeepWarm(warm, { config, state, provider, profile, profileName, agen
         const live = (config.providers || []).find((item) => item.id === provider.id);
         if (!live || live.enabled === false) return "provider_disabled";
         // The held request carries the old address and key.
-        if (live.baseUrl !== provider.baseUrl || resolveApiKey(live) !== apiKey) return "provider_changed";
+        const keyed = isPooled(live) ? { ...live, apiKeyEnv: provider.apiKeyEnv } : live;
+        if (live.baseUrl !== provider.baseUrl || resolveApiKey(keyed) !== apiKey) return "provider_changed";
         if (quotaBucket(state, quotaKey(provider), provider.resetUtcHour ?? 0, Date.now()).cooldownUntil > Date.now()) return "cooldown";
         if (isFree) return "";
         // Settings may have been edited since the turn, so read the live profile.
@@ -1230,6 +1236,24 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     }
     boost.autoCache = inbound === "anthropic" && wantsAutoCache(clientBody, headers, boost.key, config.settings, estimateInputTokens(clientBody));
   }
+  // The vision sidecar is nobody's conversation: no session pin, dedup or breakpoint.
+  const lane = sidecar ? "" : laneKey(clientBody, headers);
+  const session = sidecar ? "" : sessionKeyFor(clientBody, headers, conversationKey(clientBody, headers));
+  const dedup = !sidecar && lineDedupAllowed(clientBody, lane, config.settings);
+  const splitOn = !sidecar && boosterSettings(config.settings).anthropicSystemSplit;
+  const split = splitOn ? (payload) => {
+    const next = splitSystemCache(payload, { key: lane });
+    if (next !== payload) recordCacheBooster(state, "anthropicSystemSplit");
+    return next;
+  } : null;
+  const optimize = async (provider, options) => {
+    const out = await optimizeRequestAsync(body, provider, config.settings, profile, options);
+    if (!dedup) return out;
+    const next = dedupToolLines(out.body);
+    if (next === out.body) return out;
+    const saved = Math.max(0, estimateInputTokens(out.body, 1) - estimateInputTokens(next, 1));
+    return { ...out, body: next, forwardedTokens: Math.max(0, out.forwardedTokens - saved) };
+  };
   const counted = new Set();
   const invoke = (provider, outgoing, stream) => {
     const extra = boost ? boostForProvider(outgoing, provider, boost) : { body: outgoing, applied: [] };
@@ -1240,7 +1264,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     }
     const cacheKey = boost?.responses && (provider.extraBody?.prompt_cache_key ?? extra.body.prompt_cache_key);
     if (cacheKey) recordCacheKeyRpm(state, cacheKey, trackCacheKeyRequest(cacheKey));
-    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm, headers?.["anthropic-beta"], laneCaps);
+    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm, headers?.["anthropic-beta"], laneCaps, split);
   };
 
   const rawEstimate = estimateInputTokens(body, 1);
@@ -1248,9 +1272,28 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
   let budgetRecheckHit = false;
   const failovers = [];
 
-  for (const provider of selected) {
+  for (const candidate of selected) {
     if (signal?.aborted) return { status: 499, json: { error: { message: "client closed request", type: "aborted" } } };
-    let optimized = await optimizeRequestAsync(body, provider, config.settings, profile, {
+    const lease = sidecar ? null : leaseCredential(candidate, session, { warmMs: warmWindowMs(candidate, clientBody, config.settings) });
+    if (lease?.exhausted) {
+      lastError = { status: 429, text: `every ${candidate.id} credential is cooling down` };
+      failovers.push({ id: candidate.id, reason: "cooldown" });
+      continue;
+    }
+    // Reassigned when a session without a warm cache moves to another key.
+    let provider = lease ? lease.provider : candidate;
+    // Sends on the leased key and records how it answered.
+    const send = async (outgoing, stream) => {
+      for (;;) {
+        const reply = await invoke(provider, outgoing, stream);
+        if (!lease) return reply;
+        lease.report(reply.status);
+        if (!isCredentialFailure(reply.status) || !lease.rotate()) return reply;
+        reply.stream?.resume();
+        provider = lease.provider;
+      }
+    };
+    let optimized = await optimize(provider, {
       ...config.runtime,
       headers,
       sidecar: sidecar,
@@ -1263,7 +1306,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       if (pruneRetried || !pruned.size) return false;
       if (calledNames.length && !calledNames.some((name) => pruned.has(name))) return false;
       pruneRetried = true;
-      optimized = await optimizeRequestAsync(body, provider, config.settings, profile, {
+      optimized = await optimize(provider, {
         ...config.runtime,
         headers,
         sidecar: sidecar,
@@ -1400,7 +1443,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const stream = Boolean(body.stream);
       let result;
       try {
-        result = await invoke(provider, optimized.body, stream);
+        result = await send(optimized.body, stream);
       } catch (err) {
         chargeBrokenAttempt(err);
         if (signal?.aborted || err?.code === "ABORT_ERR") {
@@ -1425,7 +1468,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
             failovers.push({ id: provider.id, reason: "error" });
             continue;
           }
-          if (result.status === 429) applyCooldown(state, provider, config.settings, result.status, result.headers, text);
+          if (result.status === 429 && !lease) applyCooldown(state, provider, config.settings, result.status, result.headers, text);
           if (result.status === 400 && /unknown tool|missing tool|tool .* not found|not available/i.test(text) && (await retryFullTools())) {
             if (bodyStillHasImages(optimized.body) && !provider.supportsVision) {
               lastError = { status: 503, text: "vision sidecar fallback" };
@@ -1433,7 +1476,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
               continue;
             }
             try {
-              result = await invoke(provider, optimized.body, stream);
+              result = await send(optimized.body, stream);
               if (result.status < 200 || result.status >= 300) text = await readStream(result.stream);
             } catch (err) {
             chargeBrokenAttempt(err);
@@ -1447,7 +1490,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           }
         }
         if (result.status < 200 || result.status >= 300) {
-          if (shouldFailover(result.status, text)) {
+          if (!lease?.holds(result.status) && shouldFailover(result.status, text)) {
               lastError = { status: result.status, text, headers: result.headers };
               failovers.push({ id: provider.id, reason: `http-${result.status}` });
               continue;
@@ -1515,7 +1558,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       }
 
       if (result.status < 200 || result.status >= 300) {
-        if (result.status === 429) applyCooldown(state, provider, config.settings, result.status, result.headers, result.text);
+        if (result.status === 429 && !lease) applyCooldown(state, provider, config.settings, result.status, result.headers, result.text);
         if (result.status === 400 && /unknown tool|missing tool|tool .* not found|not available/i.test(result.text) && (await retryFullTools())) {
           if (bodyStillHasImages(optimized.body) && !provider.supportsVision) {
             lastError = { status: 503, text: "vision sidecar fallback" };
@@ -1523,7 +1566,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
             continue;
           }
           try {
-            result = await invoke(provider, optimized.body, stream);
+            result = await send(optimized.body, stream);
           } catch (err) {
             chargeBrokenAttempt(err);
             if (signal?.aborted || err?.code === "ABORT_ERR") {
@@ -1536,7 +1579,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           }
         }
         if (result.status < 200 || result.status >= 300) {
-          if (shouldFailover(result.status, result.text)) {
+          if (!lease?.holds(result.status) && shouldFailover(result.status, result.text)) {
             lastError = { status: result.status, text: result.text, headers: result.headers };
             failovers.push({ id: provider.id, reason: `http-${result.status}` });
             continue;
@@ -1563,7 +1606,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           continue;
         }
         try {
-          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm, headers?.["anthropic-beta"], laneCaps);
+          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm, headers?.["anthropic-beta"], laneCaps, split);
         } catch (err) {
           chargeBrokenAttempt(err);
           if (signal?.aborted || err?.code === "ABORT_ERR") {
@@ -1794,8 +1837,7 @@ export function routePath(waterfall, skipped, failovers, winner) {
 // Some providers quote the rejected key in their error, and that error goes to the client.
 function scrubKeys(config, text) {
   let out = String(text);
-  for (const provider of config.providers || []) {
-    const key = apiKeyFor(provider);
+  for (const key of (config.providers || []).flatMap(apiKeysFor)) {
     if (key.length >= 8) out = out.split(key).join("[REDACTED_SECRET]");
   }
   return redactLogText(out);

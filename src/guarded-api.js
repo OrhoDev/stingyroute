@@ -1,6 +1,8 @@
 // API-key /v1/messages requests that must stay native: the client's bytes go to Anthropic with the configured
 // Anthropic key, and the response comes back untouched. No routing, translation, trimming or ledger.
 import { resolveApiKey } from "./config.js";
+import { leaseCredential, sessionKeyFor, warmWindowMs } from "./credential-pool.js";
+import { conversationKey } from "./cache-boosters.js";
 import { guardedMessage, hasSafeguardResults } from "./auto-mode.js";
 import { effectiveRoutingMode, resolveAgent, resolveCost, computeShadow, skipReason, headerHasFlag, budgetOnlyHeld } from "./router.js";
 import { clientHeaders, relay } from "./passthrough-common.js";
@@ -67,9 +69,11 @@ export async function handleGuardedApi(req, res, config, { raw, parsed, reason, 
   }
   if (MONEY_STOPS[stop]) return sendError(res, 429, "rate_limit_error", MONEY_STOPS[stop], { "x-should-retry": "false" });
 
+  const session = sessionKeyFor(parsed, headers, conversationKey(parsed, headers));
+  const lease = leaseCredential(found, session, { warmMs: warmWindowMs(found, parsed, config.settings) });
   const upstream = clientHeaders(req);
   delete upstream.authorization;
-  upstream["x-api-key"] = resolveApiKey(found);
+  upstream["x-api-key"] = resolveApiKey(lease ? lease.provider : found);
   upstream["anthropic-version"] ||= "2023-06-01";
   const release = reserveBudget(agent, profileName);
   const meter = createSplitMeter();
@@ -80,6 +84,7 @@ export async function handleGuardedApi(req, res, config, { raw, parsed, reason, 
       payload: raw,
       stream: Boolean(parsed.stream),
       responseHeaders,
+      onStatus: (status) => lease?.report(status),
       pickUsage: (event) => [event.message?.usage, event.usage],
       inspect: hasSafeguardResults,
       observe: meter.observe,

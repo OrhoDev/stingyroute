@@ -2,7 +2,9 @@
 // The caller's ChatGPT token is used for the one upstream request and is never stored or logged.
 import path from "node:path";
 import { isDirectLoopback, keysMatch } from "./net-guard.js";
-import { optimizeNativeResponsesTrailing } from "./optimizer.js";
+import { estimateTokensFromText, optimizeNativeResponsesTrailing } from "./optimizer.js";
+import { dedupToolLines, lineDedupAllowed } from "./line-dedup.js";
+import { laneKey } from "./affinity.js";
 import { openaiBlockedJson } from "./loop-guard.js";
 import { chatResponseToResponses, streamChatToResponsesSse } from "./adapters/responses-front.js";
 import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordCacheBooster, recordCacheKeyRpm, recordOutput } from "./state.js";
@@ -255,7 +257,14 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
     return;
   }
 
-  const trimmed = trimBody(parsed, config);
+  let trimmed = trimBody(parsed, config);
+  if (lineDedupAllowed(parsed, laneKey(parsed, req.headers), config.settings)) {
+    const deduped = dedupToolLines(trimmed.body);
+    if (deduped !== trimmed.body) {
+      const saved = estimateTokensFromText(JSON.stringify(trimmed.body)) - estimateTokensFromText(JSON.stringify(deduped));
+      trimmed = { ...trimmed, body: deduped, tokensStripped: (trimmed.tokensStripped || 0) + Math.max(0, saved) };
+    }
+  }
   let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
   let sent = payload === raw ? parsed : trimmed.body;
   const noted = injectLedger(sent, ledger, { enabled: config.settings?.sessionLedgerInject === true });
