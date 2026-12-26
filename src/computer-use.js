@@ -29,11 +29,19 @@ const HOUR = 60 * MINUTE;
 const BROWSER_TOOL = /(?:^|__|\.)computer(?:_use)?$|computer[_-]use|browser|screenshot|playwright|puppeteer|chrome|devtools/i;
 const RESULT_ITEMS = new Set(["function_call_output", "custom_tool_call_output", "computer_call_output"]);
 const CALL_ITEMS = new Set(["function_call", "custom_tool_call", "computer_call"]);
+// OpenAI's code-execution computer use harness. Only their images count, their text is never filtered.
+const EXEC_TOOL = /^exec_(?:js|py)$/;
+const WAIT_TOOL = /(?:^|_)wait(?:_for)?$/i;
+const LOOK_ACTION = /screenshot|snapshot|zoom/i;
+const CHAIN_MAX = 2000;
 
 const lanes = new Map();
+// Loop state of a `previous_response_id` chain, by the id of the response the next request will name.
+const chains = new Map();
 
 export function resetComputerUse() {
   lanes.clear();
+  chains.clear();
 }
 
 export function computerUseLanes() {
@@ -51,34 +59,46 @@ function argsOf(raw) {
   }
 }
 
+// What a Responses output or input item says about the call it makes.
+function responsesCall(item) {
+  if (item.type !== "computer_call") return { name: String(item.name || ""), args: argsOf(item.arguments ?? item.input) };
+  // GA computer calls carry a batch in `actions`, the preview carried one `action`.
+  const actions = Array.isArray(item.actions) ? item.actions : item.action ? [item.action] : [];
+  return { name: "computer", args: { action: actions.map((action) => action?.type).join(","), actions } };
+}
+
+const hasInputImage = (output) => Array.isArray(output) && output.some((part) => part?.type === "input_image");
+
 // The tool results and typed user messages of a request, in history order. `set` writes new content back into a copy.
-function readHistory(body) {
+// `known` holds calls made by an earlier response that the request itself does not repeat.
+function readHistory(body, known) {
   const responses = !Array.isArray(body?.messages);
   const list = responses ? body?.input : body.messages;
   const events = [];
   if (!Array.isArray(list)) return { events, list: [], responses };
-  const calls = new Map();
+  const calls = new Map(known);
   let turn = 0;
   let copy = null;
   const edit = (index, change) => {
     copy ||= [...list];
     copy[index] = change(copy[index]);
   };
-  const result = (callId, content, set) => {
-    const call = calls.get(callId) || { name: "", args: {} };
-    events.push({ type: "result", callId: String(callId || ""), name: call.name, args: call.args, turn: call.turn ?? turn, content, set });
+  const result = (callId, content, set, fallback = "") => {
+    const call = calls.get(callId) || { name: fallback, args: {} };
+    events.push({ type: "result", callId: String(callId || ""), name: call.name, args: call.args, toolset: call.toolset || "", turn: call.turn ?? turn, content, set });
   };
 
   list.forEach((item, index) => {
     if (responses) {
       if (CALL_ITEMS.has(item?.type)) {
         turn += 1;
-        const computer = item.type === "computer_call";
-        calls.set(item.call_id, { name: computer ? "computer" : String(item.name || ""), args: computer ? { action: item.action?.type ?? item.actions?.[0]?.type } : argsOf(item.arguments ?? item.input), turn });
+        calls.set(item.call_id, { ...responsesCall(item), turn });
       } else if (RESULT_ITEMS.has(item?.type)) {
         // A computer_call_output must stay a screenshot, so it is only read, never rewritten.
         const frozen = item.type === "computer_call_output";
-        result(item.call_id, frozen ? [item.output] : item.output, frozen ? null : (output) => edit(index, (old) => ({ ...old, output })));
+        // With `previous_response_id` the call itself is not in the request, so name the result by what it is.
+        const fallback = frozen ? "computer" : hasInputImage(item.output) ? "screenshot" : "";
+        result(item.call_id, frozen ? [item.output] : item.output, frozen ? null : (output) => edit(index, (old) => ({ ...old, output })), fallback);
       } else if (item?.role === "user") events.push({ type: "user" });
       return;
     }
@@ -86,7 +106,7 @@ function readHistory(body) {
       turn += 1;
       for (const call of item.tool_calls || []) calls.set(call.id, { name: String(call.function?.name || ""), args: argsOf(call.function?.arguments), turn });
       if (Array.isArray(item.content)) {
-        for (const block of item.content) if (block?.type === "tool_use") calls.set(block.id, { name: String(block.name || ""), args: argsOf(block.input), turn });
+        for (const block of item.content) if (block?.type === "tool_use") calls.set(block.id, { name: String(block.name || ""), args: argsOf(block.input), toolset: String(block.toolset_name || ""), turn });
       }
     } else if (item?.role === "tool") {
       result(item.tool_call_id, item.content, (content) => edit(index, (old) => ({ ...old, content })));
@@ -103,9 +123,13 @@ function readHistory(body) {
   return { events, list, responses, changed: () => copy };
 }
 
+// Anthropic toolset members are named for the action alone, such as `left_click`, and carry the toolset beside it.
+const isBrowserCall = (event) => BROWSER_TOOL.test(event.name) || event.toolset === "computer" || event.toolset === "browser";
+const isScreenCall = (event) => isBrowserCall(event) || EXEC_TOOL.test(event.name);
+
 // Inline screenshots of one result, as { at, source, hash }.
 function screenshotsIn(event) {
-  if (!BROWSER_TOOL.test(event.name) || !Array.isArray(event.content)) return [];
+  if (!isScreenCall(event) || !Array.isArray(event.content)) return [];
   return event.content.flatMap((part, at) => {
     const source = imageSourceFromPart(part);
     return isInlineImageSource(source) ? [{ at, source, hash: imageCacheKey(source) }] : [];
@@ -225,28 +249,34 @@ export function applyComputerUse(body, { headers = {}, settings = {}, blobDir, n
     state.length = history.list.length;
     state.marker = marker;
   }
-  if (config.keepScreenshots != null && (compacted || idle > coldAfter(body, settings))) {
+  // Removing an image before a preserved thinking block makes Anthropic reject the request, so nothing new is pruned
+  // there. What was pruned before any thinking existed is still replayed, since later thinking was made against it.
+  if (config.keepScreenshots != null && !preservesThinking(body) && (compacted || idle > coldAfter(body, settings))) {
     const originals = shots.filter((shot) => shot.origin === shot);
     const old = new Set(originals.slice(0, -config.keepScreenshots));
     for (const shot of shots) {
-      // With dedup on, a repeat is already a stub. Without it, the repeats of an old screen are old images too.
-      if (shot.event.set && old.has(shot.origin) && (shot.origin === shot || !state.dedup)) state.pruned.add(shot.id);
+      // Repeats of an old screen go with it, so no "same as turn N" stub is left pointing at a pruned image.
+      if (shot.event.set && old.has(shot.origin)) state.pruned.add(shot.id);
     }
     while (state.pruned.size > PRUNED_MAX) state.pruned.delete(state.pruned.values().next().value);
   }
 
   const byEvent = new Map();
+  // The first image of each run of equal screens that is still sent. Only that one may be referred to.
+  const shown = new Map();
   for (const shot of shots) {
     let label = "";
-    if (state.pruned.has(shot.id)) label = `old screenshot pruned, turn ${shot.event.turn}`;
-    else if (state.dedup && shot.origin !== shot) label = `unchanged screenshot, same as turn ${shot.origin.event.turn}`;
-    if (!label || !shot.event.set) continue;
+    const anchor = shown.get(shot.origin);
+    if (shot.event.set && state.pruned.has(shot.id)) label = `old screenshot pruned, turn ${shot.event.turn}`;
+    else if (state.dedup && shot.event.set && anchor) label = `unchanged screenshot, same as turn ${anchor.event.turn}`;
+    else if (!anchor) shown.set(shot.origin, shot);
+    if (!label) continue;
     if (!byEvent.has(shot.event)) byEvent.set(shot.event, new Map());
     byEvent.get(shot.event).set(shot.at, { label, source: shot.source });
   }
 
   for (const event of history.events) {
-    if (event.type !== "result" || !event.set || !BROWSER_TOOL.test(event.name)) continue;
+    if (event.type !== "result" || !event.set || !isScreenCall(event)) continue;
     try {
       let content = event.content;
       const edits = byEvent.get(event);
@@ -256,7 +286,7 @@ export function applyComputerUse(body, { headers = {}, settings = {}, blobDir, n
           return hit ? textPart(part, `[${hit.label}, blob:${spill(hit.source, blobDir)}]`, history.responses) : part;
         });
       }
-      if (state.dom) content = filterContent(content, (text) => filterPiece(text, state.cap, blobDir));
+      if (state.dom && isBrowserCall(event)) content = filterContent(content, (text) => filterPiece(text, state.cap, blobDir));
       if (content !== event.content) event.set(content);
     } catch {
       // A full disk must not fail the turn. The result goes out as it came.
@@ -268,33 +298,65 @@ export function applyComputerUse(body, { headers = {}, settings = {}, blobDir, n
   return { ...body, [history.responses ? "input" : "messages"]: changed };
 }
 
+function preservesThinking(body) {
+  if (!Array.isArray(body?.messages)) return false;
+  const type = body.thinking?.type;
+  if (type === "enabled" || type === "adaptive") return true;
+  return body.messages.some((message) => message?.role === "assistant" && Array.isArray(message.content)
+    && message.content.some((block) => block?.type === "thinking" || block?.type === "redacted_thinking"));
+}
+
 function actionOf(event) {
   const action = typeof event.args?.action === "string" ? event.args.action : "";
   return { key: `${event.name}:${JSON.stringify(event.args)}`, pointer: /click|scroll/i.test(action || event.name) };
 }
 
-// Screenshots since the last typed message or other tool, each with the action that led to it.
-function loopFrames(events) {
-  let out = [];
-  let pending = null;
+// A pause the agent asked for. A batch that also clicks or types is not one.
+function isWait(event) {
+  const actions = event.args?.actions;
+  if (Array.isArray(actions)) {
+    const types = actions.map((action) => action?.type);
+    return types.includes("wait") && types.every((type) => type === "wait" || type === "screenshot");
+  }
+  return event.args?.action === "wait" || WAIT_TOOL.test(event.name);
+}
+
+// Only looks at the screen.
+function isLook(event) {
+  const actions = event.args?.actions;
+  if (Array.isArray(actions)) return actions.every((action) => action?.type === "screenshot");
+  return LOOK_ACTION.test(typeof event.args?.action === "string" ? event.args.action : event.name);
+}
+
+const NO_FRAMES = Object.freeze({ frames: [], pending: null, waited: false, acted: false });
+
+// Screenshots since the last typed message or other tool, each with the action that led to it. A screen that stayed
+// the same through an intentional wait is left out. `from` carries on from an earlier request of the same chain.
+function loopFrames(events, from = NO_FRAMES) {
+  let { pending, waited, acted } = from;
+  let frames = [...from.frames];
   for (const event of events) {
-    if (event.type !== "result" || !BROWSER_TOOL.test(event.name)) {
-      out = [];
+    if (event.type !== "result" || !isScreenCall(event)) {
+      frames = [];
       pending = null;
+      waited = acted = false;
       continue;
     }
+    if (isWait(event)) waited = true;
+    else if (!isLook(event)) acted = true;
     const action = actionOf(event);
     if (action.pointer) pending = action;
     const shot = screenshotsIn(event).at(-1);
     if (!shot) continue;
-    out.push({ hash: shot.hash, ...(pending || action) });
+    if (!(waited && !acted && frames.at(-1)?.hash === shot.hash)) frames.push({ hash: shot.hash, ...(pending || action) });
     pending = null;
+    waited = acted = false;
   }
-  return out;
+  return { frames, pending, waited, acted };
 }
 
-function loopReason(history, threshold) {
-  const recent = loopFrames(history).slice(-threshold);
+function loopReason(frames, threshold) {
+  const recent = frames.slice(-threshold);
   if (recent.length < threshold) return "";
   if (recent.every((frame) => frame.hash === recent[0].hash)) return `the screen was identical ${threshold} times in a row`;
   // Ping-pong, such as scrolling down and up again. Two steps each way at least.
@@ -307,10 +369,37 @@ function loopReason(history, threshold) {
 export function checkVisualLoop(body, { headers = {}, settings = {}, now = Date.now() } = {}) {
   const threshold = configOf(settings).frameLoopThreshold;
   if (!threshold || !body || typeof body !== "object" || guardedReason(body)) return null;
-  const reason = loopReason(readHistory(body).events, threshold);
-  if (!reason) return null;
+  const reason = loopReason(loopFrames(readHistory(body).events).frames, threshold);
+  return reason ? visualStop(reason, headers, body, now) : null;
+}
+
+function visualStop(reason, headers, body, now) {
   return noteStop(laneFor(headers, body), {
     kind: "visual_loop",
     message: `StingyRoute stopped this agent: ${reason}. Other agents are not affected. Check the screen, then send a new message.`,
   }, now);
+}
+
+/**
+ * The loop breaker for requests forwarded natively, where a `previous_response_id` request holds only the newest
+ * results. Returns null when off, else { stop, remember(responseId, output) }. Nothing in the request is changed.
+ */
+export function checkChainLoop(body, { headers = {}, settings = {}, now = Date.now() } = {}) {
+  const threshold = configOf(settings).frameLoopThreshold;
+  if (!threshold || !body || typeof body !== "object" || guardedReason(body)) return null;
+  const before = chains.get(body.previous_response_id);
+  const next = loopFrames(readHistory(body, before?.calls).events, before);
+  next.frames = next.frames.slice(-threshold);
+  const reason = loopReason(next.frames, threshold);
+  return {
+    stop: reason ? visualStop(reason, headers, body, now) : null,
+    remember(responseId, output) {
+      if (typeof responseId !== "string" || !responseId) return;
+      const calls = new Map();
+      for (const item of output || []) if (CALL_ITEMS.has(item?.type)) calls.set(item.call_id, responsesCall(item));
+      chains.delete(responseId);
+      chains.set(responseId, { ...next, calls });
+      while (chains.size > CHAIN_MAX) chains.delete(chains.keys().next().value);
+    },
+  };
 }

@@ -22,6 +22,7 @@ import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, ke
 import { laneKey, noteStall } from "./affinity.js";
 import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
 import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
+import { handleNativeResponses, planNativeResponses } from "./native-responses.js";
 import { observeCompaction, observeSessionLedger } from "./passthrough-common.js";
 import { injectLedger, ledgerSnapshot } from "./ledger.js";
 import { redactLogText } from "./redact.js";
@@ -666,7 +667,7 @@ async function handleResponses(req, res, config) {
   res.on("close", onClose);
   let raw;
   try {
-    raw = await readBody(req, config.runtime.maxBodyBytes);
+    raw = await readBodyBytes(req, config.runtime.maxBodyBytes);
   } catch (err) {
     if (err.status === 413) {
       finishTooLarge(req, res);
@@ -677,7 +678,7 @@ async function handleResponses(req, res, config) {
   }
   let parsed;
   try {
-    parsed = JSON.parse(raw || "{}");
+    parsed = JSON.parse(raw.toString("utf8") || "{}");
   } catch {
     return json(res, 400, { error: { message: "Malformed JSON body" } });
   }
@@ -695,6 +696,9 @@ async function handleResponses(req, res, config) {
   noteResponsesRequest(parsed, req.headers);
   const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
   if (looping) return sendStop(res, looping, "openai");
+  // Stateful and computer use requests go to OpenAI's own Responses API, untranslated.
+  const native = planNativeResponses(config, parsed, req.headers);
+  if (native) return handleNativeResponses(req, res, config, { plan: native, raw, parsed });
   parsed = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
   parsed = filterArrivals(parsed, { headers: req.headers, blobDir: config.runtime.blobSpilloverDir }).body;
 

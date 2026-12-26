@@ -185,12 +185,23 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 | `filterDom` | `false` | Drops unnamed wrappers and repeated lines from accessibility trees, and scripts, styles, SVG and comments from HTML. The raw text goes to a blob, named by the spill marker. |
 | `frameLoopThreshold` | `0` | This many identical screenshots in a row, or clicks and scrolls ping-ponging between two screens (4 or more), get HTTP 429 with `x-should-retry: false`. |
 
-- Applies to all API-key routes and both subscription passthroughs, only to results of tools whose name says computer, browser, screenshot, playwright, puppeteer, chrome or devtools. Other images still go to the vision sidecar.
+- Applies to all API-key routes and both subscription passthroughs, only to results of tools whose name says computer, browser, screenshot, playwright, puppeteer, chrome or devtools, of Anthropic's `computer` and `browser` toolsets, and images from `exec_js`/`exec_py`. Other images still go to the vision sidecar.
 - Only inline base64 screenshots are compared. A Responses `computer_call_output` is never rewritten, though it counts for the loop breaker. Screenshots sent in user messages are not covered.
 - Requests with `safeguards` or `fallback_check` are never touched or stopped. A conversation that has sent `safeguards` is not rewritten afterwards. Auto mode sends `safeguards`, so these settings do nothing there.
 - `dedupScreenshots` and `filterDom` are fixed per conversation (in memory, 500 lanes). After a restart the same rewrites are rebuilt from the history, but pruned screenshots are sent in full again, which misses the cache once.
-- The loop stop is read from the history, so a new user message clears it. Waiting on an unchanged screen counts, so use a threshold of at least 5.
+- The loop stop is read from the history, so a new user message clears it. An unchanged screen after an intentional `wait` action does not count.
+- Nothing new is pruned on Anthropic requests with extended thinking on or thinking blocks in the history, since that would make the API reject them.
 - A screenshot blob holds the image as a data URL. Recovering text needs `stingyroute mcp` (`read_blob`). Screenshots share the blob store limits (200 files, 50 MB) with other spills.
+
+### OpenAI Responses computer use (`src/native-responses.js`)
+
+- A `/v1/responses` request with `previous_response_id`, `item_reference`, a `computer` or `computer_use_preview` tool, or `computer_call` items goes to the provider's own `/v1/responses`, untranslated. That needs an `openai` provider on `api.openai.com`, or `nativeResponses: true` on it. Otherwise it gets a 400.
+- A stored chain (`previous_response_id`, `conversation`, `item_reference`) is sent as the client's own bytes; only the model name is changed when the proxy picked it. Nothing is deduplicated, pruned or filtered. Budgets, rate limits and usage metering apply.
+- A translated reply's id means nothing to OpenAI. A loop whose first turn has no computer tool, such as code execution with `exec_js`, needs `nativeResponses: "always"` on the provider, which forwards every Responses request it is first in line for. `nativeResponses: false` turns native forwarding off.
+- Natively forwarded requests get no failover and no `extraBody`, `stripFields` or `maxOutputTokens`. A chain stays on the provider and key that answered it (in memory, 2000 responses).
+- The loop breaker remembers each chain's recent screens by response id. After a restart it starts counting again.
+- A budget estimate of a stored chain sees only the new items, so `maxRequestCostUsd` cannot bound it.
+- StingyRoute answers Freefall and browser-use stops with 402 when their User-Agent, or `x-stingyroute-client`, names them. An unnamed browser-use gets the 429 with `x-should-retry: false`.
 
 ### Thinking, tool call and prose split (`src/output-waste.js`)
 
