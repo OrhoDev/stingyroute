@@ -86,6 +86,10 @@ export function observeRead(stored, target, now = Date.now()) {
   return { entries: entries.slice(-MAX_ENTRIES), reference };
 }
 
+export function forgetRead(stored, target) {
+  return stored.filter((entry) => entry.session !== target.session || entry.key !== target.key);
+}
+
 export function forgetSession(stored, sessionId) {
   const scope = digest(String(sessionId || ""));
   return stored.filter((entry) => entry.scope !== scope);

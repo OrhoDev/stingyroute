@@ -7,7 +7,8 @@ import { DEFAULT_SETTINGS, atomicWriteJson, ensureHome, loadConfig, stingyHome }
 import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText, redactSecrets } from "./optimizer.js";
 import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
-import { forgetSession, observeRead, readTarget } from "./reread.js";
+import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
+import { digestSource, forgetDigests, makeDigest, noteEdit } from "./digest.js";
 
 const TARGETS = new Set(["claude", "copilot", "cursor", "codex", "antigravity", "gemini-cli"]);
 const LOOP_TTL_MS = 5 * 60 * 1000;
@@ -329,6 +330,16 @@ function updateRereads(fn) {
   });
 }
 
+// A locked read, change, write of one { entries } file in the StingyRoute home, for the digest state.
+function updateStore(name, fn) {
+  ensureHome();
+  const file = hookHomeFile(name);
+  withHookLock(`${file}.lock`, () => {
+    const parsed = readHookJsonFile(file, { entries: [] });
+    atomicWriteJson(file, { entries: fn(Array.isArray(parsed.entries) ? parsed.entries : []) });
+  });
+}
+
 // Returns a Read response that points at the earlier identical read, or null to leave the read alone.
 function rereadOutput(payload, config) {
   if (config.settings?.rereadReferences === false) return null;
@@ -348,7 +359,7 @@ function rereadOutput(payload, config) {
       hookEventName: "PostToolUse",
       updatedToolOutput: { ...response, file: { ...response.file, content: reference, numLines: 1 } },
     },
-    _stats: { rawChars: target.content.length, savedChars: Math.max(0, target.content.length - reference.length), redacted: false },
+    _stats: { rawChars: target.content.length, savedChars: Math.max(0, target.content.length - reference.length), redacted: false, reread: true },
   };
 }
 
@@ -545,6 +556,38 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
   return { stdout: result, exitCode: 0, stats };
 }
 
+// handleHookEvent plus the opt-in cheap digests, which need a network call. Any digest problem
+// leaves the normal result in place.
+export async function handleHookEventWithDigests(args) {
+  const { target, event, payload, config = loadHookConfig(), persistMetrics = true, fetchImpl } = args;
+  const settings = config.settings?.cheapDigests;
+  if (target !== "claude" || settings?.enabled !== true) return handleHookEvent({ ...args, config });
+  const result = handleHookEvent({ target, event, payload, config, persistMetrics: false });
+  let saved = result.stats?.savedChars || 0;
+  try {
+    if (event === "pre-compact") forgetDigests(payload?.session_id, updateStore);
+    if (event === "post-tool") {
+      noteEdit(payload, updateStore);
+      const source = result.stats?.reread ? null : digestSource(payload, settings);
+      if (source) {
+        const normalOutput = result.stdout.hookSpecificOutput?.updatedToolOutput ?? payload.tool_response;
+        const digest = await makeDigest({ payload, source, normalOutput, config, store: updateStore, fetchImpl });
+        if (digest) {
+          result.stdout = { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: digest.output } };
+          saved = digest.savedChars;
+          // The agent never saw the full text, so a later read must not be told to reuse it.
+          const read = readTarget(payload);
+          if (read) updateRereads((entries) => ({ entries: forgetRead(entries, read) }));
+        }
+      }
+    }
+  } catch {
+    // Keep the normal result.
+  }
+  if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: Math.ceil(saved / 3) });
+  return result;
+}
+
 function quoteCliArg(value) {
   const text = String(value);
   if (!/[\s"]/u.test(text)) return text;
@@ -666,7 +709,7 @@ export async function runHookCli(args) {
     if (!TARGETS.has(target)) throw new Error("missing --target");
     const raw = await readStdin();
     const payload = JSON.parse(stripBom(raw) || "{}");
-    const result = handleHookEvent({ target, event, payload });
+    const result = await handleHookEventWithDigests({ target, event, payload });
     if (result.stderr) process.stderr.write(`${result.stderr}\n`);
     if (result.stdout !== "") process.stdout.write(`${JSON.stringify(result.stdout)}\n`);
     return result.exitCode || 0;
