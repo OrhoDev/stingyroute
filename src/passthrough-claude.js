@@ -6,13 +6,16 @@ import { isDirectLoopback, keysMatch } from "./net-guard.js";
 import { heldChoice, laneKey, noteChoice, notePrimaryCache } from "./affinity.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
 import { anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
-import { loadState, recordLoopBlock, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn, recordOutput } from "./state.js";
+import { loadState, recordLoopBlock, recordFallbackCheck, recordSafeguardRequest, recordSafeguardResponse, recordSubscriptionTurn, prefixFingerprint, recordCacheTurn, recordHintTurn, recordOutput } from "./state.js";
 import { injectLedger } from "./ledger.js";
 import { readBlobUsable } from "./cache-boosters.js";
 import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { anthropicRequestToOpenAI } from "./adapters/anthropic-front.js";
 import { fallbackPrice, priceFor, subscriptionSavings } from "./pricing.js";
+import { createSplitMeter } from "./output-waste.js";
+import { carriesSafeguards, guardedReason, hasSafeguardResults, isFallbackCheck } from "./auto-mode.js";
+import { admitAgent, laneFor, overAgentBudget, sendStop } from "./agent-guard.js";
 import { autoOffloadActive } from "./pace.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
@@ -101,6 +104,7 @@ function translatableContent(content) {
 // Server tools, tool search, structured output and similar features only work on Anthropic. The routed pipeline would drop them
 // without an error, so those turns stay on the subscription.
 export function canOffload(body) {
+  if (guardedReason(body)) return false;
   if (!Array.isArray(body.messages) || !body.messages.every((msg) => msg && typeof msg === "object" && !Array.isArray(msg) && translatableContent(msg.content))) return false;
   if (Array.isArray(body.tools) && body.tools.some((tool) => (tool?.type && tool.type !== "custom") || tool?.defer_loading === true)) return false;
   return !(body.output_config?.format || body.output_format || body.container || body.mcp_servers?.length);
@@ -128,7 +132,7 @@ function upstreamHeaders(req, stream) {
   return headers;
 }
 
-function responseHeaders(headers) {
+export function responseHeaders(headers) {
   const out = {};
   for (const [name, value] of Object.entries(headers)) {
     if (RESPONSE_HEADERS.has(name) || name.startsWith("anthropic-")) out[name] = value;
@@ -218,14 +222,14 @@ function trimBody(body, headers, config) {
   }
 }
 
-function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
+function record(config, model, usage, meter, tokensStripped, { req, body, at } = {}) {
   const input = usage.input_tokens || 0;
   const cacheRead = usage.cache_read_input_tokens || 0;
   const cacheWrite = usage.cache_creation_input_tokens || 0;
   const output = usage.output_tokens || 0;
   const name = redactLogText(model || "").slice(0, 200);
   recordSubscriptionTurn(loadState(), { mode: "claude-sub", model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
-  recordOutput(loadState(), body ? fleetIdentity(req.headers, body) : null, { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output }, config);
+  recordOutput(loadState(), body ? fleetIdentity(req.headers, body) : null, { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, meter }, config);
   if (body) {
     recordHintTurn(hintHeaders(req), { tokens: input + cacheRead + cacheWrite + output }, at);
     recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: input, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
@@ -252,6 +256,8 @@ function upstreamUrl(req, config, route) {
 }
 
 function forward(req, res, config, { route, payload, stream, onDone, onStatus }) {
+  const inspect = route === "messages" ? hasSafeguardResults : undefined;
+  const meter = createSplitMeter();
   return relay(req, res, config, {
     url: upstreamUrl(req, config, route),
     onStatus,
@@ -263,7 +269,12 @@ function forward(req, res, config, { route, payload, stream, onDone, onStatus })
       return responseHeaders(headers);
     },
     pickUsage: (event) => [event.message?.usage, event.usage],
-    onDone,
+    inspect,
+    observe: meter.observe,
+    onDone: onDone && ((usage, reviewed) => {
+      if (reviewed) recordSafeguardResponse(loadState());
+      onDone(usage, meter);
+    }),
     onUnreachable: (err) => sendError(res, 502, "api_error", `Could not reach Anthropic: ${redactLogText(err.code || err.message)}`),
   });
 }
@@ -289,9 +300,22 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       // Forwarded as received so the client sees Anthropic's own error.
     }
   }
+  const classifier = route === "messages" && isFallbackCheck(parsed);
+  const agentLane = route === "messages" ? laneFor(req.headers, parsed) : null;
+  if (route === "messages") {
+    if (carriesSafeguards(parsed)) recordSafeguardRequest(loadState());
+    if (classifier) recordFallbackCheck(loadState());
+    const stop = admitAgent(agentLane, { body: parsed, settings: config.settings, res, classifier });
+    if (stop) return sendStop(res, stop, "anthropic");
+  }
+  // The client's own safety check goes out as it came: no guard may answer it and nothing may be added to it.
+  if (classifier) {
+    return forward(req, res, config, { route, payload: raw, stream: Boolean(parsed.stream), onDone: (usage, meter) => record(config, parsed.model, usage, meter, 0) });
+  }
+
   // A compressed or unreadable body goes through untouched.
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed) || route !== "messages") {
-    const onDone = route === "messages" ? (usage) => record(config, "", usage, 0) : undefined;
+    const onDone = route === "messages" ? (usage, meter) => record(config, "", usage, meter, 0) : undefined;
     return forward(req, res, config, { route, payload: raw, stream: false, onDone });
   }
 
@@ -337,8 +361,8 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       onStatus: (status) => {
         if (status !== 200) warm?.failed(status);
       },
-      onDone: (usage) => {
-        record(config, parsed.model, usage, tokensStripped, turn);
+      onDone: (usage, meter) => {
+        record(config, parsed.model, usage, meter, tokensStripped, turn);
         if (!warm) return;
         try {
           warm.done(usage, {
@@ -361,7 +385,8 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
   const held = heldChoice(lane, parsed.messages, config.settings);
   if (held === "native") return native();
   const target = offloadTarget(req, config, Date.now(), held === "offload");
-  if (target && canOffload(parsed)) {
+  // Past a spend cap the turn stays on the subscription, which costs nothing more.
+  if (target && canOffload(parsed) && !overAgentBudget(agentLane, config.settings)) {
     noteChoice(lane, parsed.messages, "offload");
     return offload(parsed, target, native);
   }

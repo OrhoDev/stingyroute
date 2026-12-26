@@ -51,15 +51,25 @@ export function loopbackOrigin(override) {
   return url.hostname === "127.0.0.1" || url.hostname === "localhost" || url.hostname === "[::1]" ? url.origin : "";
 }
 
+// Stream events that carry part of the reply.
+const OUTPUT_EVENT = /"(delta|content_block|item|choices)"/;
+
 // Reads token counts from a copy of the response. It never changes what the client receives.
 // `pick(payload)` returns the usage objects found in one SSE event or JSON body.
-function usageReader(headers, stream, pick) {
+function usageReader(headers, stream, pick, inspect, observe) {
   const usage = {};
+  let found = false;
   const sse = stream || /text\/event-stream/i.test(headers["content-type"] || "");
   const encoded = headers["content-encoding"] && headers["content-encoding"] !== "identity";
   const decoder = new StringDecoder("utf8");
   let buffer = "";
   const merge = (payload) => {
+    try {
+      observe?.(payload);
+    } catch {
+      // Telemetry about an odd shape must never touch the relay.
+    }
+    if (inspect?.(payload)) found = true;
     for (const next of pick(payload)) {
       if (!next || typeof next !== "object") continue;
       // Anthropic's message_delta may send null for counts it already gave in message_start.
@@ -67,7 +77,8 @@ function usageReader(headers, stream, pick) {
     }
   };
   const readLine = (line) => {
-    if (!line.startsWith("data:") || !line.includes('"usage"')) return;
+    if (!line.startsWith("data:")) return;
+    if (!(line.includes('"usage"') || (inspect && line.includes('"safeguard_results"')) || (observe && OUTPUT_EVENT.test(line)))) return;
     try {
       merge(JSON.parse(line.slice(5)));
     } catch {
@@ -93,6 +104,9 @@ function usageReader(headers, stream, pick) {
         }
       }
       return usage;
+    },
+    get found() {
+      return found;
     },
   };
 }
@@ -214,7 +228,7 @@ export function trimmedPayload(raw, parsed, trimmed) {
 }
 
 // Sends one request upstream and relays status, headers and bytes as they arrive.
-export function relay(req, res, config, { url, headers, payload, stream, responseHeaders, pickUsage, onDone, onStatus, onUnreachable }) {
+export function relay(req, res, config, { url, headers, payload, stream, responseHeaders, pickUsage, inspect, observe, onDone, onStatus, onUnreachable }) {
   if (payload != null) headers["content-length"] = Buffer.byteLength(payload);
 
   return new Promise((resolve) => {
@@ -238,21 +252,24 @@ export function relay(req, res, config, { url, headers, payload, stream, respons
     upstream.on("response", (reply) => {
       const status = reply.statusCode || 502;
       onStatus?.(status);
-      const reader = onDone && status === 200 ? usageReader(reply.headers, stream, pickUsage) : null;
+      const reader = onDone && status === 200 ? usageReader(reply.headers, stream, pickUsage, inspect, observe) : null;
       let settled = false;
       const done = () => {
         if (settled) return;
         settled = true;
-        if (reader) onDone(reader.finish());
+        if (!reader) return;
+        const usage = reader.finish();
+        onDone(usage, reader.found);
       };
       res.writeHead(status, responseHeaders(reply.headers));
       res.flushHeaders();
       reply.on("data", (chunk) => {
-        reader?.push(chunk);
+        // The client gets the bytes first. Reading them for telemetry comes after.
         if (!res.write(chunk)) {
           reply.pause();
           res.once("drain", () => reply.resume());
         }
+        reader?.push(chunk);
       });
       reply.on("end", () => {
         done();

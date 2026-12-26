@@ -11,6 +11,9 @@ import { injectPassthroughCacheKey, promotePassthroughInstructions, trackCacheKe
 import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
+import { createSplitMeter } from "./output-waste.js";
+import { guardedMessage, guardedReason } from "./auto-mode.js";
+import { admitAgent, laneFor, sendStop } from "./agent-guard.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
 const CHATGPT_ORIGIN = "https://chatgpt.com";
@@ -159,7 +162,7 @@ function trimBody(body, config) {
   }
 }
 
-function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
+function record(config, model, usage, meter, tokensStripped, { req, body, at } = {}) {
   const total = usage.input_tokens || 0;
   const cacheRead = usage.input_tokens_details?.cached_tokens || 0;
   const cacheWrite = usage.input_tokens_details?.cache_write_tokens || 0;
@@ -168,7 +171,7 @@ function record(config, model, usage, tokensStripped, { req, body, at } = {}) {
   // OpenAI's input_tokens includes the cached and written tokens. State keeps the three apart.
   const uncached = Math.max(0, total - cacheRead - cacheWrite);
   recordSubscriptionTurn(loadState(), { mode: "codex-sub", model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, tokensStripped, savings: subscriptionSavings({ model: name, tokensStripped, cacheReadTokens: cacheRead, providers: config.providers, fallback: fallbackPrice(config.runtime) }) });
-  recordOutput(loadState(), body ? fleetIdentity(req.headers, body) : null, { model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output }, config);
+  recordOutput(loadState(), body ? fleetIdentity(req.headers, body) : null, { model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, meter }, config);
   if (body) {
     recordFleetTurn(fleetIdentity(req.headers, body), { model: name, inputTokens: uncached, cacheReadTokens: cacheRead, cacheWriteTokens: cacheWrite, outputTokens: output, anatomy: nativeAnatomy(body) }, at);
     const session = String(body.prompt_cache_key || req.headers.session_id || req.headers["session-id"] || "");
@@ -186,6 +189,7 @@ function sendError(res, status, type, message) {
 }
 
 function forward(req, res, config, { route, payload, stream, onDone }) {
+  const meter = createSplitMeter();
   const search = new URL(req.url || "/", "http://127.0.0.1").search;
   return relay(req, res, config, {
     url: new URL(`${codexUpstreamBase(config)}/${route}${search}`),
@@ -194,7 +198,8 @@ function forward(req, res, config, { route, payload, stream, onDone }) {
     stream,
     responseHeaders,
     pickUsage: (event) => [event.response?.usage, event.usage],
-    onDone,
+    observe: meter.observe,
+    onDone: onDone && ((usage) => onDone(usage, meter)),
     onUnreachable: (err) => sendError(res, 502, "upstream_error", `Could not reach ChatGPT: ${redactLogText(err.code || err.message)}`),
   });
 }
@@ -218,9 +223,15 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
       // Forwarded as received so the client sees the upstream's own error.
     }
   }
+  // These belong to a Claude model on Anthropic, never to ChatGPT.
+  const guarded = guardedReason(parsed);
+  if (guarded) return sendError(res, 400, "invalid_request_error", guardedMessage(guarded));
+  const stop = admitAgent(laneFor(req.headers, parsed), { body: parsed, settings: config.settings, res });
+  if (stop) return sendStop(res, stop, "openai");
+
   // A compressed or unreadable body goes through untouched.
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-    return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage) => record(config, "", usage, 0) });
+    return forward(req, res, config, { route, payload: raw, stream: true, onDone: (usage, meter) => record(config, "", usage, meter, 0) });
   }
 
   const view = compactionView(parsed);
@@ -271,6 +282,6 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
     route,
     payload,
     stream: Boolean(parsed.stream),
-    onDone: (usage) => record(config, parsed.model, usage, tokensStripped, turn),
+    onDone: (usage, meter) => record(config, parsed.model, usage, meter, tokensStripped, turn),
   });
 }

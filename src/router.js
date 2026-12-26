@@ -1,4 +1,5 @@
 import { fleetIdentity, recordFleetTurn } from "./fleet.js";
+import { createSplitMeter } from "./output-waste.js";
 import { laneKey, noteCacheRead, noteServed, planRoute } from "./affinity.js";
 import { fallbackPrice, normalizeModel, priceFor, routedSavings } from "./pricing.js";
 import { resolveApiKey, apiKeyFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
@@ -23,7 +24,8 @@ import {
   recordCacheKeyRpm,
   recordKeepWarmSpend,
 } from "./state.js";
-import { boostForProvider, conversationKey, hasConversationAnchor, stabilizeToolOrder, trackCacheKeyRequest, wantsAutoCache } from "./cache-boosters.js";
+import { guardedMessage, guardedReason } from "./auto-mode.js";
+import { boostForProvider, sessionPinFor, conversationKey, hasConversationAnchor, stabilizeToolOrder, trackCacheKeyRequest, wantsAutoCache } from "./cache-boosters.js";
 import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./optimizer.js";
 import { DESCRIBE_PROMPT, rawVisionRequested } from "./image-cache.js";
 import { maybeReconcileOpenRouterCost } from "./reconcile.js";
@@ -559,6 +561,11 @@ function paidBudget(profile, config, routingMode) {
   return routingMode === "paid-only" && Number(budget) === 0 ? config.runtime?.dailyBudgetDefault ?? budget : budget;
 }
 
+// Whether a "budget" skip comes only from a paid request still in flight, with money left once it is billed.
+export function budgetOnlyHeld(state, config, profile, profileName, agent, routingMode) {
+  return paidRequestInFlight(agent, profileName) && paidSpendToday(state, agent, profileName) < paidBudget(profile, config, routingMode);
+}
+
 export function skipReason(provider, ctx) {
   if (!provider || provider.enabled === false) return "disabled";
   if (!resolveApiKey(provider)) return "missing-key";
@@ -1084,6 +1091,9 @@ function sseStartUsage(sseText) {
 
 // `clientBody` and `inbound` describe the request as the client sent it, for the cache boosters.
 export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null }) {
+  // The server keeps these off this pipeline. This holds if a new caller forgets to.
+  const guarded = guardedReason(clientBody) || guardedReason(body);
+  if (guarded) return { status: 400, json: { error: { message: guardedMessage(guarded), type: "invalid_request_error" } } };
   const state = loadState();
   const sidecar = isSidecar === true;
   // Cancels the session's pending ping before anything else, even if this turn ends up with another provider.
@@ -1191,13 +1201,15 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     if (budgetHit || costHit) {
       recordBudgetCap(state, { agent, profile: profileName, skipReasons: skipped, routingMode });
     }
+    // Retrying cannot lift a spent budget or a free-only rule.
+    if (error.status === 429 && !(budgetHit && budgetOnlyHeld(state, routedConfig, profile, profileName, agent, routingMode))) error.noRetry = true;
     error.agent = agent;
     error.profileName = profileName;
     return error;
   }
 
   // Sidecar calls are one-shot, so there is no later turn to hit a cache.
-  const boost = sidecar ? null : { key: conversationKey(clientBody, headers), settings: config.settings };
+  const boost = sidecar ? null : { key: conversationKey(clientBody, headers), settings: config.settings, session: sessionPinFor(clientBody, headers) };
   const boosted = new Set();
   if (boost) {
     const stable = stabilizeToolOrder(body, boost.key, config.settings);
@@ -1427,11 +1439,11 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         }
         if (result.status < 200 || result.status >= 300) {
           if (shouldFailover(result.status, text)) {
-              lastError = { status: result.status, text };
+              lastError = { status: result.status, text, headers: result.headers };
               failovers.push({ id: provider.id, reason: `http-${result.status}` });
               continue;
             }
-            return { status: result.status, json: safeError(config, text) };
+            return upstreamLimit(config, result.status, text, result.headers) || { status: result.status, json: safeError(config, text) };
           }
         }
         const contentType = String(result.headers["content-type"] || "");
@@ -1516,11 +1528,11 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         }
         if (result.status < 200 || result.status >= 300) {
           if (shouldFailover(result.status, result.text)) {
-            lastError = { status: result.status, text: result.text };
+            lastError = { status: result.status, text: result.text, headers: result.headers };
             failovers.push({ id: provider.id, reason: `http-${result.status}` });
             continue;
           }
-          return { status: result.status, json: safeError(config, result.text) };
+          return upstreamLimit(config, result.status, result.text, result.headers) || { status: result.status, json: safeError(config, result.text) };
         }
       }
 
@@ -1589,7 +1601,13 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const cliff = cliffMultipliers(provider, optimized.forwardedTokens);
       recordFleetTurn(fleet, fleetTurn(provider.model, usage, billed, optimized, offloaded));
       // The vision sidecar is an internal call, not a reply anyone asked for.
-      if (!sidecar) recordOutput(state, fleet, { ...fleetTurn(provider.model, usage, billed, optimized, offloaded), isFree: requestUsesFreeModel(provider, config) }, config);
+      if (!sidecar) {
+        const meter = createSplitMeter();
+        meter.observe(openai);
+        // Conversion to chat shape can drop the thinking count, so read the upstream's own usage too.
+        meter.observeUsage(result.json?.usage);
+        recordOutput(state, fleet, { ...fleetTurn(provider.model, usage, billed, optimized, offloaded), isFree: requestUsesFreeModel(provider, config), meter }, config);
+      }
       recordCompletion(state, {
         isFree: requestUsesFreeModel(provider, config),
         cachedTokens: usage.cached,
@@ -1685,12 +1703,15 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     return {
       status: 429,
       json: { error: { message: "Daily paid budget exceeded and no free provider is available.", type: "budget_exceeded", skipped: [...skipped, ...failovers] } },
+      noRetry: !budgetOnlyHeld(state, routedConfig, profile, profileName, agent, routingMode),
       agent,
       profileName,
       failovers,
       skipReasons: skipped,
     };
   }
+  const limited = lastError?.headers && upstreamLimit(config, lastError.status, lastError.text, lastError.headers);
+  if (limited) return { ...limited, failovers, skipReasons: skipped };
   return {
     status: lastError?.status || 502,
     json: {
@@ -1703,6 +1724,21 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     failovers,
     skipReasons: skipped,
   };
+}
+
+// An upstream rate limit or overload reaches the client as the provider sent it, so it backs off the way it should.
+function upstreamLimit(config, status, text, headers = {}) {
+  if (status !== 429 && status !== 529) return null;
+  const raw = scrubKeys(config, String(text || ""));
+  const kept = {};
+  for (const name of ["content-type", "retry-after", "x-should-retry"]) if (headers[name] != null) kept[name] = headers[name];
+  let json;
+  try {
+    json = JSON.parse(raw);
+  } catch {
+    json = { error: { message: raw } };
+  }
+  return { status, raw, headers: kept, json };
 }
 
 function convertStreamEvent(provider, event, model, sseState, sseText) {
@@ -1781,7 +1817,13 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   const roi = cacheRoi(result.provider, parsed);
   const cliff = cliffMultipliers(result.provider, result.optimized.forwardedTokens);
   recordFleetTurn(result.fleet, fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded));
-  recordOutput(state, result.fleet, { ...fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded), isFree: requestUsesFreeModel(result.provider, config) }, config);
+  const meter = createSplitMeter();
+  if (result.provider.dialect === "gemini") {
+    meter.observe(assembled);
+  } else {
+    meter.observeSse(sseText);
+  }
+  recordOutput(state, result.fleet, { ...fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded), isFree: requestUsesFreeModel(result.provider, config), meter }, config);
   recordCompletion(state, {
     isFree: requestUsesFreeModel(result.provider, config),
     cachedTokens: parsed.cached,
