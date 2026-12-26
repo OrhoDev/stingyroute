@@ -554,4 +554,28 @@ describe("adapters", () => {
       (err) => err.status === 400,
     );
   });
+
+  it("strips OpenRouter-only reasoning and usage fields for non-OpenRouter upstreams", () => {
+    const body = {
+      model: "auto",
+      messages: [{ role: "user", content: "hi" }],
+      reasoning: { enabled: false },
+      usage: { include: true },
+    };
+    const geminiOut = prepareOpenAIBody(body, {
+      baseUrl: "https://generativelanguage.googleapis.com/v1beta/openai",
+      model: "gemini-3.5-flash-lite",
+      isFree: true,
+    });
+    assert.equal("reasoning" in geminiOut, false);
+    assert.equal("usage" in geminiOut, false);
+
+    const openrouterOut = prepareOpenAIBody(body, {
+      baseUrl: "https://openrouter.ai/api/v1",
+      model: "openrouter/free",
+      isFree: true,
+    });
+    assert.deepEqual(openrouterOut.reasoning, { enabled: false });
+    assert.deepEqual(openrouterOut.usage, { include: true });
+  });
 });

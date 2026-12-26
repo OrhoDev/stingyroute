@@ -226,6 +226,10 @@ export function prepareOpenAIBody(body, provider, profile) {
   const safeBody = body && typeof body === "object" ? body : {};
   let next = stripNamedFields(safeBody, safeProvider.stripFields || []);
   if (safeProvider.isFree === true) stripPaidRouting(next, safeProvider);
+  if (!isOpenRouterUrl(safeProvider.baseUrl)) {
+    delete next.reasoning;
+    delete next.usage;
+  }
   if ((safeProvider.stripFields || []).includes("messages[].name") || (safeProvider.stripFields || []).length) {
     if (safeBody.n !== undefined || next.n !== undefined) next.n = 1;
   }
