@@ -75,6 +75,66 @@ export function normalizeCacheAwareRouting(value) {
   return out;
 }
 
+// API-key traffic only. `target` is the profile whose waterfall serves offloaded lanes.
+export const DEFAULT_AUX_OFFLOAD = Object.freeze({
+  enabled: false,
+  target: "free",
+  explorer: true,
+  auxiliary: true,
+  // A compaction summary becomes the main conversation's context, so a cheap model writing it is a separate choice.
+  compaction: false,
+});
+
+export function normalizeAuxOffload(value) {
+  const label = "settings.auxOffload";
+  if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error(`${label} must be an object`);
+  const out = { ...DEFAULT_AUX_OFFLOAD };
+  for (const name of Object.keys(out)) {
+    const next = value?.[name];
+    if (next == null) continue;
+    if (typeof next !== typeof out[name]) throw new Error(`${label}.${name} must be a ${typeof out[name]}`);
+    out[name] = next;
+  }
+  if (!out.target.trim()) throw new Error(`${label}.target must name a profile`);
+  return out;
+}
+
+function checkAuxOffloadTarget(settings, profiles) {
+  const { enabled, target } = settings.auxOffload;
+  if (enabled && !Object.hasOwn(profiles, target)) throw new Error(`settings.auxOffload.target references unknown profile ${target}`);
+}
+
+// API-key traffic only. Applies to side lanes from their first request.
+export const DEFAULT_LANE_CAPS = Object.freeze({
+  enabled: false,
+  effort: "low",
+  maxTokens: null,
+  auxiliary: true,
+  explorer: true,
+  heartbeat: true,
+});
+const LANE_EFFORTS = new Set(["low", "medium"]);
+
+export function normalizeLaneCaps(value) {
+  const label = "settings.laneCaps";
+  if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error(`${label} must be an object`);
+  const out = { ...DEFAULT_LANE_CAPS };
+  for (const name of ["enabled", "auxiliary", "explorer", "heartbeat"]) {
+    const next = value?.[name];
+    if (next == null) continue;
+    if (typeof next !== "boolean") throw new Error(`${label}.${name} must be a boolean`);
+    out[name] = next;
+  }
+  // null is a choice for these two: leave that field alone.
+  if (value?.effort !== undefined) out.effort = value.effort;
+  if (value?.maxTokens !== undefined) out.maxTokens = value.maxTokens;
+  if (out.effort !== null && !LANE_EFFORTS.has(out.effort)) throw new Error(`${label}.effort must be "low", "medium", or null`);
+  if (out.maxTokens !== null && !(Number.isInteger(out.maxTokens) && out.maxTokens > 0)) {
+    throw new Error(`${label}.maxTokens must be a positive whole number or null`);
+  }
+  return out;
+}
+
 export const DEFAULT_SETTINGS = {
   redactSecretsOnFreeTiers: true,
   historyTruncation: "free-only",
@@ -112,6 +172,8 @@ export const DEFAULT_SETTINGS = {
   cacheBoosters: DEFAULT_CACHE_BOOSTERS,
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
+  auxOffload: DEFAULT_AUX_OFFLOAD,
+  laneCaps: DEFAULT_LANE_CAPS,
   subscriptionPassthrough: {
     claude: false,
     codex: false,
@@ -543,6 +605,8 @@ export function validateConfig(raw) {
   settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
+  settings.auxOffload = normalizeAuxOffload(settings.auxOffload);
+  settings.laneCaps = normalizeLaneCaps(settings.laneCaps);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -597,6 +661,9 @@ export function validateConfig(raw) {
           }
         }
       }
+    }
+    if (provider.supportsReasoningEffort != null && typeof provider.supportsReasoningEffort !== "boolean") {
+      throw new Error(`provider ${provider.id} supportsReasoningEffort must be a boolean`);
     }
     if (provider.freeSuffix != null && typeof provider.freeSuffix !== "boolean") {
       throw new Error(`provider ${provider.id} freeSuffix must be a boolean`);
@@ -664,6 +731,7 @@ export function validateConfig(raw) {
       profile.maxRequestCostUsd = nonNegative(profile.maxRequestCostUsd, `profile ${name} maxRequestCostUsd`, { allowNull: true });
     }
   }
+  checkAuxOffloadTarget(settings, raw.profiles);
   settings.maxRequestCostUsd = nonNegative(settings.maxRequestCostUsd, "settings.maxRequestCostUsd", { allowNull: true });
   return { settings, profiles: raw.profiles, providers: raw.providers };
 }
@@ -848,6 +916,14 @@ export function mergeEditableConfig(live, payload) {
   settings.cacheAwareRouting = normalizeCacheAwareRouting({
     ...live.settings?.cacheAwareRouting,
     ...plainObject(payload.settings?.cacheAwareRouting, "settings.cacheAwareRouting"),
+  });
+  settings.auxOffload = normalizeAuxOffload({
+    ...live.settings?.auxOffload,
+    ...plainObject(payload.settings?.auxOffload, "settings.auxOffload"),
+  });
+  settings.laneCaps = normalizeLaneCaps({
+    ...live.settings?.laneCaps,
+    ...plainObject(payload.settings?.laneCaps, "settings.laneCaps"),
   });
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');

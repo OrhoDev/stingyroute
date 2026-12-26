@@ -7,7 +7,8 @@ import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey, rea
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
-import { routeChat, finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
+import { finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
+import { routeWithLanePolicies } from "./aux-offload.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
 import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
@@ -468,7 +469,9 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   try {
   try {
     const inbound = anthropic && !onUnavailable ? "anthropic" : "";
-    result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound, keepWarm });
+    const args = { config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound, keepWarm };
+    // An offloaded subscription turn (onUnavailable) is not API-key traffic, and already has its own target.
+    result = await routeWithLanePolicies(args, onUnavailable ? {} : req.headers);
   } catch (err) {
     if (onUnavailable && !abort.signal.aborted) return fallBack();
     throw err;
@@ -656,7 +659,7 @@ async function handleResponses(req, res, config) {
   try {
   // The chat body has no prompt_cache_key, so hand it on for the session view.
   const headers = typeof parsed.prompt_cache_key === "string" ? { ...req.headers, "x-stingy-conversation": parsed.prompt_cache_key } : req.headers;
-  result = await routeChat({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound: "responses" });
+  result = await routeWithLanePolicies({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound: "responses" }, req.headers);
   // routeChat records spend for any upstream attempt, including client aborts.
   // A fully buffered stream is only accounted below, so account it here if the client already left.
   if (abort.signal.aborted) {

@@ -32,6 +32,21 @@
       "openrouterSessionPin": true,
       "injectPromptCacheKey": true,
       "injectPromptCacheKeyPassthrough": false
+    },
+    "auxOffload": {
+      "enabled": false,
+      "target": "free",
+      "explorer": true,
+      "auxiliary": true,
+      "compaction": false
+    },
+    "laneCaps": {
+      "enabled": false,
+      "effort": "low",
+      "maxTokens": null,
+      "auxiliary": true,
+      "explorer": true,
+      "heartbeat": true
     }
   },
   "profiles": {

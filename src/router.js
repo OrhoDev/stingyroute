@@ -3,6 +3,7 @@ import { laneKey, noteCacheRead, noteServed, planRoute } from "./affinity.js";
 import { fallbackPrice, normalizeModel, priceFor, routedSavings } from "./pricing.js";
 import { resolveApiKey, apiKeyFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
 import { redactLogText } from "./redact.js";
+import { applyLaneCaps } from "./lane-caps.js";
 import { missingFilteredTool } from "./prefix-diet.js";
 import {
   loadState,
@@ -553,7 +554,7 @@ function bodyStillHasImages(body) {
   return detectCapabilities(body).hasImages;
 }
 
-function paidBudget(profile, config, routingMode) {
+export function paidBudget(profile, config, routingMode) {
   const budget = profile.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault;
   // A free-only profile stores dailyBudgetUsd 0 as a paid lock. Paid-only must not inherit that $0 cap.
   return routingMode === "paid-only" && Number(budget) === 0 ? config.runtime?.dailyBudgetDefault ?? budget : budget;
@@ -650,14 +651,21 @@ function applyCooldown(state, provider, settings, status, headers, text) {
   setCooldown(state, quotaKey(provider), Date.now() + seconds * 1000, provider.resetUtcHour ?? 0);
 }
 
-async function invokeProvider(provider, body, profile, config, stream, signal, warm, beta) {
+async function invokeProvider(provider, request, profile, config, stream, signal, warm, beta, laneCaps) {
   const apiKey = resolveApiKey(provider) || "ollama";
   const timeoutMs = config.settings.requestTimeoutMs || 60000;
+  const capped = applyLaneCaps(request, provider, profile, laneCaps);
   // Only Anthropic can defer tools, so every other provider gets them loaded.
-  if (provider.dialect !== "anthropic") body = flattenToolSearch(body);
+  const body = provider.dialect === "anthropic" ? capped.body : flattenToolSearch(capped.body);
   if (provider.dialect === "gemini") return callGemini(provider, body, { apiKey, timeoutMs, stream, signal });
   if (provider.dialect === "anthropic") {
-    const reply = await callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, beta, prepare: warm ? (payload) => warm.promote(payload) : undefined });
+    const prepare = warm || capped.finish
+      ? (payload) => {
+        const sent = capped.finish ? capped.finish(payload) : payload;
+        return warm ? warm.promote(sent) : sent;
+      }
+      : undefined;
+    const reply = await callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, beta, prepare });
     if (reply.status < 200 || reply.status >= 300) warm?.failed(reply.status);
     return reply;
   }
@@ -1083,7 +1091,7 @@ function sseStartUsage(sseText) {
 }
 
 // `clientBody` and `inbound` describe the request as the client sent it, for the cache boosters.
-export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null }) {
+export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null, laneOffload = null, laneCaps = null }) {
   const state = loadState();
   const sidecar = isSidecar === true;
   // Cancels the session's pending ping before anything else, even if this turn ends up with another provider.
@@ -1095,8 +1103,8 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
   const routeOptions = { isSidecar: sidecar, parentRoutingMode };
   const routeInfo = resolveRoute(config, body, headers);
   // Set by the server when it moves a subscription turn here, so the original model stays the baseline.
-  const offloaded = Boolean(headers?.["x-stingy-baseline-model"]);
-  const requestedModel = String(headers?.["x-stingy-baseline-model"] || body?.model || "");
+  const offloaded = Boolean(laneOffload || headers?.["x-stingy-baseline-model"]);
+  const requestedModel = String(laneOffload?.requestedModel || headers?.["x-stingy-baseline-model"] || body?.model || "");
   if (routeInfo.error) {
     const shaped = anthropicError ? unknownModelError(routeInfo.rawModel, true) : routeInfo.error;
     return { ...shaped, agent: resolveAgent(headers), profileName: "auto" };
@@ -1150,7 +1158,8 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
   const freeOnly = routingMode === "free-only";
   // Only the proxy's own picks are pinned or reordered. A model the client named is left as asked.
   let ticket = null;
-  if (routeInfo.routeType === "profile" && !sidecar && selected.length) {
+  // An offloaded lane has its own pin (aux-offload.js), which turn affinity must not move.
+  if (routeInfo.routeType === "profile" && !sidecar && !laneOffload && selected.length) {
     const raw = estimateInputTokens(body, 1);
     const plan = planRoute({
       lane: laneKey(clientBody, headers),
@@ -1219,7 +1228,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     }
     const cacheKey = boost?.responses && (provider.extraBody?.prompt_cache_key ?? extra.body.prompt_cache_key);
     if (cacheKey) recordCacheKeyRpm(state, cacheKey, trackCacheKeyRequest(cacheKey));
-    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm, headers?.["anthropic-beta"]);
+    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm, headers?.["anthropic-beta"], laneCaps);
   };
 
   const rawEstimate = estimateInputTokens(body, 1);
@@ -1542,7 +1551,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           continue;
         }
         try {
-          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm, headers?.["anthropic-beta"]);
+          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm, headers?.["anthropic-beta"], laneCaps);
         } catch (err) {
           chargeBrokenAttempt(err);
           if (signal?.aborted || err?.code === "ABORT_ERR") {

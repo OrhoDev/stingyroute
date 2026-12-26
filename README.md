@@ -58,7 +58,7 @@ node ./bin/stingyroute.js claude [args...]
 node ./bin/stingyroute.js codex [args...]
 ```
 
-Starts the proxy if none is running and points that one CLI at it. After `setup claude-sub` or `setup codex-sub` the CLI keeps your subscription login; otherwise it talks to your API providers. A proxy already on the port is reused, so restart it after updating. Details are in [the docs](docs/docs.html#wrappers).
+Starts the proxy if none is running and points that one CLI at it. After `setup claude-sub` or `setup codex-sub` the CLI keeps your subscription login; otherwise it talks to your API providers. A proxy already on the port is reused, so restart it after updating. `stingyroute claude` also sets `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1` for that process only, so Claude Code labels its side requests. Details are in [the docs](docs/docs.html#wrappers).
 
 Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/install.txt) and it can do the install and client setup in one go.
 
@@ -69,6 +69,8 @@ Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/insta
 - Trims bulky tool output [the same way on every turn](docs/docs.html#tool-trimming).
 - Can [keep the Anthropic cache warm](docs/docs.html#keep-warm) while you are idle. Off by default.
 - Stops identical tool-call loops and spots [re-reading loops after context compaction](docs/docs.html#compaction-guard).
+- Can move [titles, summaries and read-only explorer subagents](REFERENCE.md#side-lane-offload-for-api-key-traffic-settingsauxoffload-srcaux-offloadjs) to free or cheap models on API-key setups, one model per lane, leaving main turns alone. Off by default.
+- Can [lower effort and output limits](REFERENCE.md#side-lane-effort-and-output-caps-settingslanecaps-srclane-capsjs) on those side lanes. Off by default.
 - Caps daily paid spend per agent and per profile.
 - Shows [net savings, plan pace, prefix tax and per-agent totals](docs/docs.html#dashboard-views) on a local dashboard. Your keys stay on your machine.
 
