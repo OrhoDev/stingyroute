@@ -3,7 +3,10 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import {
+  atomicWriteJson,
+  bootstrapFromEnv,
   defaultExamplePath,
+  detectProviderKeys,
   ensureHome,
   envCandidates,
   hasControlChars,
@@ -281,7 +284,9 @@ export function resolveConfigPaths(cwd = process.cwd(), local = false) {
     ensureHome();
     providersPath = path.join(stingyHome(), "providers.json");
     if (!fs.existsSync(providersPath) && fs.existsSync(defaultExamplePath())) {
-      fs.copyFileSync(defaultExamplePath(), providersPath);
+      // Keep the providers a zero-config start was using.
+      if (detectProviderKeys().length) atomicWriteJson(providersPath, bootstrapFromEnv(JSON.parse(fs.readFileSync(defaultExamplePath(), "utf8"))));
+      else fs.copyFileSync(defaultExamplePath(), providersPath);
     }
   }
   const envPath = firstExisting(envCandidates(cwd, local)) || path.join(path.dirname(providersPath), ".env");

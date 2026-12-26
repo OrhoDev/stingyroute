@@ -1,8 +1,8 @@
 // List prices for turning saved tokens into an estimated dollar value, and the savings arithmetic.
 // Every figure built here is an estimate at API list price, not an invoice.
 
-// USD per 1M tokens: [input, output, cache read]. List prices read on December 26, 2026
-// (docs/PHASE3_CHEAPENING_RESEARCH.md Section 1.1), plus the paid models in providers.json.example.
+// USD per 1M tokens: [input, output, cache read]. List prices read on December 26, 2026,
+// plus the paid models in providers.json.example.
 // Anthropic: https://platform.claude.com/docs/en/about-claude/pricing
 // OpenAI, Standard tier: https://developers.openai.com/api/docs/pricing
 // Gemini, Standard tier: https://ai.google.dev/gemini-api/docs/pricing (cache writes are free until January 12, 2027)

@@ -17,6 +17,7 @@ import {
   freshInstallProfiles,
   enableSubscriptionPassthrough,
   hasControlChars,
+  zeroConfigNotice,
 } from "../src/config.js";
 import { loadState, flushStateSync, cacheMetrics, acquireStateLock, releaseStateLock } from "../src/state.js";
 import { listenProxy } from "../src/server.js";
@@ -32,6 +33,7 @@ import { runHookCli } from "../src/hook.js";
 import { runMcpCli } from "../src/mcp.js";
 import { runClipCli } from "../src/clip.js";
 import { parseWrapperArgv, runWrapper } from "../src/wrapper.js";
+import { runReceipt } from "../src/receipt.js";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -77,13 +79,15 @@ function printHelp() {
   console.log(`StingyRoute: local spend control, prompt-cache debugging, and computer-use optimization for coding agents
 
 Usage (bring your own API keys):
-  stingyroute init                          Configure your own provider API keys
+  stingyroute init                          Configure your own provider API keys (optional if a key is already
+                                            in your environment)
   stingyroute setup <runtime>               Print the config for opencode, opencode-v1, gemini-cli, cline,
-                                            openclaw, openhands, goose, pi or aider
+                                            openclaw, openhands, goose, pi, aider, freefall or browser-use
   stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]
   stingyroute [--port 8787] [--local] claude [args...]
   stingyroute [--port 8787] [--local] codex [args...]
   stingyroute stats
+  stingyroute [--port 8787] receipt         Screenshot-friendly spend receipt from the running proxy
   stingyroute [--port 8787] doctor
   stingyroute sync
   stingyroute add
@@ -118,6 +122,7 @@ async function cmdInit() {
     ["OPENROUTER_API_KEY", "OpenRouter API key"],
     ["DEEPSEEK_API_KEY", "DeepSeek API key"],
     ["ANTHROPIC_API_KEY", "Anthropic API key"],
+    ["OPENAI_API_KEY", "OpenAI API key"],
     ["OLLAMA_API_KEY", "Ollama key (optional, local Ollama usually needs none)"],
   ];
   for (const [envName, label] of prompts) {
@@ -234,7 +239,7 @@ function codexSubInstructions(origin) {
 export function cmdSetup(args) {
   const target = args._[1];
   const kind = { "claude-sub": "claude", "codex-sub": "codex" }[target];
-  const snippets = runtimeSnippets(`http://127.0.0.1:${Number(process.env.PORT) || 8787}`);
+  const snippets = runtimeSnippets(`http://127.0.0.1:${args.port || Number(process.env.PORT) || 8787}`);
   if (Object.hasOwn(snippets, target || "")) return console.log(snippets[target].join("\n"));
   if (!kind) throw new Error(`Usage: stingyroute setup <claude-sub|codex-sub|${Object.keys(snippets).join("|")}>`);
   // Read the shell's own variables before .env adds StingyRoute's provider keys to this process.
@@ -357,7 +362,9 @@ async function cmdStart(args) {
   }
   console.log(`StingyRoute listening on http://${config.runtime.host}:${config.runtime.port}`);
   console.log(`Dashboard: http://${config.runtime.host}:${config.runtime.port}/`);
-  console.log(config.runtime.envFile ? `Env: ${config.runtime.envFile}` : "Env: none. Copy .env.example to .env and set OPENROUTER_API_KEY.");
+  if (config.runtime.envFile) console.log(`Env: ${config.runtime.envFile}`);
+  else if (!config.runtime.zeroConfig) console.log("Env: none. Copy .env.example to .env and set OPENROUTER_API_KEY.");
+  if (config.runtime.zeroConfig) console.log(zeroConfigNotice(config));
   let tunnel = null;
   if (args.tunnel) {
     tunnel = await startTunnel(config.runtime.port);
@@ -563,6 +570,7 @@ if (invokedDirectly()) {
     else if (command === "setup") cmdSetup(args);
     else if (command === "start") await cmdStart(args);
     else if (command === "stats") cmdStats(args);
+    else if (command === "receipt") process.exit(await runReceipt(args));
     else if (command === "doctor") await cmdDoctor(args);
     else if (command === "sync") await cmdSync(args);
     else if (command === "add") await cmdAdd(args);

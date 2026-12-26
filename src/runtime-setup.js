@@ -69,6 +69,23 @@ export function runtimeSnippets(origin = "http://127.0.0.1:8787") {
       "aider --model openai/auto --cache-prompts",
       "Aider has no MCP support, so read_blob is not available to it.",
     ],
+    "freefall": [
+      "Freefall planner, set in Freefall's environment:",
+      `FREEFALL_ANTHROPIC_BASE_URL=${origin}`,
+      `FREEFALL_OPENAI_BASE_URL=${origin}`,
+      `API key Freefall sends: ${key}`,
+      "Live/WebSocket mode is not proxied: StingyRoute does not relay WebSockets, so its budgets and loop stops do not cover it.",
+    ],
+    "browser-use": [
+      "browser-use. Set these for the agent only, not in the shell that runs StingyRoute, where they would replace your real keys:",
+      `OPENAI_BASE_URL=${v1}`,
+      `ANTHROPIC_BASE_URL=${origin}`,
+      `PROXY_API_KEY=<${key}>`,
+      "OPENAI_API_KEY=<the same value as PROXY_API_KEY>",
+      "ANTHROPIC_API_KEY=<the same value as PROXY_API_KEY>",
+      "Budget and loop stops are shaped as non-retryable (402 with x-should-retry: false) when StingyRoute recognizes browser-use.",
+      "If your build sends no browser-use/ User-Agent, set default_headers={\"x-stingyroute-client\": \"browser-use\"} on the chat model.",
+    ],
   };
 }
 

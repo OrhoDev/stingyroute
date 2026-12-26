@@ -1,4 +1,4 @@
-// Which agent runtime sent a request, and which session and lane it belongs to (docs/AGENT_RUNTIMES_RESEARCH.md).
+// Which agent runtime sent a request, and which session and lane it belongs to.
 // Claude Code and Codex are never claimed here: their own handling stays exactly as it was.
 
 const header = (headers, name) => String(headers?.[name] || "").trim().slice(0, 256);

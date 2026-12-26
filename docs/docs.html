@@ -132,8 +132,8 @@
       <h2>Quick start with your own API keys and CLI commands</h2>
       <pre><code>git clone https://github.com/OrhoDev/stingyroute.git
 cd stingyroute
-node ./bin/stingyroute.js init
-node ./bin/stingyroute.js start</code></pre>
+node ./bin/stingyroute.js claude   # or: codex, or: start</code></pre>
+      <p>With <code>ANTHROPIC_API_KEY</code>, <code>OPENAI_API_KEY</code>, <code>OPENROUTER_API_KEY</code> or <code>GEMINI_API_KEY</code> already set and no <code>providers.json</code>, this needs no setup: the config is built in memory from those variables, the keys are never printed, and the daily paid budget is $0.50. Claude Code's model names need an Anthropic or OpenRouter key, and Codex's need an OpenAI or OpenRouter key. Otherwise run <code>node ./bin/stingyroute.js init</code> first. Once StingyRoute is published to npm, <code>npx stingyroute claude</code> will work without cloning.</p>
       <p>The proxy listens on <code>http://127.0.0.1:8787</code>, and the dashboard is at <code>http://127.0.0.1:8787/</code>. Requires Node.js 20 or newer. There are no npm dependencies. On Windows you can also double-click <code>start-stingyroute.bat</code>.</p>
       <p>If something else already uses port 8787 (Headroom's proxy defaults to it too), <code>stingyroute doctor</code> says so. Start with <code>--port 8788</code> or set <code>PORT</code>, and use that port in your client settings.</p>
       <p><code>init</code> asks for your provider API keys. Paste the ones you have and leave the rest blank. Subscription passthrough stays off unless you turn it on yourself.</p>
@@ -164,11 +164,13 @@ node ./bin/stingyroute.js start</code></pre>
           <thead><tr><th>Command</th><th>Purpose</th></tr></thead>
           <tbody>
             <tr><td><code>stingyroute init</code></td><td>Interactive key wizard and home-directory config</td></tr>
+            <tr><td><code>stingyroute setup &lt;runtime&gt;</code></td><td>Print the settings for <code>opencode</code>, <code>opencode-v1</code>, <code>gemini-cli</code>, <code>cline</code>, <code>openclaw</code>, <code>openhands</code>, <code>goose</code>, <code>pi</code>, <code>aider</code>, <code>freefall</code> or <code>browser-use</code></td></tr>
             <tr><td><code>stingyroute setup claude-sub [--local]</code></td><td>Turn on Claude subscription passthrough and print the client settings</td></tr>
             <tr><td><code>stingyroute setup codex-sub [--local]</code></td><td>Turn on ChatGPT subscription passthrough and print the Codex config</td></tr>
             <tr><td><code>stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]</code></td><td>Run the proxy</td></tr>
             <tr><td><code>stingyroute [--port 8787] [--local] claude|codex [args...]</code></td><td><a href="#wrappers">Start the proxy if needed and run the CLI through it</a></td></tr>
             <tr><td><code>stingyroute stats</code></td><td>ASCII spend, cache, and free-tier summary</td></tr>
+            <tr><td><code>stingyroute [--port 8787] receipt</code></td><td>Short plain-ASCII receipt from the running proxy: spend, savings, cache, tool cost and guard stops</td></tr>
             <tr><td><code>stingyroute doctor</code></td><td>Live 1-token ping of every enabled provider</td></tr>
             <tr><td><code>stingyroute sync</code></td><td>Refresh the OpenRouter $0 catalog and warn about dead slugs</td></tr>
             <tr><td><code>stingyroute add</code></td><td>Interactive wizard for a custom provider endpoint</td></tr>
@@ -474,11 +476,11 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
         <table>
           <thead><tr><th>Agent or surface</th><th>Status</th></tr></thead>
           <tbody>
-            <tr><td>Freefall planner</td><td>Set <code>FREEFALL_ANTHROPIC_BASE_URL</code> or <code>FREEFALL_OPENAI_BASE_URL</code> to StingyRoute. Checked with synthetic requests shaped like its planner calls, not with a live Freefall run.</td></tr>
+            <tr><td>Freefall planner</td><td>Set <code>FREEFALL_ANTHROPIC_BASE_URL</code> or <code>FREEFALL_OPENAI_BASE_URL</code> to StingyRoute. Checked with synthetic requests shaped like its planner calls, not with a live Freefall run. <code>stingyroute setup freefall</code> prints the settings. Live (WebSocket) mode is not proxied.</td></tr>
             <tr><td>Claude Computer Use and browser use</td><td>Forwarded to Anthropic as sent. On API keys this needs an Anthropic provider on <code>api.anthropic.com</code> and a <code>claude-</code> model: <code>computer</code> and <code>browser</code> tool requests are never translated, so routing, failover and trimming do not apply to them. Budgets, loop stops and the opt-in <code>computerUse</code> settings do.</td></tr>
             <tr><td>OpenAI Responses <code>computer</code> tool</td><td>On API keys, forwarded untranslated to OpenAI's own <code>/v1/responses</code>, including <code>previous_response_id</code> chains. This needs an OpenAI provider on <code>api.openai.com</code>, or <code>nativeResponses: true</code> on the provider. Without one, these requests get a 400. Stored chains are never rewritten, and budgets, usage metering and the identical-frame loop breaker still apply. See <a href="https://github.com/OrhoDev/stingyroute/blob/main/REFERENCE.md">REFERENCE.md</a>.</td></tr>
             <tr><td>Playwright MCP</td><td>Works through the host agent. The MCP server itself is not on the model path.</td></tr>
-            <tr><td>browser-use</td><td>Works when its provider base URL points at StingyRoute.</td></tr>
+            <tr><td>browser-use</td><td>Works when its provider base URL points at StingyRoute. <code>stingyroute setup browser-use</code> prints the settings. Budget and loop stops are shaped as non-retryable.</td></tr>
             <tr><td>ChatGPT Skydive</td><td><strong>Not supported.</strong> Live video inside a closed app, with no base URL to change.</td></tr>
             <tr><td>WebSocket live modes (OpenAI Realtime, Responses WebSocket mode, Gemini Live, Freefall Live)</td><td><strong>Not supported.</strong> StingyRoute does not terminate WebSockets.</td></tr>
           </tbody>

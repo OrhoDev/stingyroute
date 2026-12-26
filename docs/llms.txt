@@ -16,6 +16,8 @@ node ./bin/stingyroute.js init
 node ./bin/stingyroute.js start
 ```
 
+With `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY` already set, `init` is optional: `start`, `claude` and `codex` build the config from the environment. Once published to npm, `npx stingyroute claude` works without cloning.
+
 `init` asks for your provider keys and which mode you want. It writes `~/.stingyroute/.env` and `~/.stingyroute/providers.json`.
 
 ## API endpoints
@@ -34,6 +36,8 @@ Send a real model name as the `model`, or use `auto` (free-first, then paid fall
 - Claude Code: `ANTHROPIC_BASE_URL=http://127.0.0.1:8787` plus `ANTHROPIC_AUTH_TOKEN`
 - Codex CLI: custom provider with `wire_api = "responses"` and function tools only
 - Claude Code or Codex CLI launcher: `node ./bin/stingyroute.js claude [args...]` or `node ./bin/stingyroute.js codex [args...]`
+- Freefall and browser-use: `node ./bin/stingyroute.js setup freefall` or `setup browser-use`. WebSocket live modes are not proxied.
+- Spend summary from the running proxy: `node ./bin/stingyroute.js receipt`
 - Gemini CLI: native `/v1beta` routes at `http://127.0.0.1:8787`
 - Cursor / Grok Build: needs `stingyroute start --tunnel`, because these editors reject localhost addresses
 - Claude Desktop, GitHub Copilot, Antigravity CLI, Gemini CLI: hooks and/or the local MCP server (`stingyroute hook`, `stingyroute mcp`). Hooks never rewrite Bash commands.

@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { loadConfig, stingyHome, ensureHome } from "./config.js";
+import { loadConfig, stingyHome, ensureHome, zeroConfigNotice } from "./config.js";
 import { claudeSubEnabled } from "./passthrough-claude.js";
 import { codexSubEnabled } from "./passthrough-codex.js";
 
@@ -164,7 +164,7 @@ export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSu
 // Resolves to { status, text }, with text null if the body was cut short. Rejects if no reply arrives in time.
 // Not fetch: on Node 20 and 22 it can stay pending forever when the port drops the connection, and an
 // AbortSignal.timeout does not keep the process alive, so the wrapper would exit without a message.
-function getHealth(port, headers, timeoutMs) {
+export function getHealth(port, headers, timeoutMs, pathname = "/health") {
   return new Promise((resolve, reject) => {
     let status = 0;
     let text = "";
@@ -174,7 +174,7 @@ function getHealth(port, headers, timeoutMs) {
       if (status) resolve({ status, text: err ? null : text });
       else reject(err);
     };
-    const req = http.get({ host: "127.0.0.1", port, path: "/health", headers, agent: false }, (res) => {
+    const req = http.get({ host: "127.0.0.1", port, path: pathname, headers, agent: false }, (res) => {
       status = res.statusCode;
       res.setEncoding("utf8");
       res.on("data", (chunk) => { text += chunk; });
@@ -291,6 +291,9 @@ function runChild(command, args, options) {
   });
 }
 
+// The keys that can serve each CLI's own model names.
+const MODEL_KEYS = { claude: ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"], codex: ["OPENAI_API_KEY", "OPENROUTER_API_KEY"] };
+
 export async function runWrapper({ tool, args, local, port }) {
   // Snapshot first: loadConfig copies .env values, including provider keys, into process.env.
   const baseEnv = { ...process.env };
@@ -304,9 +307,20 @@ export async function runWrapper({ tool, args, local, port }) {
   const launch = gatewayLaunch(tool, { baseEnv, args, port: config.runtime.port, proxyApiKey, claudeSub: claudeSubEnabled(config), codexSub: codexSubEnabled(config) });
   const target = buildSpawn(binary, launch.args, launch.env);
 
+  const zero = config.runtime.zeroConfig;
+  // A proxy that is already running has its own config, so only a fresh start needs keys here.
+  if (zero && !zero.keys.length && (await probeHealth(config.runtime.port, proxyApiKey)) === "down") {
+    throw fail(zeroConfigNotice(config));
+  }
   const proxy = await ensureProxy({ port: config.runtime.port, proxyApiKey, local, env: baseEnv });
   if (proxy.started) {
     console.error(`StingyRoute started in the background on port ${config.runtime.port} (pid ${proxy.pid}, log ${proxy.logFile}).`);
+    if (zero?.keys.length) {
+      console.error(zeroConfigNotice(config));
+      if (!MODEL_KEYS[tool].some((name) => zero.keys.includes(name))) {
+        console.error(`Warning: ${tool}'s own model names need ${MODEL_KEYS[tool].join(" or ")}. Without one, choose a model your keys serve, such as "auto".`);
+      }
+    }
   }
   return runChild(target.command, target.args, { ...target.options, env: launch.env });
 }

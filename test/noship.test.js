@@ -445,7 +445,7 @@ describe("noship regressions", () => {
     const child = spawn(process.execPath, [BIN, "init"], { env: { ...process.env, STINGYROUTE_HOME: initHome } });
     let out = "";
     let sent = 0;
-    const answers = ["", "", "", "", "", "", "", "n", "n"];
+    const answers = ["", "", "", "", "", "", "", "", "n", "n"];
     const onData = (chunk) => {
       out += chunk;
       const prompts = (out.match(/\?: |\? \[y\/N\]: |key: |none\): /g) || []).length;

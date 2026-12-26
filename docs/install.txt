@@ -22,6 +22,16 @@ cd stingyroute
 
 2. Configure with your own API keys
 -----------------------------------
+Zero-config: if ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY or
+GEMINI_API_KEY is already set and there is no providers.json, skip this step.
+"claude", "codex" and "start" build the config in memory from those variables
+and never print the keys. The default daily paid budget is $0.50. Claude Code's
+model names need an Anthropic or OpenRouter key, and Codex's need an OpenAI or
+OpenRouter key. Once StingyRoute is published to npm, "npx stingyroute claude"
+works without cloning. It is not published yet.
+
+To save a config, add other providers or pick a routing mode:
+
 node ./bin/stingyroute.js init
 
 "init" asks which mode you want:
@@ -95,7 +105,13 @@ and OpenAI-hosted or custom tools return HTTP 400:
 
 Gemini CLI uses the native /v1beta routes on http://127.0.0.1:8787.
 Print a runtime's config with "node ./bin/stingyroute.js setup <runtime>":
-opencode, opencode-v1, gemini-cli, cline, openclaw, openhands, goose, pi, aider.
+opencode, opencode-v1, gemini-cli, cline, openclaw, openhands, goose, pi, aider,
+freefall, browser-use.
+
+freefall prints FREEFALL_ANTHROPIC_BASE_URL and FREEFALL_OPENAI_BASE_URL.
+Live/WebSocket mode is not proxied. browser-use prints OPENAI_BASE_URL,
+ANTHROPIC_BASE_URL and PROXY_API_KEY settings; budget and loop stops are
+shaped so that it does not retry them.
 
 Cursor / Grok Build: these editors send custom base URL traffic through their
 cloud backend and reject localhost. Run "node ./bin/stingyroute.js start --tunnel"
@@ -136,6 +152,7 @@ What works per tool:
 6. Useful commands
 ------------------
 node ./bin/stingyroute.js stats     spend, cache, and free-tier summary
+node ./bin/stingyroute.js receipt   short plain-ASCII receipt from the running proxy
 node ./bin/stingyroute.js doctor    port check and live 1-token ping of every enabled provider
 node ./bin/stingyroute.js add       add a custom provider endpoint
 node ./bin/stingyroute.js models <providerId-or-baseUrl> [--search <term>]

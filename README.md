@@ -17,23 +17,33 @@ StingyRoute is a local proxy between your coding agent and the model providers y
 
 ## Quick start
 
+If a provider key is already in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY`), there is nothing to configure. Once StingyRoute is published to npm:
+
+```bash
+npx stingyroute claude    # start the proxy if needed and run Claude Code through it
+npx stingyroute start     # or just run the proxy and dashboard
+```
+
+It is not on npm yet, so for now clone it and run it with Node:
+
 ```bash
 git clone https://github.com/OrhoDev/stingyroute.git
 cd stingyroute
-node ./bin/stingyroute.js init     # paste the provider keys you have, leave the rest blank
-node ./bin/stingyroute.js start
+node ./bin/stingyroute.js claude [args...]   # or: codex [args...]
+node ./bin/stingyroute.js start              # proxy and dashboard only
 ```
 
-The proxy and dashboard run on `http://127.0.0.1:8787`. There is nothing to install: clone it and run it with Node. StingyRoute is not on npm. Once this repository is public, `npx github:OrhoDev/stingyroute init` does the same in one line.
+Once this repository is public, `npx github:OrhoDev/stingyroute claude` does the same in one line.
 
-For Claude Code or Codex with API keys, one command starts the proxy if needed and points that one CLI at it:
+With no `providers.json`, StingyRoute builds its config in memory from the keys it finds. It refers to them by variable name, never prints them, and keeps the default daily paid budget of `$0.50`. Claude Code's model names need an Anthropic or OpenRouter key, and Codex's need an OpenAI or OpenRouter key. Run `init` to save a config, add other providers or pick a routing mode, or if you have no key in your environment:
 
 ```bash
-node ./bin/stingyroute.js claude [args...]
-node ./bin/stingyroute.js codex [args...]
+node ./bin/stingyroute.js init     # paste the provider keys you have, leave the rest blank
 ```
 
-For other clients, use the settings `init` prints (your provider keys stay in StingyRoute, and clients send the generated `PROXY_API_KEY`), or print a runtime's config with `node ./bin/stingyroute.js setup <runtime>`: `opencode`, `opencode-v1`, `gemini-cli`, `cline`, `openclaw`, `openhands`, `goose`, `pi` or `aider`. Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/install.txt).
+The proxy and dashboard run on `http://127.0.0.1:8787`. There is nothing to install. `node ./bin/stingyroute.js receipt` prints a short spend summary from the running proxy.
+
+For other clients, use the settings `init` prints (your provider keys stay in StingyRoute, and clients send the generated `PROXY_API_KEY`), or print a runtime's config with `node ./bin/stingyroute.js setup <runtime>`: `opencode`, `opencode-v1`, `gemini-cli`, `cline`, `openclaw`, `openhands`, `goose`, `pi`, `aider`, `freefall` or `browser-use`. Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/install.txt).
 
 **Port 8787 taken?** Headroom's proxy defaults to it too. Run `node ./bin/stingyroute.js doctor` to see what is on the port, then start with `--port 8788` or set `PORT`. StingyRoute never stops another process.
 

@@ -503,6 +503,28 @@ export function freshInstallProfiles(example) {
   return example;
 }
 
+// Zero-config first run: with no providers.json, the keys already in the environment are enough. Only the variable
+// names are read and reported; providers keep referring to them through apiKeyEnv.
+export const PROVIDER_KEY_NAMES = ["ANTHROPIC_API_KEY", "OPENAI_API_KEY", "OPENROUTER_API_KEY", "GEMINI_API_KEY", "DEEPSEEK_API_KEY", "GROQ_API_KEY", "VAAYA_API_KEY"];
+
+export function detectProviderKeys(env = process.env) {
+  return PROVIDER_KEY_NAMES.filter((name) => String(env[name] || "").trim());
+}
+
+export function bootstrapFromEnv(example, names = detectProviderKeys()) {
+  return applyInitProviderSelection(freshInstallProfiles(example), Object.fromEntries(names.map((name) => [name, true])));
+}
+
+export function zeroConfigNotice(config) {
+  const zero = config?.runtime?.zeroConfig;
+  if (!zero) return "";
+  if (!zero.keys.length) {
+    return "No providers.json and no provider API key in your environment. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, or run: stingyroute init";
+  }
+  const cap = Number(config.profiles?.auto?.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault).toFixed(2);
+  return `No providers.json, so using the keys in your environment: ${zero.keys.join(", ")}. Daily paid budget: $${cap}. Run "stingyroute init" to save a config.`;
+}
+
 // Turns on one subscription passthrough in providers.json. Everything else in the file is kept as written.
 export function enableSubscriptionPassthrough(kind, { cwd = process.cwd(), local = false } = {}) {
   if (kind !== "claude" && kind !== "codex") throw new Error(`unknown subscription: ${kind}`);
@@ -511,6 +533,9 @@ export function enableSubscriptionPassthrough(kind, { cwd = process.cwd(), local
   const raw = existing
     ? parseJsonText(readUtf8File(existing), "damaged providers.json")
     : freshInstallProfiles(parseJsonText(readUtf8File(defaultExamplePath()), "damaged providers.json.example"));
+  // A new file keeps the providers the zero-config start was already using.
+  const keys = existing ? [] : detectProviderKeys();
+  if (keys.length) bootstrapFromEnv(raw, keys);
   // Refuse to rewrite a file the proxy could not load. Validation fills defaults, so it gets a copy.
   validateConfig(structuredClone(raw));
   raw.settings = { ...raw.settings, subscriptionPassthrough: { ...raw.settings?.subscriptionPassthrough, [kind]: true } };
@@ -532,6 +557,7 @@ export function applyInitProviderSelection(example, keys = {}, { enableOllama = 
     "deepseek-paid": Boolean(keys.DEEPSEEK_API_KEY),
     "anthropic-paid": Boolean(keys.ANTHROPIC_API_KEY),
     "anthropic-haiku": Boolean(keys.ANTHROPIC_API_KEY),
+    "openai-paid": Boolean(keys.OPENAI_API_KEY),
     "ollama-local": Boolean(enableOllama),
   };
   example.providers = (example.providers || []).map((provider) => ({
@@ -546,8 +572,10 @@ export function applyInitProviderSelection(example, keys = {}, { enableOllama = 
       }
     }
   }
-  if (enabledByKey["anthropic-paid"]) {
-    // Anthropic is expensive: add it only to profiles the other keys leave with no usable provider.
+  // These are direct paid APIs: add each only to profiles the other keys leave with no usable provider.
+  // OpenAI goes first, so Anthropic (the more expensive one) is not added where OpenAI already serves.
+  for (const fallbackId of ["openai-paid", "anthropic-paid"]) {
+    if (!enabledByKey[fallbackId]) continue;
     const byId = new Map(example.providers.map((provider) => [provider.id, provider]));
     for (const profile of Object.values(example.profiles || {})) {
       if (!profile || !Array.isArray(profile.waterfall)) continue;
@@ -559,7 +587,7 @@ export function applyInitProviderSelection(example, keys = {}, { enableOllama = 
         if (!provider?.enabled || (mode === "paid-only" && provider.isFree)) return false;
         return !profile.requireVision || provider.supportsVision;
       });
-      if (!usable) profile.waterfall.push("anthropic-paid");
+      if (!usable && byId.has(fallbackId)) profile.waterfall.push(fallbackId);
     }
   }
   return example;
@@ -1252,7 +1280,8 @@ export function loadConfig(options = {}) {
   const cwd = options.cwd || process.cwd();
   const local = Boolean(options.local);
   const env = loadDotEnv(cwd, local);
-  const file = options.providersPath || firstExisting(providersCandidates(cwd, local)) || (fs.existsSync(defaultExamplePath()) ? defaultExamplePath() : null);
+  const found = options.providersPath || firstExisting(providersCandidates(cwd, local));
+  const file = found || (fs.existsSync(defaultExamplePath()) ? defaultExamplePath() : null);
   if (!file) throw new Error("No providers.json found. Run stingyroute init.");
   let text;
   try {
@@ -1261,8 +1290,11 @@ export function loadConfig(options = {}) {
     throw new Error(`Cannot read providers.json: ${err.message}`);
   }
   const parsed = parseJsonText(text, "damaged providers.json");
+  const zeroConfig = found ? null : { keys: detectProviderKeys() };
+  if (zeroConfig?.keys.length) bootstrapFromEnv(parsed, zeroConfig.keys);
   const validated = validateConfig(parsed);
   const runtime = {
+    zeroConfig,
     port: num(options.port, envNumber("PORT", 8787)),
     host: options.host || process.env.HOST || "127.0.0.1",
     proxyApiKey: process.env.PROXY_API_KEY || "",

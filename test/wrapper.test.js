@@ -303,7 +303,7 @@ describe("wrapper commands", () => {
     await new Promise((resolve) => blocker.listen(0, "127.0.0.1", resolve));
     fs.rmSync(out, { force: true });
     try {
-      const result = await runCli(["--port", String(blocker.address().port), "claude"], env({ STINGYROUTE_HOME: broken }), root);
+      const result = await runCli(["--port", String(blocker.address().port), "claude"], env({ STINGYROUTE_HOME: broken, GROQ_API_KEY: "gsk_test" }), root);
       assert.equal(result.code, 1);
       assert.match(result.stderr, /Could not start StingyRoute/);
       assert.match(result.stderr, /Port already in use/);
