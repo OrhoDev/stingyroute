@@ -17,6 +17,7 @@ import { createSplitMeter } from "./output-waste.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
 import { guardedMessage, guardedReason } from "./auto-mode.js";
 import { admitAgent, laneFor, sendStop } from "./agent-guard.js";
+import { filterArrivals } from "./arrival-filters.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
 const CHATGPT_ORIGIN = "https://chatgpt.com";
@@ -261,7 +262,9 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   }
 
   const seen = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime?.blobSpilloverDir || path.join(process.cwd(), "blobs") });
-  let trimmed = trimBody(seen, config);
+  const arrived = filterArrivals(seen, { headers: req.headers, blobDir: config.runtime?.blobSpilloverDir });
+  let trimmed = trimBody(arrived.body, config);
+  trimmed = { ...trimmed, tokensStripped: (trimmed.tokensStripped || 0) + arrived.savedTokens };
   if (lineDedupAllowed(parsed, laneKey(parsed, req.headers), config.settings)) {
     const deduped = dedupToolLines(trimmed.body);
     if (deduped !== trimmed.body) {

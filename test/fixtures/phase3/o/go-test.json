@@ -1,0 +1,13 @@
+{
+  "name": "go-test",
+  "family": "test",
+  "tool": "Bash",
+  "command": "go test -v ./...",
+  "mustKeep": [
+    "auth_test.go:31: got 200, want 401",
+    "--- FAIL: TestAuth",
+    "FAIL\texample.com/app/auth",
+    "ok  \texample.com/app/route"
+  ],
+  "output": "=== RUN   TestRoute1\n--- PASS: TestRoute1 (0.00s)\n=== RUN   TestRoute2\n--- PASS: TestRoute2 (0.00s)\n=== RUN   TestRoute3\n--- PASS: TestRoute3 (0.00s)\n=== RUN   TestRoute4\n--- PASS: TestRoute4 (0.00s)\n=== RUN   TestRoute5\n--- PASS: TestRoute5 (0.00s)\n=== RUN   TestRoute6\n--- PASS: TestRoute6 (0.00s)\n=== RUN   TestRoute7\n--- PASS: TestRoute7 (0.00s)\n=== RUN   TestRoute8\n--- PASS: TestRoute8 (0.00s)\n=== RUN   TestRoute9\n--- PASS: TestRoute9 (0.00s)\n=== RUN   TestRoute10\n--- PASS: TestRoute10 (0.00s)\n=== RUN   TestRoute11\n--- PASS: TestRoute11 (0.00s)\n=== RUN   TestRoute12\n--- PASS: TestRoute12 (0.00s)\n=== RUN   TestRoute13\n--- PASS: TestRoute13 (0.00s)\n=== RUN   TestRoute14\n--- PASS: TestRoute14 (0.00s)\n=== RUN   TestRoute15\n--- PASS: TestRoute15 (0.00s)\n=== RUN   TestRoute16\n--- PASS: TestRoute16 (0.00s)\n=== RUN   TestRoute17\n--- PASS: TestRoute17 (0.00s)\n=== RUN   TestRoute18\n--- PASS: TestRoute18 (0.00s)\n=== RUN   TestRoute19\n--- PASS: TestRoute19 (0.00s)\n=== RUN   TestRoute20\n--- PASS: TestRoute20 (0.00s)\n=== RUN   TestRoute21\n--- PASS: TestRoute21 (0.00s)\n=== RUN   TestRoute22\n--- PASS: TestRoute22 (0.00s)\n=== RUN   TestRoute23\n--- PASS: TestRoute23 (0.00s)\n=== RUN   TestRoute24\n--- PASS: TestRoute24 (0.00s)\n=== RUN   TestRoute25\n--- PASS: TestRoute25 (0.00s)\n=== RUN   TestRoute26\n--- PASS: TestRoute26 (0.00s)\n=== RUN   TestRoute27\n--- PASS: TestRoute27 (0.00s)\n=== RUN   TestRoute28\n--- PASS: TestRoute28 (0.00s)\n=== RUN   TestRoute29\n--- PASS: TestRoute29 (0.00s)\n=== RUN   TestRoute30\n--- PASS: TestRoute30 (0.00s)\n=== RUN   TestAuth\n    auth_test.go:31: got 200, want 401\n--- FAIL: TestAuth (0.01s)\nFAIL\nFAIL\texample.com/app/auth\t0.214s\nok  \texample.com/app/route\t0.101s"
+}

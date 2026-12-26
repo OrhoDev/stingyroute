@@ -1,0 +1,14 @@
+{
+  "name": "cargo-build",
+  "family": "build",
+  "tool": "Bash",
+  "command": "cargo build",
+  "mustKeep": [
+    "unused import: `std::fmt`",
+    "src/main.rs",
+    "2:5",
+    "generated 1 warning",
+    "Finished `dev` profile"
+  ],
+  "output": "   Compiling dep-crate-1 v1.1.2\n   Compiling dep-crate-2 v1.2.2\n   Compiling dep-crate-3 v1.3.2\n   Compiling dep-crate-4 v1.4.2\n   Compiling dep-crate-5 v1.5.2\n   Compiling dep-crate-6 v1.6.2\n   Compiling dep-crate-7 v1.7.2\n   Compiling dep-crate-8 v1.8.2\n   Compiling dep-crate-9 v1.9.2\n   Compiling dep-crate-10 v1.10.2\n   Compiling dep-crate-11 v1.11.2\n   Compiling dep-crate-12 v1.12.2\n   Compiling dep-crate-13 v1.13.2\n   Compiling dep-crate-14 v1.14.2\n   Compiling dep-crate-15 v1.15.2\n   Compiling dep-crate-16 v1.16.2\n   Compiling dep-crate-17 v1.17.2\n   Compiling dep-crate-18 v1.18.2\n   Compiling dep-crate-19 v1.19.2\n   Compiling dep-crate-20 v1.20.2\n   Compiling dep-crate-21 v1.21.2\n   Compiling dep-crate-22 v1.22.2\n   Compiling dep-crate-23 v1.23.2\n   Compiling dep-crate-24 v1.24.2\n   Compiling dep-crate-25 v1.25.2\n   Compiling dep-crate-26 v1.26.2\n   Compiling dep-crate-27 v1.27.2\n   Compiling dep-crate-28 v1.28.2\n   Compiling dep-crate-29 v1.29.2\n   Compiling dep-crate-30 v1.30.2\n   Compiling dep-crate-31 v1.31.2\n   Compiling dep-crate-32 v1.32.2\n   Compiling dep-crate-33 v1.33.2\n   Compiling dep-crate-34 v1.34.2\n   Compiling dep-crate-35 v1.35.2\n   Compiling dep-crate-36 v1.36.2\n   Compiling dep-crate-37 v1.37.2\n   Compiling dep-crate-38 v1.38.2\n   Compiling dep-crate-39 v1.39.2\n   Compiling dep-crate-40 v1.40.2\n   Compiling dep-crate-41 v1.41.2\n   Compiling dep-crate-42 v1.42.2\n   Compiling dep-crate-43 v1.43.2\n   Compiling dep-crate-44 v1.44.2\n   Compiling dep-crate-45 v1.45.2\n   Compiling dep-crate-46 v1.46.2\n   Compiling dep-crate-47 v1.47.2\n   Compiling dep-crate-48 v1.48.2\n   Compiling dep-crate-49 v1.49.2\n   Compiling dep-crate-50 v1.50.2\nwarning: unused import: `std::fmt`\n --> src/main.rs:2:5\n  |\n2 | use std::fmt;\n  |     ^^^^^^^^\n\nwarning: `app` (bin \"app\") generated 1 warning\n    Finished `dev` profile [unoptimized + debuginfo] target(s) in 58.03s"
+}

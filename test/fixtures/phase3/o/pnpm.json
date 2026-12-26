@@ -1,0 +1,13 @@
+{
+  "name": "pnpm",
+  "family": "package",
+  "tool": "Bash",
+  "command": "pnpm install",
+  "mustKeep": [
+    "Packages: +642",
+    "Issues with peer dependencies",
+    "+ react 19.0.0",
+    "Done in 8.4s"
+  ],
+  "output": "Progress: resolved 20, reused 18, downloaded 1, added 0\nProgress: resolved 40, reused 36, downloaded 2, added 0\nProgress: resolved 60, reused 54, downloaded 3, added 0\nProgress: resolved 80, reused 72, downloaded 4, added 0\nProgress: resolved 100, reused 90, downloaded 5, added 0\nProgress: resolved 120, reused 108, downloaded 6, added 0\nProgress: resolved 140, reused 126, downloaded 7, added 0\nProgress: resolved 160, reused 144, downloaded 8, added 0\nProgress: resolved 180, reused 162, downloaded 9, added 0\nProgress: resolved 200, reused 180, downloaded 10, added 0\nProgress: resolved 220, reused 198, downloaded 11, added 0\nProgress: resolved 240, reused 216, downloaded 12, added 0\nProgress: resolved 260, reused 234, downloaded 13, added 0\nProgress: resolved 280, reused 252, downloaded 14, added 0\nProgress: resolved 300, reused 270, downloaded 15, added 0\nProgress: resolved 320, reused 288, downloaded 16, added 0\nProgress: resolved 340, reused 306, downloaded 17, added 0\nProgress: resolved 360, reused 324, downloaded 18, added 0\nProgress: resolved 380, reused 342, downloaded 19, added 0\nProgress: resolved 400, reused 360, downloaded 20, added 0\nProgress: resolved 420, reused 378, downloaded 21, added 0\nProgress: resolved 440, reused 396, downloaded 22, added 0\nProgress: resolved 460, reused 414, downloaded 23, added 0\nProgress: resolved 480, reused 432, downloaded 24, added 0\nProgress: resolved 500, reused 450, downloaded 25, added 0\nProgress: resolved 520, reused 468, downloaded 26, added 0\nProgress: resolved 540, reused 486, downloaded 27, added 0\nProgress: resolved 560, reused 504, downloaded 28, added 0\nProgress: resolved 580, reused 522, downloaded 29, added 0\nProgress: resolved 600, reused 540, downloaded 30, added 0\nProgress: resolved 620, reused 558, downloaded 31, added 0\nProgress: resolved 640, reused 576, downloaded 32, added 0\nProgress: resolved 660, reused 594, downloaded 33, added 0\nProgress: resolved 680, reused 612, downloaded 34, added 0\nProgress: resolved 700, reused 630, downloaded 35, added 0\nProgress: resolved 720, reused 648, downloaded 36, added 0\nProgress: resolved 740, reused 666, downloaded 37, added 0\nProgress: resolved 760, reused 684, downloaded 38, added 0\nProgress: resolved 780, reused 702, downloaded 39, added 0\nProgress: resolved 800, reused 720, downloaded 40, added 0\nPackages: +642\n++++++++++++++++++++++++++++++++++++++++++++++++\n\n WARN  Issues with peer dependencies found\ndependencies:\n+ react 19.0.0\n\nDone in 8.4s"
+}

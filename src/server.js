@@ -34,6 +34,7 @@ import { runtimeLane, setRuntimeStore } from "./runtimes.js";
 import { stateStore } from "./runtime-memory.js";
 import { shapeStop, writeStop } from "./stop-shape.js";
 import { noteWake, setWakeStore, wakeSnapshot } from "./wake.js";
+import { filterArrivals } from "./arrival-filters.js";
 
 export { parseHostHeader, hostIsLocal } from "./net-guard.js";
 
@@ -482,6 +483,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   }
 
   parsed = applyComputerUse(parsed, { headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
+  if (!onUnavailable) parsed = filterArrivals(parsed, { headers, blobDir: config.runtime.blobSpilloverDir }).body;
   if (anthropic) headers["x-stingy-anthropic-error"] = "1";
   let openaiBody;
   try {
@@ -687,6 +689,7 @@ async function handleResponses(req, res, config) {
   const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
   if (looping) return sendStop(res, looping, "openai");
   parsed = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
+  parsed = filterArrivals(parsed, { headers: req.headers, blobDir: config.runtime.blobSpilloverDir }).body;
 
   let openaiBody;
   try {

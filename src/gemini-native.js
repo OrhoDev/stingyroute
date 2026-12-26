@@ -15,6 +15,7 @@ import { loadState, recordCompletion, recordLoopBlock, recordOutput, recordReque
 import { NO_READ_BLOB_MAX_CHARS, clientHeaders, relay, spliceJson } from "./passthrough-common.js";
 import { fleetIdentity, recordFleetTurn } from "./fleet.js";
 import { noteWake } from "./wake.js";
+import { filterArrivals } from "./arrival-filters.js";
 import { createSplitMeter } from "./output-waste.js";
 import { priceFor } from "./pricing.js";
 import { redactLogText, redactSecrets } from "./redact.js";
@@ -272,9 +273,9 @@ export async function handleGemini(req, res, config, route, { readBodyBytes, fin
   }
   noteWake(headers, body, config.settings, { model: route.model });
 
-  let trimmed = body;
+  let trimmed = filterArrivals(body, { headers, blobDir: config.runtime?.blobSpilloverDir }).body;
   try {
-    trimmed = trimTools(body, config);
+    trimmed = trimTools(trimmed, config);
   } catch (err) {
     // Trimming is optional. A full disk must not fail the turn.
     console.log(`[gemini] trim skipped: ${redactLogText(err.message)}`);

@@ -21,6 +21,7 @@ import { carriesSafeguards, guardedReason, hasSafeguardResults, isFallbackCheck 
 import { admitAgent, laneFor, overAgentBudget, sendStop } from "./agent-guard.js";
 import { autoOffloadActive } from "./pace.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
+import { filterArrivals } from "./arrival-filters.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
@@ -348,7 +349,9 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       return;
     }
     const seen = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime?.blobSpilloverDir || path.join(process.cwd(), "blobs") });
-    let trimmed = trimBody(seen, req.headers, config);
+    const arrived = filterArrivals(seen, { headers: req.headers, blobDir: config.runtime?.blobSpilloverDir });
+    let trimmed = trimBody(arrived.body, req.headers, config);
+    trimmed = { ...trimmed, tokensStripped: (trimmed.tokensStripped || 0) + arrived.savedTokens };
     if (lineDedupAllowed(parsed, lane, config.settings)) {
       const deduped = dedupToolLines(trimmed.body);
       if (deduped !== trimmed.body) {

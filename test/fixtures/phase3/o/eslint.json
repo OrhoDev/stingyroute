@@ -1,0 +1,13 @@
+{
+  "name": "eslint",
+  "family": "build",
+  "tool": "Bash",
+  "command": "npx eslint src",
+  "mustKeep": [
+    "no-unused-vars",
+    "/srv/app/src/file4.js",
+    "24:10",
+    "✖ 32 problems (32 errors, 0 warnings)"
+  ],
+  "output": "/srv/app/src/file1.js\n  3:10  error    'unused' is defined but never used  no-unused-vars\n  6:10  error    'unused' is defined but never used  no-unused-vars\n  9:10  error    'unused' is defined but never used  no-unused-vars\n  12:10  error    'unused' is defined but never used  no-unused-vars\n  15:10  error    'unused' is defined but never used  no-unused-vars\n  18:10  error    'unused' is defined but never used  no-unused-vars\n  21:10  error    'unused' is defined but never used  no-unused-vars\n  24:10  error    'unused' is defined but never used  no-unused-vars\n\n/srv/app/src/file2.js\n  3:10  error    'unused' is defined but never used  no-unused-vars\n  6:10  error    'unused' is defined but never used  no-unused-vars\n  9:10  error    'unused' is defined but never used  no-unused-vars\n  12:10  error    'unused' is defined but never used  no-unused-vars\n  15:10  error    'unused' is defined but never used  no-unused-vars\n  18:10  error    'unused' is defined but never used  no-unused-vars\n  21:10  error    'unused' is defined but never used  no-unused-vars\n  24:10  error    'unused' is defined but never used  no-unused-vars\n\n/srv/app/src/file3.js\n  3:10  error    'unused' is defined but never used  no-unused-vars\n  6:10  error    'unused' is defined but never used  no-unused-vars\n  9:10  error    'unused' is defined but never used  no-unused-vars\n  12:10  error    'unused' is defined but never used  no-unused-vars\n  15:10  error    'unused' is defined but never used  no-unused-vars\n  18:10  error    'unused' is defined but never used  no-unused-vars\n  21:10  error    'unused' is defined but never used  no-unused-vars\n  24:10  error    'unused' is defined but never used  no-unused-vars\n\n/srv/app/src/file4.js\n  3:10  error    'unused' is defined but never used  no-unused-vars\n  6:10  error    'unused' is defined but never used  no-unused-vars\n  9:10  error    'unused' is defined but never used  no-unused-vars\n  12:10  error    'unused' is defined but never used  no-unused-vars\n  15:10  error    'unused' is defined but never used  no-unused-vars\n  18:10  error    'unused' is defined but never used  no-unused-vars\n  21:10  error    'unused' is defined but never used  no-unused-vars\n  24:10  error    'unused' is defined but never used  no-unused-vars\n\n✖ 32 problems (32 errors, 0 warnings)"
+}

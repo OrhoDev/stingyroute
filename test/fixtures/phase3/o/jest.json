@@ -1,0 +1,14 @@
+{
+  "name": "jest",
+  "family": "test",
+  "tool": "Bash",
+  "command": "yarn jest --verbose",
+  "mustKeep": [
+    "● charges once",
+    "Expected: 1",
+    "Received: 2",
+    "src/pay.test.js:14:20",
+    "Tests:       1 failed, 45 passed, 46 total"
+  ],
+  "output": "PASS src/module1.test.js\n  ✓ handles error case 1 (1 ms)\n  ✓ handles error case 2 (2 ms)\n  ✓ handles error case 3 (3 ms)\n  ✓ handles error case 4 (4 ms)\n  ✓ handles error case 5 (5 ms)\n  ✓ handles error case 6 (6 ms)\n  ✓ handles error case 7 (7 ms)\n  ✓ handles error case 8 (8 ms)\n  ✓ handles error case 9 (9 ms)\nPASS src/module2.test.js\n  ✓ handles error case 1 (1 ms)\n  ✓ handles error case 2 (2 ms)\n  ✓ handles error case 3 (3 ms)\n  ✓ handles error case 4 (4 ms)\n  ✓ handles error case 5 (5 ms)\n  ✓ handles error case 6 (6 ms)\n  ✓ handles error case 7 (7 ms)\n  ✓ handles error case 8 (8 ms)\n  ✓ handles error case 9 (9 ms)\nPASS src/module3.test.js\n  ✓ handles error case 1 (1 ms)\n  ✓ handles error case 2 (2 ms)\n  ✓ handles error case 3 (3 ms)\n  ✓ handles error case 4 (4 ms)\n  ✓ handles error case 5 (5 ms)\n  ✓ handles error case 6 (6 ms)\n  ✓ handles error case 7 (7 ms)\n  ✓ handles error case 8 (8 ms)\n  ✓ handles error case 9 (9 ms)\nPASS src/module4.test.js\n  ✓ handles error case 1 (1 ms)\n  ✓ handles error case 2 (2 ms)\n  ✓ handles error case 3 (3 ms)\n  ✓ handles error case 4 (4 ms)\n  ✓ handles error case 5 (5 ms)\n  ✓ handles error case 6 (6 ms)\n  ✓ handles error case 7 (7 ms)\n  ✓ handles error case 8 (8 ms)\n  ✓ handles error case 9 (9 ms)\nPASS src/module5.test.js\n  ✓ handles error case 1 (1 ms)\n  ✓ handles error case 2 (2 ms)\n  ✓ handles error case 3 (3 ms)\n  ✓ handles error case 4 (4 ms)\n  ✓ handles error case 5 (5 ms)\n  ✓ handles error case 6 (6 ms)\n  ✓ handles error case 7 (7 ms)\n  ✓ handles error case 8 (8 ms)\n  ✓ handles error case 9 (9 ms)\nFAIL src/pay.test.js\n  ● charges once\n\n    expect(received).toBe(expected)\n\n    Expected: 1\n    Received: 2\n\n      at Object.<anonymous> (src/pay.test.js:14:20)\n\nTest Suites: 1 failed, 5 passed, 6 total\nTests:       1 failed, 45 passed, 46 total\nTime:        4.1 s"
+}

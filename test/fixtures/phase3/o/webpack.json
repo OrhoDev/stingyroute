@@ -1,0 +1,12 @@
+{
+  "name": "webpack",
+  "family": "build",
+  "tool": "Bash",
+  "command": "npx webpack",
+  "mustKeep": [
+    "ERROR in ./src/index.js 4:0-28",
+    "Can't resolve './missing'",
+    "compiled with 1 error"
+  ],
+  "output": "<s> [webpack.Progress] 4% building 1/90 modules\n<s> [webpack.Progress] 8% building 2/90 modules\n<s> [webpack.Progress] 12% building 3/90 modules\n<s> [webpack.Progress] 16% building 4/90 modules\n<s> [webpack.Progress] 20% building 5/90 modules\n<s> [webpack.Progress] 24% building 6/90 modules\n<s> [webpack.Progress] 28% building 7/90 modules\n<s> [webpack.Progress] 32% building 8/90 modules\n<s> [webpack.Progress] 36% building 9/90 modules\n<s> [webpack.Progress] 40% building 10/90 modules\n<s> [webpack.Progress] 44% building 11/90 modules\n<s> [webpack.Progress] 48% building 12/90 modules\n<s> [webpack.Progress] 52% building 13/90 modules\n<s> [webpack.Progress] 56% building 14/90 modules\n<s> [webpack.Progress] 60% building 15/90 modules\n<s> [webpack.Progress] 64% building 16/90 modules\n<s> [webpack.Progress] 68% building 17/90 modules\n<s> [webpack.Progress] 72% building 18/90 modules\n<s> [webpack.Progress] 76% building 19/90 modules\n<s> [webpack.Progress] 80% building 20/90 modules\nasset chunk1.js 1 KiB [emitted] [minimized] (name: chunk1)\nasset chunk2.js 2 KiB [emitted] [minimized] (name: chunk2)\nasset chunk3.js 3 KiB [emitted] [minimized] (name: chunk3)\nasset chunk4.js 4 KiB [emitted] [minimized] (name: chunk4)\nasset chunk5.js 5 KiB [emitted] [minimized] (name: chunk5)\nasset chunk6.js 6 KiB [emitted] [minimized] (name: chunk6)\nasset chunk7.js 7 KiB [emitted] [minimized] (name: chunk7)\nasset chunk8.js 8 KiB [emitted] [minimized] (name: chunk8)\nasset chunk9.js 9 KiB [emitted] [minimized] (name: chunk9)\nasset chunk10.js 10 KiB [emitted] [minimized] (name: chunk10)\nasset chunk11.js 11 KiB [emitted] [minimized] (name: chunk11)\nasset chunk12.js 12 KiB [emitted] [minimized] (name: chunk12)\nasset chunk13.js 13 KiB [emitted] [minimized] (name: chunk13)\nasset chunk14.js 14 KiB [emitted] [minimized] (name: chunk14)\nasset chunk15.js 15 KiB [emitted] [minimized] (name: chunk15)\norphan modules 210 KiB [orphan] 42 modules\nruntime modules 1.2 KiB 6 modules\ncacheable modules 900 KiB\n\nERROR in ./src/index.js 4:0-28\nModule not found: Error: Can't resolve './missing' in '/srv/app/src'\n\nwebpack 5.95.0 compiled with 1 error in 2310 ms"
+}
