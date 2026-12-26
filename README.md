@@ -40,9 +40,9 @@ For other clients, use the settings `init` prints (your provider keys stay in St
 ## Two kinds of agent
 
 - **Coding agents:** Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline and others.
-- **Computer-use and browser agents:** the Freefall planner, browser-use, Playwright MCP through its host agent, and Claude Computer Use and browser use.
+- **Computer-use and browser agents:** the Freefall planner, browser-use, Playwright MCP through its host agent, Claude Computer Use and browser use, and the OpenAI Responses `computer` tool.
 
-Not supported: ChatGPT Skydive (live video inside the ChatGPT app), WebSocket live modes, and, on API keys, the OpenAI Responses `computer` tool. [Details and limits](docs/docs.html#computer-use).
+Not supported: ChatGPT Skydive (live video inside the ChatGPT app) and WebSocket live modes. [Details and limits](docs/docs.html#computer-use).
 
 ## What it does
 
