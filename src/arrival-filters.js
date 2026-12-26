@@ -241,6 +241,10 @@ function filterRecords(text) {
 // Output an earlier stage already cut, spilled or replaced.
 const ALREADY_FILTERED = /\[truncated(?:\]|; blob:|; full raw output saved:| older tool output;)|blob:[0-9a-f]{16}|\[StingyRoute[ :]|\[Unchanged from earlier turn|\[\.\.\. \d+ [^\]]+ omitted \.\.\.\]/;
 
+// Browser snapshots are left whole. Every ref is a target for the next action ([ref=e2] in Playwright, [ref_2] from
+// Anthropic read_page), and a Playwright diff section only reads correctly with all of its lines.
+const SNAPSHOT_TEXT = /\[ref(?:=[A-Za-z0-9]+|_\d+)\]|["']ref["']?\s*:\s*["'](?:ref_\d+|[a-z]*\d*e\d+)["']|Snapshot changes since r\d+|^\s*#{0,6}\s*Snapshot r\d+|^### Snapshot\b/m;
+
 const blobIdOf = (text) => crypto.createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 // Pure: the replacement and the raw text to keep, or null. Exported for tests and fixture measurements.
@@ -249,7 +253,7 @@ export function filterResult(text, call, { canRecover = true } = {}) {
   const name = String(call?.name || "");
   // Without the call there is no telling whether this was a file read.
   if (!name || classifyContentKind(name) === "file" || isFileReadCall(call)) return null;
-  if (ALREADY_FILTERED.test(text) || isUnifiedDiff(text) || /data:image\//i.test(text)) return null;
+  if (ALREADY_FILTERED.test(text) || SNAPSHOT_TEXT.test(text) || isUnifiedDiff(text) || /data:image\//i.test(text)) return null;
   const command = commandOf(call);
   if (printsFile(command)) return null;
   const shell = SHELL_NAME.test(name) || Boolean(command);

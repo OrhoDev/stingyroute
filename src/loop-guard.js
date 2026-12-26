@@ -58,18 +58,33 @@ export function recentAssistantCalls(messages) {
   return calls;
 }
 
-function trailingIdentical(calls, allowlist) {
+// Screen tools are called with the same arguments again and again (screenshot {}), and what changes is the result.
+const SCREEN_TOOL = /computer|browser|screenshot|playwright|puppeteer|chrome|devtools/i;
+const isScreenCall = (call) => SCREEN_TOOL.test(call?.function?.name || call?.name || "");
+
+// The result of each call, without cache markers, which move between turns. "" when there is none yet.
+function resultsById(messages) {
+  const results = new Map();
+  for (const msg of Array.isArray(messages) ? messages : []) {
+    if (msg?.role === "tool") results.set(msg.tool_call_id, JSON.stringify(msg.content ?? "", (key, value) => (key === "cache_control" ? undefined : value)));
+  }
+  return (call) => results.get(call?.id) ?? "";
+}
+
+function trailingIdentical(calls, allowlist, resultOf) {
   if (!calls.length) return { count: 0, fingerprint: null, name: null };
   const last = calls[calls.length - 1];
   const name = last?.function?.name || last?.name || "";
   if (allowlisted(name, allowlist)) return { count: 0, fingerprint: null, name };
   const fingerprint = fingerprintToolCall(last);
+  const screen = isScreenCall(last);
   let count = 0;
   for (let i = calls.length - 1; i >= 0; i -= 1) {
     const current = calls[i];
     const currentName = current?.function?.name || current?.name || "";
     if (allowlisted(currentName, allowlist)) break;
     if (fingerprintToolCall(current) !== fingerprint) break;
+    if (screen && resultOf(current) !== resultOf(last)) break;
     count += 1;
   }
   return { count, fingerprint, name };
@@ -79,7 +94,7 @@ export function checkHistoryLoop(messages, settings) {
   const threshold = loopThresholdOf(settings);
   if (!(threshold >= 1)) return { blocked: false, count: 0 };
   const calls = recentAssistantCalls(messages);
-  const trail = trailingIdentical(calls, settings?.loopAllowlist);
+  const trail = trailingIdentical(calls, settings?.loopAllowlist, resultsById(messages));
   if (trail.count >= threshold) {
     return { blocked: true, count: trail.count, message: blockedMessage(trail.count) };
   }
@@ -98,6 +113,7 @@ export function checkResponseLoop(messages, response, settings) {
   const incoming = extractResponseToolCalls(response);
   if (!incoming.length) return { blocked: false };
   const history = recentAssistantCalls(messages);
+  const resultOf = resultsById(messages);
   for (const call of incoming) {
     const name = call?.function?.name || call?.name || "";
     if (allowlisted(name, settings?.loopAllowlist)) continue;
@@ -105,6 +121,7 @@ export function checkResponseLoop(messages, response, settings) {
     let count = 1;
     for (let i = history.length - 1; i >= 0; i -= 1) {
       if (fingerprintToolCall(history[i]) !== fingerprint) break;
+      if (isScreenCall(call) && resultOf(history[i]) !== resultOf(history.at(-1))) break;
       count += 1;
     }
     if (count >= threshold) return { blocked: true, count, message: blockedMessage(count) };

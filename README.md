@@ -5,7 +5,7 @@
 <h1 align="center">StingyRoute</h1>
 
 <p align="center">
-  Local spend control, prompt-cache debugging, auto-mode safety, and computer-use optimization for coding agents.<br />
+  Local spend control and prompt-cache debugging for coding agents, and for computer-use and browser agents.<br />
   Bring your own API keys.
 </p>
 
@@ -37,11 +37,19 @@ For other clients, use the settings `init` prints (your provider keys stay in St
 
 **Port 8787 taken?** Headroom's proxy defaults to it too. Run `node ./bin/stingyroute.js doctor` to see what is on the port, then start with `--port 8788` or set `PORT`. StingyRoute never stops another process.
 
+## Two kinds of agent
+
+- **Coding agents:** Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline and others.
+- **Computer-use and browser agents:** the Freefall planner, browser-use, Playwright MCP through its host agent, and Claude Computer Use and browser use.
+
+Not supported: ChatGPT Skydive (live video inside the ChatGPT app), WebSocket live modes, and, on API keys, the OpenAI Responses `computer` tool. [Details and limits](docs/docs.html#computer-use).
+
 ## What it does
 
 - **Local spend control.** Daily paid budget caps per agent and profile, loop and compaction-livelock breakers, and free-first, free-only or paid-only routing. [Profiles and budgets](docs/docs.html#profiles-budgets).
 - **Cache debugging.** The dashboard shows what every turn pays for its fixed prefix. For subscription passthrough it also lists prompt cache misses with a likely reason (not yet for API-key traffic). [Dashboard views](docs/docs.html#dashboard-views).
 - **Claude Code auto-mode safety.** Requests carrying `safeguards` or `fallback_check` go to Anthropic byte for byte.
+- **Computer-use visibility.** Screenshot, repeat and snapshot-size counts, estimated image tokens and their share of input cost, and warnings for oversized, Retina or resized screenshots. Read-only.
 - **Computer-use optimization (opt-in).** Unchanged-screenshot dedup, pruning of old screenshots once the cache is cold, DOM and accessibility-tree filtering with the raw text recoverable through `read_blob`, and an identical-frame loop breaker. All off until you turn them on. [Settings](REFERENCE.md).
 - **Smaller requests.** Tool output trimming, a split Anthropic system cache breakpoint on API traffic, and optional [cross-output line dedup](REFERENCE.md#cross-output-line-dedup-settingslinededup-srcline-dedupjs) (`settings.lineDedup`, off by default).
 - **Diagnostics.** The dashboard estimates cost per tool call and per MCP tool schema, shows exact thinking tokens where the provider reports them, and flags sessions that rewrite their cache after a long pause. [Details](REFERENCE.md#cache-lifetime-advice-srcttl-advisorjs).

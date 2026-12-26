@@ -106,7 +106,7 @@
       </nav>
     </header>
 
-    <p class="lead">StingyRoute is a local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Use it with your own API keys. It trims bulky tool output without changing anything the provider has already cached, passes Claude Code auto-mode checks through untouched, and stops runaway agents with errors each client treats as final. Your API keys stay on your machine.</p>
+    <p class="lead">StingyRoute is a local proxy for spend control and prompt-cache debugging for coding agents, and for <a href="#computer-use">computer-use and browser agents</a>. Use it with your own API keys. It trims bulky tool output without changing anything the provider has already cached, passes Claude Code auto-mode checks through untouched, and stops runaway agents with errors each client treats as final. Your API keys stay on your machine.</p>
 
     <p class="label">Contents</p>
     <ul class="toc">
@@ -121,6 +121,7 @@
       <li><a href="#tool-trimming">Tool output trimming</a></li>
       <li><a href="#keep-warm">Cache keep-warm</a></li>
       <li><a href="#compaction-guard">Compaction loop protection</a></li>
+      <li><a href="#computer-use">Computer-use and browser agents</a></li>
       <li><a href="#hooks-mcp-clip">Hooks, MCP, and clip</a></li>
       <li><a href="#tunnel-security">Tunnel, security, and dashboard</a></li>
       <li><a href="#subscriptions">Advanced: local subscription passthrough</a></li>
@@ -462,6 +463,36 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
         </table>
       </div>
       <p>It recognizes read tools and simple shell reads (<code>cat</code>, <code>type</code>, <code>Get-Content</code>, <code>head</code>, <code>tail</code>, <code>sed -n</code>). Different line ranges count as different reads, and a changed file starts over. Counts appear as <code>compactionEvents</code>, <code>compactionLivelocks</code>, and <code>compactionShortCircuits</code> in the <code>/health</code> totals.</p>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
+    <section id="computer-use">
+      <h2>Computer-use and browser agents</h2>
+      <p>StingyRoute has two audiences: coding agents, and computer-use and browser agents. It sits on the HTTP path to the model, so it can help an agent only when that agent sends its model calls through it.</p>
+      <div class="table">
+        <table>
+          <thead><tr><th>Agent or surface</th><th>Status</th></tr></thead>
+          <tbody>
+            <tr><td>Freefall planner</td><td>Set <code>FREEFALL_ANTHROPIC_BASE_URL</code> or <code>FREEFALL_OPENAI_BASE_URL</code> to StingyRoute. Checked with synthetic requests shaped like its planner calls, not with a live Freefall run.</td></tr>
+            <tr><td>Claude Computer Use and browser use</td><td>Forwarded to Anthropic as sent. On API keys this needs an Anthropic provider on <code>api.anthropic.com</code> and a <code>claude-</code> model: <code>computer</code> and <code>browser</code> tool requests are never translated, so routing, failover and trimming do not apply to them. Budgets, loop stops and the opt-in <code>computerUse</code> settings do.</td></tr>
+            <tr><td>OpenAI Responses <code>computer</code> tool</td><td>On API keys, <strong>not supported yet</strong>: <code>/v1/responses</code> accepts function tools only and rejects <code>previous_response_id</code>.</td></tr>
+            <tr><td>Playwright MCP</td><td>Works through the host agent. The MCP server itself is not on the model path.</td></tr>
+            <tr><td>browser-use</td><td>Works when its provider base URL points at StingyRoute.</td></tr>
+            <tr><td>ChatGPT Skydive</td><td><strong>Not supported.</strong> Live video inside a closed app, with no base URL to change.</td></tr>
+            <tr><td>WebSocket live modes (OpenAI Realtime, Responses WebSocket mode, Gemini Live, Freefall Live)</td><td><strong>Not supported.</strong> StingyRoute does not terminate WebSockets.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>The loop guard stops repeated identical tool calls (<code>settings.loopThreshold</code>). For computer, browser and screenshot tools it counts a repeat only when the result is also identical, so a changing screen is not a loop.</p>
+      <p>For a one-shot screenshot request on API keys (a system prompt, one user message with an image, no tools), automatic caching marks the system prompt instead of the end of the request.</p>
+
+      <h3>What you can see</h3>
+      <p>The dashboard's Computer use section and <code>/api/stats</code> (<code>computerUse</code>) show, per session: screenshots sent, unique and repeated screenshots, snapshot and accessibility-tree text bytes, estimated image tokens and the image share of input cost. Image sizes come from PNG, JPEG and WebP file headers; no pixels are decoded. Tokens use the published patch formulas (28 px for Claude, 32 px times 1.2 for OpenAI) and the cost share is an estimate, not an invoice. Models without a published formula are counted as not measured. The counts are read-only and held in memory. <code>STINGYROUTE_CU_TELEMETRY=off</code> turns them off.</p>
+      <p>The dashboard and <code>stingyroute doctor</code> warn about screenshots over the model's size limit or at Retina scale, and about a screenshot size that changes mid-session. StingyRoute never resizes or re-encodes an image, because that would move the model's click coordinates. They also report a stateless planner that repeats a system prompt to Anthropic with no <code>cache_control</code>.</p>
+
+      <h3>Screenshots and snapshots</h3>
+      <p>Other tools already cut some of this cost: OpenClaw stops resending unchanged computer screenshots, and Playwright MCP writes automatic snapshots to files and sends diffs. StingyRoute is for clients that do not, and adds spend caps and stops. Its screenshot dedup, old-screenshot pruning, DOM filtering and identical-frame loop breaker are all opt-in (<code>settings.computerUse</code>).</p>
+      <p>Arrival filters leave any result with element refs or a Playwright snapshot diff whole. Two other settings can still shorten a snapshot: the <code>singleToolMaxChars</code> size cap, and <code>computerUse.filterDom</code>, which removes empty wrapper lines and collapses repeated non-interactive lines. It lists their refs, and keeps the raw text in a blob.</p>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
 

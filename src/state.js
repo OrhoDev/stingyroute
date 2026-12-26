@@ -10,7 +10,8 @@ import { resetFleet } from "./fleet.js";
 import { resetComputerUse } from "./computer-use.js";
 import { resetLedger } from "./ledger.js";
 import { emptyOutput, outputStats, recordOutputTurn, resetOutputRows } from "./output-waste.js";
-import { mcpStats, resetMcpBloat } from "./mcp-bloat.js";
+import { mcpStats, requestContext, resetMcpBloat } from "./mcp-bloat.js";
+import { cuStats, noteCuUsage, resetCuTelemetry } from "./cu-telemetry.js";
 import { recordToolTurn, resetToolCost, toolCostStats } from "./tool-cost.js";
 import { fallbackPrice } from "./pricing.js";
 import { CACHE_KEY_RPM_LIMIT, resetCacheBoosterPins } from "./cache-boosters.js";
@@ -718,6 +719,7 @@ const modelRows = (rows) => Object.values(rows || {}).sort((a, b) => b.requests 
 
 export function recordOutput(state, identity, turn, config) {
   state.output = state.output || emptyOutput();
+  noteCuUsage(requestContext(), turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) });
   const attributed = recordToolTurn(identity, turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) });
   // A read_blob result is output StingyRoute cut and the agent asked for again, so savings are shown net of it.
   const retrievalUsd = (attributed?.calls || []).reduce((sum, call) => sum + (/(^|__|\.)read_blob$/.test(call.name) ? call.directUsd : 0), 0);
@@ -1215,6 +1217,7 @@ function resetDiagnostics() {
   resetOutputRows();
   resetMcpBloat();
   resetToolCost();
+  resetCuTelemetry();
 }
 
 export function snapshotHealth(state, config, now = Date.now()) {
@@ -1252,6 +1255,7 @@ export function snapshotHealth(state, config, now = Date.now()) {
     output: outputStats(state.output),
     mcp: mcpStats(config.providers),
     toolCost: toolCostStats(),
+    computerUse: cuStats(),
     cacheKeyWarnings: Array.isArray(state.cacheKeyWarnings) ? state.cacheKeyWarnings : [],
   };
 }

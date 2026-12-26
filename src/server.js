@@ -6,7 +6,7 @@ import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBl
 import { admitAgent, agentGuardSnapshot, laneFor, sendStop, withAgentContext } from "./agent-guard.js";
 import { carriesSafeguards, guardedMessage, guardedReason, isFallbackCheck } from "./auto-mode.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
-import { handleGuardedApi } from "./guarded-api.js";
+import { handleGuardedApi, usesNativeScreenTools } from "./guarded-api.js";
 import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey, readOpenRouterModelCache } from "./config.js";
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
@@ -20,13 +20,13 @@ import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, readHookState } from "./hook.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { laneKey, noteStall } from "./affinity.js";
-import { claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
+import { confirmedLoop, claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
 import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
 import { observeCompaction, observeSessionLedger } from "./passthrough-common.js";
 import { injectLedger, ledgerSnapshot } from "./ledger.js";
 import { redactLogText } from "./redact.js";
 import { fleetRows, prefixTax } from "./fleet.js";
-import { noteClientRequest, runWithDiagnostics } from "./mcp-bloat.js";
+import { noteClientRequest, noteUpstreamRequest, runWithDiagnostics } from "./mcp-bloat.js";
 import { savingsSummary, shadowBasis } from "./pricing.js";
 import { autoOffloadActive, computePace } from "./pace.js";
 import { createKeepWarm } from "./cache-keep-warm.js";
@@ -487,6 +487,14 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     return json(res, 400, { error: { message: "messages must be an array of objects" } });
   }
 
+  if (anthropic && usesNativeScreenTools(parsed)) {
+    // An offloaded subscription turn belongs back on the subscription, which forwards these as they are.
+    if (onUnavailable) return onUnavailable();
+    return handleNativeTools(req, res, config, { bytes, parsed, keepWarm });
+  }
+
+  // The loop guard compares tool results as the client sent them, before any screenshot is replaced by a stub.
+  const asSent = parsed;
   parsed = applyComputerUse(parsed, { headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
   if (!onUnavailable) parsed = filterArrivals(parsed, { headers, blobDir: config.runtime.blobSpilloverDir }).body;
   if (anthropic) headers["x-stingy-anthropic-error"] = "1";
@@ -506,8 +514,17 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   // Unlike the history check below, this verdict already compared tool results, so an offloaded turn
   // is answered here too.
   if (livelock.blocked) return sendBlocked(res, responseModel || openaiBody.model, livelock.message, { anthropic, stream });
-  const history = checkHistoryLoop(openaiBody.messages, config.settings);
-  // This check ignores tool results. The subscription path also compares those before it blocks a turn.
+  let loopMessages = openaiBody.messages;
+  if (anthropic && parsed !== asSent) {
+    try {
+      loopMessages = anthropicRequestToOpenAI(asSent).messages;
+    } catch {
+      // The rewritten history is still a fair view.
+    }
+  }
+  const history = checkHistoryLoop(loopMessages, config.settings);
+  // Apart from screen tools, this check ignores tool results. The subscription path also compares those before it
+  // blocks a turn.
   if (history.blocked && onUnavailable) return onUnavailable();
   if (history.blocked) {
     noteStall(laneKey(parsed, headers));
@@ -562,7 +579,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
       }
       return json(res, result.status, result.json);
     }
-    const loop = checkResponseLoop(openaiBody.messages, result.json, config.settings);
+    const loop = checkResponseLoop(loopMessages, result.json, config.settings);
     if (loop.blocked && onUnavailable) return fallBack();
     if (loop.blocked) {
       noteStall(laneKey(parsed, headers));
@@ -616,7 +633,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   const usage = parseUsage(assembled.usage || {});
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
-  const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
+  const loop = checkResponseLoop(loopMessages, assembled, config.settings);
   if (loop.blocked && onUnavailable) return fallBack();
   if (loop.blocked) {
     noteStall(laneKey(parsed, headers));
@@ -655,6 +672,21 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     // Covers aborts and early returns; releaseBudget is idempotent.
     result?.releaseBudget?.();
   }
+}
+
+// Computer and browser toolset requests go to Anthropic with the configured key, after the same stops and opt-in
+// screenshot handling as the subscription route. Nothing is translated.
+async function handleNativeTools(req, res, config, { bytes, parsed, keepWarm }) {
+  const loop = confirmedLoop(parsed.messages, config.settings);
+  if (loop.blocked) {
+    noteStall(laneKey(parsed, req.headers));
+    recordLoopBlock(loadState());
+    return sendBlocked(res, parsed.model, loop.message, { anthropic: true, stream: Boolean(parsed.stream) });
+  }
+  const seen = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
+  const sent = filterArrivals(seen, { headers: req.headers, blobDir: config.runtime.blobSpilloverDir }).body;
+  noteUpstreamRequest(sent);
+  return handleGuardedApi(req, res, config, { raw: sent === parsed ? bytes : Buffer.from(JSON.stringify(sent)), parsed, reason: "native_tools", keepWarm });
 }
 
 async function handleResponses(req, res, config) {

@@ -2,6 +2,7 @@
 // Advisory only: nothing here changes a tool, a description or a request. Held in memory and bounded.
 // STINGYROUTE_MCP_DIAGNOSTICS=off turns the diagnostics off.
 import { AsyncLocalStorage } from "node:async_hooks";
+import { observeComputerUse } from "./cu-telemetry.js";
 import { fleetIdentity } from "./fleet.js";
 import { estimateTokensFromText } from "./optimizer.js";
 import { priceFor } from "./pricing.js";
@@ -51,9 +52,14 @@ export function runWithDiagnostics(res, run) {
     } catch {
       // Diagnostics must never affect a request.
     }
+    try {
+      observeComputerUse(context, res.headersSent ? res.statusCode : 0);
+    } catch {
+      // The same for computer-use telemetry.
+    }
     // Keep-warm timers inherit this context, so the bodies are let go. An aborted turn is still accounted first.
     setImmediate(() => {
-      context.client = context.upstream = null;
+      context.client = context.upstream = context.usage = null;
     });
   });
   return requests.run(context, run);

@@ -175,6 +175,25 @@ export function wantsAutoCache(body, headers, key, settings, estimatedTokens) {
   return enabled && !pinned(key, "clientMarks", false) && estimatedTokens >= MIN_AUTO_CACHE_TOKENS;
 }
 
+// A stateless screenshot planner: one user message with an image, a system prompt, no history and no tools. The next
+// call replaces everything but the system prompt, so a breakpoint at the end would be written and never read.
+export function isOneShotScreenshot(body) {
+  const [only] = Array.isArray(body?.messages) && body.messages.length === 1 ? body.messages : [];
+  return Boolean(body?.system) && !body.tools?.length && only?.role === "user" && Array.isArray(only.content)
+    && only.content.some((block) => block?.type === "image");
+}
+
+// The routed body with a breakpoint on its system message, or with the automatic one when there is none.
+function withAutoCache(body, atSystem) {
+  const marker = { type: "ephemeral" };
+  const at = atSystem ? (body.messages || []).findIndex((message) => message?.role === "system") : -1;
+  if (at < 0) return { ...body, cache_control: marker };
+  const { content } = body.messages[at];
+  const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
+  const marked = blocks.map((block, i) => (i === blocks.length - 1 ? { ...block, cache_control: marker } : block));
+  return { ...body, messages: body.messages.map((message, i) => (i === at ? { ...message, content: marked } : message)) };
+}
+
 function takesCacheControl(provider) {
   if (provider.explicitCacheControl === false) return false;
   if (provider.dialect === "anthropic") return true;
@@ -189,13 +208,13 @@ export function sessionPinFor(body, headers = {}) {
 }
 
 // Adds the per-provider fields to a routed request. Returns the body to send and the names of the boosters used.
-export function boostForProvider(body, provider, { key, autoCache, settings, responses, session }) {
+export function boostForProvider(body, provider, { key, autoCache, oneShot, settings, responses, session }) {
   let next = body;
   const applied = [];
   const blocked = (field) => (provider.stripFields || []).includes(field) || provider.extraBody?.[field] !== undefined;
   // Optimizer breakpoints count against Anthropic's limit of four, so nothing is added next to them.
   if (autoCache && takesCacheControl(provider) && !blocked("cache_control") && !hasCacheControl(next)) {
-    next = { ...next, cache_control: { type: "ephemeral" } };
+    next = withAutoCache(next, oneShot);
     applied.push("anthropicAutoCache");
   }
   const openai = provider.dialect !== "anthropic" && provider.dialect !== "gemini";
