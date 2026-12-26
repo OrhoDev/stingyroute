@@ -334,18 +334,26 @@ describe("lane cap routing", () => {
       ["fallback_check", { metadata: { user_id: '{"fallback_check":1}' } }],
     ];
     for (const [name, extra] of skips) {
+      // Auto mode answers these itself: natively at Anthropic, or with a 400 when no Anthropic key route exists.
+      const guardedPost = async (headers, body) => {
+        const res = await fetch(`${base}/v1/messages`, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+        await res.text();
+        return res.status;
+      };
+      const guardedBody = (more = {}) => ({ model: "auto", max_tokens: 4000, messages: [user("look")], ...extra, ...more });
+
       it(`does not cap a request with ${name}`, async () => {
-        await claude(EXPLORE, extra);
-        await claude(HINT("auxiliary"), extra);
-        await claude(ROLE("heartbeat"), extra);
-        assert.deepEqual(sent(), [UNTOUCHED, UNTOUCHED, UNTOUCHED]);
+        const statuses = [];
+        for (const headers of [EXPLORE, HINT("auxiliary"), ROLE("heartbeat")]) statuses.push(await guardedPost(headers, guardedBody()));
+        assert.deepEqual(statuses, [400, 400, 400]);
+        assert.deepEqual(sent(), []);
       });
 
       it(`leaves a long-lived lane uncapped after ${name}`, async () => {
         await claude(EXPLORE);
-        await claude(EXPLORE, { ...extra, messages: later });
+        assert.equal(await guardedPost(EXPLORE, guardedBody({ messages: later })), 400);
         await claude(EXPLORE, { messages: later });
-        assert.deepEqual(sent(), [CAPPED, UNTOUCHED, UNTOUCHED]);
+        assert.deepEqual(sent(), [CAPPED, UNTOUCHED]);
       });
     }
 

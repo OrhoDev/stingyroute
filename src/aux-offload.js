@@ -181,6 +181,19 @@ function offloadArgs(args, settings, pin) {
   };
 }
 
+// Auto mode answers safeguards and fallback_check requests before the lane policies run (native to Anthropic, or a
+// 400). The lane still has to learn about them, so a long-lived lane stays native and uncapped from then on.
+export function noteGuardedLane(config, body, headers = {}) {
+  const reason = offloadSkipReason(body, headers);
+  if (reason !== "safeguards" && reason !== "fallback_check") return;
+  const traffic = classifyTraffic(headers);
+  const key = laneId(traffic, body, headers);
+  const offload = config.settings?.auxOffload;
+  if (offload?.enabled === true && kindEnabled(offload, traffic.kind) && traffic.kind === "explorer") setPin(key, { native: true });
+  const caps = config.settings?.laneCaps;
+  if (caps?.enabled === true && ["explorer", "heartbeat"].includes(traffic.kind) && caps[traffic.kind] === true) setPin("caps:" + key, { caps: null });
+}
+
 // routeChat with the side-lane policies applied. `requestHeaders` and `args.clientBody` are the request as the client
 // sent it.
 export async function routeWithLanePolicies(args, requestHeaders) {

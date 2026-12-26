@@ -333,23 +333,28 @@ describe("aux offload routing", () => {
       ["fallback_check", {}, { metadata: { user_id: '{"session_id":"s","fallback_check":1}' } }],
     ];
     for (const [name, headers, extra] of skips) {
-      it(`keeps a request with ${name} on its route, for explorers and auxiliary calls`, async () => {
-        await claude({ ...EXPLORE, ...headers }, extra);
-        await claude({ ...HINT("auxiliary"), ...headers }, extra);
-        assert.deepEqual(models(), ["main-model", "main-model"]);
+      // Auto mode answers these itself: natively at Anthropic, or with a 400 when no Anthropic key route exists.
+      // Either way the request never reaches the cheap lane, and the lane remembers it.
+      it(`never offloads a request with ${name}, for explorers and auxiliary calls`, async () => {
+        const explorer = await claude({ ...EXPLORE, ...headers }, extra);
+        const auxiliary = await claude({ ...HINT("auxiliary"), ...headers }, extra);
+        assert.deepEqual([explorer.status, auxiliary.status], [400, 400]);
+        assert.deepEqual(models(), []);
       });
 
       it(`keeps a lane native once ${name} has been seen on it`, async () => {
-        await claude(EXPLORE, extra);
+        const guarded = await claude(EXPLORE, extra);
+        assert.equal(guarded.status, 400);
         await claude(EXPLORE);
-        assert.deepEqual(models(), ["main-model", "main-model"]);
+        assert.deepEqual(models(), ["main-model"]);
       });
 
       it(`takes an offloaded lane off the cheap model for good after ${name}`, async () => {
         await claude(EXPLORE);
-        await claude(EXPLORE, { ...extra, messages: later });
+        const guarded = await claude(EXPLORE, { ...extra, messages: later });
+        assert.equal(guarded.status, 400);
         await claude(EXPLORE, { messages: later });
-        assert.deepEqual(models(), ["cheap-a-model", "main-model", "main-model"]);
+        assert.deepEqual(models(), ["cheap-a-model", "main-model"]);
       });
     }
 

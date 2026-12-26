@@ -11,7 +11,7 @@ import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
-import { routeWithLanePolicies } from "./aux-offload.js";
+import { noteGuardedLane, routeWithLanePolicies } from "./aux-offload.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
 import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
@@ -451,6 +451,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     if (isFallbackCheck(parsed)) recordFallbackCheck(loadState());
     const stop = admitAgent(laneFor(headers, parsed), { body: parsed, settings: config.settings, res, paid: true, classifier: isFallbackCheck(parsed) });
     if (stop) return sendStop(res, stop, anthropic ? "anthropic" : "openai");
+    if (guarded) noteGuardedLane(config, parsed, headers);
     if (guarded && anthropic) return handleGuardedApi(req, res, config, { raw: bytes, parsed, reason: guarded, keepWarm });
     if (guarded) return json(res, 400, { error: { type: "invalid_request_error", message: guardedMessage(guarded) } });
   }
@@ -655,6 +656,7 @@ async function handleResponses(req, res, config) {
   }
 
   const guarded = guardedReason(parsed);
+  if (guarded) noteGuardedLane(config, parsed, req.headers);
   if (guarded) return json(res, 400, { error: { type: "invalid_request_error", message: guardedMessage(guarded) } });
   const stop = admitAgent(laneFor(req.headers, parsed), { body: parsed, settings: config.settings, res, paid: true });
   if (stop) return sendStop(res, stop, "openai");
