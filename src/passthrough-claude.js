@@ -162,18 +162,27 @@ function blockText(content) {
 }
 
 // The loop guard reads OpenAI-shaped history. This view is for inspection only and is never sent.
+// Pressing Tab three times in one batch of toolset calls is one decision, so a repeat right after its twin is left out.
+function repeatsInBatch(calls) {
+  const same = (a, b) => a.toolset_name && a.toolset_name === b?.toolset_name && a.name === b.name && JSON.stringify(a.input) === JSON.stringify(b.input);
+  return calls.filter((call, i) => same(call, calls[i - 1])).map((call) => call.id);
+}
+
 function loopView(messages) {
   const view = [];
+  const skipped = new Set();
   for (const msg of messages) {
     const blocks = Array.isArray(msg?.content) ? msg.content : [];
     if (msg?.role === "assistant") {
-      const calls = blocks.filter((block) => block?.type === "tool_use").map((block) => ({ id: block.id, name: block.name, arguments: block.input }));
+      const used = blocks.filter((block) => block?.type === "tool_use");
+      for (const id of repeatsInBatch(used)) skipped.add(id);
+      const calls = used.filter((block) => !skipped.has(block.id)).map((block) => ({ id: block.id, name: block.name, arguments: block.input }));
       view.push({ role: "assistant", tool_calls: calls });
       continue;
     }
     const results = blocks.filter((block) => block?.type === "tool_result");
     // Claude Code adds reminder text next to tool results, which does not start a new user turn.
-    if (results.length) for (const block of results) view.push({ role: "tool", tool_call_id: block.tool_use_id, content: blockText(block.content) });
+    if (results.length) for (const block of results.filter((item) => !skipped.has(item.tool_use_id))) view.push({ role: "tool", tool_call_id: block.tool_use_id, content: blockText(block.content) });
     else view.push({ role: msg?.role, content: "" });
   }
   return view;

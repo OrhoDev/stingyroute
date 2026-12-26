@@ -56,6 +56,7 @@ export function webp(width, height, kind = "VP8 ") {
   buf.write("WEBP", 8, "latin1");
   buf.write(kind, 12, "latin1");
   if (kind === "VP8 ") {
+    buf.writeUIntBE(0x9d012a, 23, 3);
     buf.writeUInt16LE(width, 26);
     buf.writeUInt16LE(height, 28);
   } else if (kind === "VP8L") {
@@ -132,12 +133,22 @@ export const toolsetTurns = () => computerTurns("bench-toolset", [png(1280, 800,
 // The screen never changes.
 export const stuckTurns = (headersFor = subscription) => computerTurns("bench-stuck", Array(3).fill(png(1280, 800, 7)), headersFor);
 
+// The same stuck loop as a Chat Completions client sends it.
+export function chatLoop(count) {
+  const messages = [{ role: "user", content: "Open the report." }];
+  return Array.from({ length: count }, (_, i) => {
+    messages.push({ role: "assistant", content: null, tool_calls: [{ id: `call_${i}`, type: "function", function: { name: "screenshot", arguments: "{}" } }] });
+    messages.push({ role: "tool", tool_call_id: `call_${i}`, content: [{ type: "image_url", image_url: { url: `data:image/png;base64,${png(1280, 800, 7)}` } }] });
+    return { headers: { "content-type": "application/json", "x-session-id": "bench-chat" }, body: JSON.stringify({ model: "auto", messages }) };
+  });
+}
+
 // --- Runner -----------------------------------------------------------------------------------------------------------
 
 // Sends the turns through a fresh proxy. `sub` uses the Claude subscription route, otherwise the API-key route.
 // `native` names the fake upstream api.anthropic.com, which toolset requests on API keys require. Their bytes still go
 // to the loopback upstream.
-export async function runSession(turns, { sub = true, settings = {}, env = {}, native = false, reply } = {}) {
+export async function runSession(turns, { sub = true, settings = {}, env = {}, native = false, reply, path: route = sub ? "/v1/messages?beta=true" : "/v1/messages" } = {}) {
   resetAll();
   const saved = Object.keys(env).map((name) => [name, process.env[name]]);
   Object.assign(process.env, env);
@@ -154,8 +165,8 @@ export async function runSession(turns, { sub = true, settings = {}, env = {}, n
     server.closeAllConnections?.();
     return new Promise((resolve) => server.close(resolve));
   };
-  const route = sub ? {} : { subscriptionPassthrough: { claude: false, codex: false } };
-  const config = benchConfig(await listen(upstream.server), dir, { ...route, ...settings }, { waterfall: ["claude"] });
+  const login = sub ? {} : { subscriptionPassthrough: { claude: false, codex: false } };
+  const config = benchConfig(await listen(upstream.server), dir, { ...login, ...settings }, { waterfall: ["claude"] });
   if (native) config.providers[0].baseUrl = "https://api.anthropic.com";
   const proxy = createProxyServer(config);
   const port = await listen(proxy);
@@ -165,7 +176,7 @@ export async function runSession(turns, { sub = true, settings = {}, env = {}, n
     const results = [];
     for (const turn of turns) {
       const before = upstream.seen.length;
-      const response = await send(port, sub ? "/v1/messages?beta=true" : "/v1/messages", turn.headers, turn.body);
+      const response = await send(port, route, turn.headers, turn.body);
       results.push({ turn, response, sent: upstream.seen.length > before ? upstream.seen.at(-1) : null });
     }
     // The telemetry runs as each response closes, which can be just after the client has read it.
@@ -200,7 +211,10 @@ const percent = (value) => (value == null ? "n/a" : `${(value * 100).toFixed(1)}
 
 const CHECKS = [
   ["freefall stateless planner", async () => {
-    const { results, stats } = await runSession(freefallTurns(), { sub: false, settings: { cacheBoosters: { anthropicSystemSplit: false, anthropicSystemSplitPassthrough: false } } });
+    const plain = await runSession(freefallTurns(), { sub: false });
+    plain.results.forEach((r) => assert.ok(!r.sent.body.includes("cache_control"), "cache marker added by default"));
+    assert.equal(plain.stats.computerUse.sessions[0].cacheAdvice.upstreamMarker, null);
+    const { results, stats } = await runSession(freefallTurns(), { sub: false, settings: { cacheBoosters: { anthropicSystemSplit: false, oneShotScreenshotCache: true } } });
     assert.ok(results.every((r) => r.response.status === 200));
     const [row] = stats.computerUse.sessions;
     assert.equal(stats.computerUse.sessions.length, 1);
@@ -210,7 +224,7 @@ const CHECKS = [
     assert.equal(row.cacheAdvice.upstreamMarker, "system");
     results.forEach((r) => assert.equal(JSON.parse(r.sent.body).cache_control, undefined, "marker at the end of a one-shot request"));
     results.forEach((r) => assert.deepEqual(JSON.parse(r.sent.body).messages, JSON.parse(r.turn.body).messages, "screenshot or text changed"));
-    return `5 screenshots, 3 unique, ${row.imageTokens} image tokens, image share of input cost ${percent(row.imageShareOfInputCost)}, unmarked system prompt reported and cached at the system block`;
+    return `5 screenshots, 3 unique, ${row.imageTokens} image tokens, image share of input cost ${percent(row.imageShareOfInputCost)}, no cache marker by default, one on the system block with oneShotScreenshotCache`;
   }],
   ["playwright snapshots and diffs", async () => {
     const turns = playwrightTurns();

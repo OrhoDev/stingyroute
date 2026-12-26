@@ -10,8 +10,9 @@ import {
   estimateInputTokens, loadState, recordBudgetCap, recordCompletion, recordLoopBlock, recordOutput,
   recordRequestStart, reserveBudget,
 } from "./state.js";
-import { isCredentialFailure, leaseCredential, sessionKeyFor, warmWindowMs } from "./credential-pool.js";
-import { applyComputerUse, checkChainLoop } from "./computer-use.js";
+import { conversationKey } from "./cache-boosters.js";
+import { isCredentialFailure, isPooled, leaseCredential, sessionKeyFor, warmWindowMs } from "./credential-pool.js";
+import { applyComputerUse, checkChainLoop, storedChainKey } from "./computer-use.js";
 import { filterArrivals } from "./arrival-filters.js";
 import { relay, spliceJson } from "./passthrough-common.js";
 import { confirmedCodexLoop } from "./passthrough-codex.js";
@@ -25,7 +26,8 @@ import { noteUpstreamRequest } from "./mcp-bloat.js";
 
 const PIN_MAX = 2000;
 const RELAYED_HEADERS = /^(content-type|content-length|content-encoding|cache-control|retry-after|retry-after-ms|x-should-retry|x-request-id|x-ratelimit-.*)$/;
-// Which provider and key hold each stored response. A chain cannot move to another account.
+// Which provider and key hold each stored response or conversation, and how many tokens it put in the context. A chain
+// cannot move to another account, and the upstream bills its whole history again on every turn.
 const pins = new Map();
 
 const items = (body) => (Array.isArray(body?.input) ? body.input : []);
@@ -71,13 +73,13 @@ export function planNativeResponses(config, body, headers) {
 
 function choose(config, plan, body, headers, agent, estimated, bytes) {
   const { route, routingMode } = plan;
-  const pin = pins.get(body.previous_response_id);
+  const pin = pins.get(storedChainKey(body));
   const pinned = pin && plan.providers.find((provider) => provider.id === pin.id);
   const state = loadState();
   const skipped = [];
   for (const candidate of pinned ? [pinned] : plan.providers) {
     const model = route.routeType === "passthrough" ? route.forwardModel || candidate.model : candidate.model;
-    const lease = pinned ? null : leaseCredential(candidate, sessionKeyFor(body, headers), { warmMs: warmWindowMs(candidate, body, config.settings) });
+    const lease = pinned ? null : leaseCredential(candidate, sessionKeyFor(body, headers, conversationKey(body, headers)), { warmMs: warmWindowMs(candidate, body, config.settings) });
     const env = pinned ? pin.env : lease?.env ?? candidate.apiKeyEnv;
     const provider = { ...candidate, apiKeyEnv: env, model, configuredModel: candidate.model };
     const reason = skipReason(provider, {
@@ -123,18 +125,20 @@ function refuse(req, res, config, plan, agent, skipped) {
 // Records one turn the upstream billed, or may have billed. `usage` is the Responses usage object, or null.
 function account(config, turn, usage) {
   const { provider, plan, agent, estimated, identity, body, meter } = turn;
-  const parts = billedUsageParts({
-    prompt: usage ? usage.input_tokens : estimated,
-    completion: usage?.output_tokens || 0,
-    cached: usage?.input_tokens_details?.cached_tokens || 0,
-    cacheWrite: usage?.input_tokens_details?.cache_write_tokens || 0,
-  });
-  const resolved = resolveCost(provider, { prompt: parts.promptTokens, completion: parts.completion, cached: parts.cached, cacheWrite: parts.cacheWrite, cost: usage?.cost, is_byok: usage?.is_byok }, config);
+  const cached = usage?.input_tokens_details?.cached_tokens || 0;
+  const cacheWrite = usage?.input_tokens_details?.cache_write_tokens || 0;
+  // `input_tokens` holds cache reads and writes too. Each token is billed at one of the three rates.
+  const fresh = Math.max(0, (usage ? usage.input_tokens || 0 : estimated) - cached - cacheWrite);
+  const billed = { prompt: fresh, completion: usage?.output_tokens || 0, cached, cacheWrite, promptIncludesCached: false };
+  const parts = billedUsageParts(billed);
+  const resolved = resolveCost(provider, { ...billed, cost: usage?.cost, is_byok: usage?.is_byok }, config);
   const isFree = isForwardedModelFree({ ...provider, model: provider.configuredModel }, provider.model, config);
   const shadow = shadowFor({
     runtime: config.runtime, providers: config.providers, model: String(body.model || ""), rawTokens: parts.promptTokens,
     promptTokens: parts.promptTokens, cacheReadTokens: parts.cached, cacheWriteTokens: parts.cacheWrite, outputTokens: parts.completion,
   });
+  // Reasoning is left out of later turns, so counting it could refuse a request that fits the cap.
+  if (usage) turn.contextTokens = parts.promptTokens + Math.max(0, parts.completion - (Number(usage.output_tokens_details?.reasoning_tokens) || 0));
   const state = loadState();
   const tokens = { model: provider.model, inputTokens: parts.uncached, cacheReadTokens: parts.cached, cacheWriteTokens: parts.cacheWrite, outputTokens: parts.completion };
   recordFleetTurn(identity, { ...tokens, anatomy: nativeAnatomy(body) });
@@ -187,7 +191,9 @@ export async function handleNativeResponses(req, res, config, { plan, raw, parse
     body = filterArrivals(body, { headers, blobDir: config.runtime.blobSpilloverDir }).body;
   }
 
-  const estimated = estimateInputTokens(body, 1);
+  // For a known chain the new items come on top of what the last turn was billed for, tools and instructions included.
+  const held = pins.get(storedChainKey(parsed))?.tokens || 0;
+  const estimated = held + estimateInputTokens(held ? { input: body.input } : body, 1);
   const { provider, lease, skipped } = choose(config, plan, parsed, headers, agent, estimated, raw.length);
   if (!provider) return refuse(req, res, config, plan, agent, skipped);
 
@@ -198,7 +204,7 @@ export async function handleNativeResponses(req, res, config, { plan, raw, parse
 
   const state = loadState();
   const meter = createSplitMeter();
-  const turn = { provider, plan, agent, estimated, skipped, meter, body: sent, identity: fleetIdentity(headers, parsed), responseId: "" };
+  const turn = { provider, plan, agent, estimated, skipped, meter, body: sent, identity: fleetIdentity(headers, parsed), responseId: "", contextTokens: estimated };
   const output = [];
   let billed = false;
   const bill = (usage) => {
@@ -237,7 +243,8 @@ export async function handleNativeResponses(req, res, config, { plan, raw, parse
       takeOver: (code, replyHeaders) => {
         status = code;
         lease?.report(code);
-        if (code === 429 && !lease) applyCooldown(state, provider, config.settings, code, replyHeaders, "");
+        // One key of a pool running out says nothing about the others.
+        if (code === 429 && !lease && !isPooled(provider)) applyCooldown(state, provider, config.settings, code, replyHeaders, "");
         if (code !== 401 && code !== 403) return false;
         // The upstream's text can quote part of the key, which belongs to the proxy, not to this client.
         sendJson(res, code, { error: { type: "upstream_error", message: `Provider ${provider.id} refused StingyRoute's API key (HTTP ${code}).` } });
@@ -252,8 +259,11 @@ export async function handleNativeResponses(req, res, config, { plan, raw, parse
     // The client left while the upstream may still have been working on the prompt.
     if (!res.writableFinished && (status === 0 || status === 200)) bill(null);
     if (status === 200 && turn.responseId) {
-      pins.delete(turn.responseId);
-      pins.set(turn.responseId, { id: provider.id, env: provider.apiKeyEnv });
+      const stored = storedChainKey(parsed);
+      for (const id of new Set([turn.responseId, ...(stored.startsWith("conversation:") ? [stored] : [])])) {
+        pins.delete(id);
+        pins.set(id, { id: provider.id, env: provider.apiKeyEnv, tokens: turn.contextTokens });
+      }
       while (pins.size > PIN_MAX) pins.delete(pins.keys().next().value);
       loopCheck?.remember(turn.responseId, output);
     }

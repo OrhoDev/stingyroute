@@ -176,18 +176,19 @@ export function wantsAutoCache(body, headers, key, settings, estimatedTokens) {
 }
 
 // A stateless screenshot planner: one user message with an image, a system prompt, no history and no tools. The next
-// call replaces everything but the system prompt, so a breakpoint at the end would be written and never read.
+// call replaces everything but the system prompt, so a breakpoint at the end would be written and never read. One on
+// the system prompt pays only if another call follows within the cache lifetime, which a single request cannot show.
 export function isOneShotScreenshot(body) {
   const [only] = Array.isArray(body?.messages) && body.messages.length === 1 ? body.messages : [];
   return Boolean(body?.system) && !body.tools?.length && only?.role === "user" && Array.isArray(only.content)
     && only.content.some((block) => block?.type === "image");
 }
 
-// The routed body with a breakpoint on its system message, or with the automatic one when there is none.
+// The routed body with the automatic breakpoint at its end, or with one on its system message only.
 function withAutoCache(body, atSystem) {
   const marker = { type: "ephemeral" };
   const at = atSystem ? (body.messages || []).findIndex((message) => message?.role === "system") : -1;
-  if (at < 0) return { ...body, cache_control: marker };
+  if (at < 0) return atSystem ? body : { ...body, cache_control: marker };
   const { content } = body.messages[at];
   const blocks = typeof content === "string" ? [{ type: "text", text: content }] : content;
   const marked = blocks.map((block, i) => (i === blocks.length - 1 ? { ...block, cache_control: marker } : block));
@@ -214,8 +215,9 @@ export function boostForProvider(body, provider, { key, autoCache, oneShot, sett
   const blocked = (field) => (provider.stripFields || []).includes(field) || provider.extraBody?.[field] !== undefined;
   // Optimizer breakpoints count against Anthropic's limit of four, so nothing is added next to them.
   if (autoCache && takesCacheControl(provider) && !blocked("cache_control") && !hasCacheControl(next)) {
-    next = withAutoCache(next, oneShot);
-    applied.push("anthropicAutoCache");
+    const marked = withAutoCache(next, oneShot);
+    if (marked !== next) applied.push("anthropicAutoCache");
+    next = marked;
   }
   const openai = provider.dialect !== "anthropic" && provider.dialect !== "gemini";
   if (openai && isOpenRouterUrl(provider.baseUrl) && !blocked("session_id") && !next.session_id) {

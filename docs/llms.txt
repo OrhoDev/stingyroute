@@ -22,7 +22,7 @@ node ./bin/stingyroute.js start
 
 - `POST /v1/chat/completions` (OpenAI-compatible)
 - `POST /v1/messages` (Anthropic-compatible)
-- `POST /v1/responses` (stateless; no `previous_response_id` or OpenAI-hosted tools)
+- `POST /v1/responses` (translated and stateless; `previous_response_id` and the `computer` tool are forwarded natively to an OpenAI provider, see `nativeResponses` in docs.html; no other OpenAI-hosted tools)
 - `POST /v1beta/models/{model}:generateContent`, `:streamGenerateContent`, and `:countTokens` (native Gemini)
 - `GET /v1/models`
 

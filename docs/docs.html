@@ -390,7 +390,8 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
           <thead><tr><th>Setting</th><th>Default</th><th>What it does</th></tr></thead>
           <tbody>
             <tr><td><code>stabilizeToolOrder</code></td><td>on</td><td>Sorts tools by name on routed requests. A <code>cache_control</code> marker keeps its position.</td></tr>
-            <tr><td><code>anthropicAutoCache</code></td><td>on</td><td>Adds <code>cache_control</code> to API-key <code>/v1/messages</code> requests that have none, are not from Claude Code, and are at least 1,024 estimated tokens.</td></tr>
+            <tr><td><code>anthropicAutoCache</code></td><td>on</td><td>Adds <code>cache_control</code> to API-key <code>/v1/messages</code> requests that have none, are not from Claude Code, and are at least 1,024 estimated tokens. One-shot screenshot requests are left out, see the next row.</td></tr>
+            <tr><td><code>oneShotScreenshotCache</code></td><td>off</td><td>For requests with a system prompt, one user message holding an image, and no tools: marks the system prompt for caching. Turn it on for a planner that repeats the same long system prompt every few seconds. A cache write costs more than plain input, so a one-off call would only pay extra.</td></tr>
             <tr><td><code>openrouterSessionPin</code></td><td>on</td><td>Adds a <code>session_id</code> per conversation on OpenRouter for sticky routing.</td></tr>
             <tr><td><code>injectPromptCacheKey</code></td><td>on</td><td>On <code>/v1/responses</code> to OpenAI, adds a per-conversation <code>prompt_cache_key</code> when the client sent none. A key the client sent is forwarded either way.</td></tr>
             <tr><td><code>promoteGpt62Instructions</code></td><td>on</td><td>For <code>gpt-6.2</code> and <code>gpt-6.3</code>, puts <code>instructions</code> ahead of the history so they sit inside the cached prefix.</td></tr>
@@ -484,7 +485,22 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
         </table>
       </div>
       <p>The loop guard stops repeated identical tool calls (<code>settings.loopThreshold</code>). For computer, browser and screenshot tools it counts a repeat only when the result is also identical, so a changing screen is not a loop.</p>
-      <p>For a one-shot screenshot request on API keys (a system prompt, one user message with an image, no tools), automatic caching marks the system prompt instead of the end of the request.</p>
+      <p>A one-shot screenshot request on API keys (a system prompt, one user message with an image, no tools) gets no cache marker by default, because a call that is never repeated would pay for a cache write and read nothing back. For a planner that repeats its system prompt, set <a href="#cache-boosters"><code>oneShotScreenshotCache</code></a> to mark the system prompt.</p>
+
+      <h3 id="native-responses">OpenAI Responses: <code>nativeResponses</code></h3>
+      <p>Set it on a provider with the <code>openai</code> dialect in <code>providers.json</code>. It decides which <code>/v1/responses</code> requests go to that provider's own Responses API, untranslated.</p>
+      <div class="table">
+        <table>
+          <thead><tr><th>Value</th><th>What it does</th></tr></thead>
+          <tbody>
+            <tr><td>not set</td><td>On <code>api.openai.com</code>, the same as <code>true</code>. On any other host, the same as <code>false</code>.</td></tr>
+            <tr><td><code>true</code></td><td>Forwards only what cannot be translated: <code>previous_response_id</code>, <code>conversation</code>, <code>item_reference</code>, the <code>computer</code> tool and its calls. Everything else is translated and routed as usual.</td></tr>
+            <tr><td><code>"always"</code></td><td>Also forwards ordinary Responses requests when this provider is first in line. Use it when a loop starts without the computer tool, such as code execution with <code>exec_js</code>, and then continues with <code>previous_response_id</code>. The id of a translated reply means nothing to OpenAI, so the first turn has to be native too.</td></tr>
+            <tr><td><code>false</code></td><td>Never forwards natively. If no other provider on the route can, requests that need it get a 400.</td></tr>
+          </tbody>
+        </table>
+      </div>
+      <p>Natively forwarded requests get no failover, <code>extraBody</code>, <code>stripFields</code> or <code>maxOutputTokens</code>. OpenAI bills the whole stored history on every turn, so <code>maxRequestCostUsd</code> counts what the chain's last reply reported plus the new items. After a restart it sees only the new items until the next reply.</p>
 
       <h3>What you can see</h3>
       <p>The dashboard's Computer use section and <code>/api/stats</code> (<code>computerUse</code>) show, per session: screenshots sent, unique and repeated screenshots, snapshot and accessibility-tree text bytes, estimated image tokens and the image share of input cost. Image sizes come from PNG, JPEG and WebP file headers; no pixels are decoded. Tokens use the published patch formulas (28 px for Claude, 32 px times 1.2 for OpenAI) and the cost share is an estimate, not an invoice. Models without a published formula are counted as not measured. The counts are read-only and held in memory. <code>STINGYROUTE_CU_TELEMETRY=off</code> turns them off.</p>

@@ -18,6 +18,8 @@ export const DEFAULT_CACHE_BOOSTERS = Object.freeze({
   anthropicSystemSplitPassthrough: false,
   stabilizeToolOrder: true,
   anthropicAutoCache: true,
+  // A cache write on a one-off call is never read back, so marking one-shot screenshot requests is an opt-in.
+  oneShotScreenshotCache: false,
   openrouterSessionPin: true,
   injectPromptCacheKey: true,
   injectPromptCacheKeyPassthrough: false,
@@ -730,6 +732,9 @@ export function validateConfig(raw) {
     }
     if (provider.supportsReasoningEffort != null && typeof provider.supportsReasoningEffort !== "boolean") {
       throw new Error(`provider ${provider.id} supportsReasoningEffort must be a boolean`);
+    }
+    if (provider.nativeResponses != null && typeof provider.nativeResponses !== "boolean" && provider.nativeResponses !== "always") {
+      throw new Error(`provider ${provider.id} nativeResponses must be true, false or "always"`);
     }
     if (provider.freeSuffix != null && typeof provider.freeSuffix !== "boolean") {
       throw new Error(`provider ${provider.id} freeSuffix must be a boolean`);

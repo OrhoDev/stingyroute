@@ -2,11 +2,17 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import http from "node:http";
+import os from "node:os";
+import path from "node:path";
 import {
   CU_LIMITS, anthropicImageTokens, cuStats, imageDimensions, observeComputerUse, openaiImageTokens, readRequest, resetCuTelemetry,
 } from "../src/cu-telemetry.js";
 import { ARRIVAL_MIN_CHARS, filterResult } from "../src/arrival-filters.js";
+import { DEFAULT_SETTINGS, normalizeCacheBoosters } from "../src/config.js";
 import { checkPort } from "../src/doctor.js";
+import { confirmedLoop } from "../src/passthrough-claude.js";
+import { flushStateSync, loadState, resetMemoryForTests, setCooldown, setStatePath } from "../src/state.js";
+import { skipReason } from "../src/router.js";
 import { isOneShotScreenshot } from "../src/cache-boosters.js";
 import { filterDomText } from "../src/dom-filter.js";
 import { checkHistoryLoop, checkResponseLoop } from "../src/loop-guard.js";
@@ -39,6 +45,33 @@ describe("image headers", () => {
 
   it("answers null for anything else", () => {
     for (const data of ["", "AAAA", Buffer.from("GIF89a-not-read").toString("base64"), png(0, 10), undefined, 7]) assert.equal(imageDimensions(data), null);
+  });
+
+  it("survives every truncation and corrupt headers", () => {
+    const size = { width: 1920, height: 1080 };
+    for (const data of [png(1920, 1080), jpeg(1920, 1080, 0, 100), webp(1920, 1080, "VP8 "), webp(1920, 1080, "VP8L"), webp(1920, 1080, "VP8X")]) {
+      const raw = Buffer.from(data, "base64");
+      for (let length = 0; length < raw.length; length += 1) {
+        const found = imageDimensions(raw.subarray(0, length).toString("base64"));
+        if (found) assert.deepEqual(found, size, `${length} bytes`);
+      }
+    }
+    const broken = (data, at) => {
+      const raw = Buffer.from(data, "base64");
+      raw[at] ^= 0xff;
+      return raw.toString("base64");
+    };
+    assert.equal(imageDimensions(broken(webp(1920, 1080, "VP8 "), 23)), null);
+    assert.equal(imageDimensions(broken(webp(1920, 1080, "VP8L"), 20)), null);
+    assert.equal(imageDimensions(png(0xffffffff, 0xffffffff)), null);
+    // Zero-length segments and endless fill bytes must still end.
+    assert.equal(imageDimensions(Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.from("ffe00000".repeat(500), "hex")]).toString("base64")), null);
+    assert.equal(imageDimensions(Buffer.concat([Buffer.from([0xff, 0xd8]), Buffer.alloc(100_000, 0xff)]).toString("base64")), null);
+  });
+
+  it("never estimates zero tokens for a sliver", () => {
+    assert.ok(anthropicImageTokens(65535, 1, "claude-opus-5-6") > 0);
+    assert.ok(openaiImageTokens(65535, 1, "low") > 0);
   });
 });
 
@@ -277,6 +310,57 @@ describe("Anthropic screen tools on API keys", () => {
   });
 });
 
+describe("Anthropic screen tools: loops and budget", () => {
+  const press = (ids, name = "key") => ids.map((id) => ({ type: "tool_use", id, name, toolset_name: "computer", input: { text: "Tab" } }));
+  const ok = (ids) => ids.map((id) => ({ type: "tool_result", tool_use_id: id, toolset_name: "computer", content: [{ type: "text", text: "OK" }] }));
+  const turn = (...ids) => [{ role: "assistant", content: press(ids) }, { role: "user", content: ok(ids) }];
+
+  it("takes one batch of repeated keys as one step, and repeated batches as a loop", () => {
+    const start = { role: "user", content: "go" };
+    assert.equal(confirmedLoop([start, ...turn("a", "b", "c", "d")], {}).blocked, false);
+    assert.equal(confirmedLoop([start, ...turn("a", "b"), ...turn("c", "d")], {}).blocked, false);
+    assert.equal(confirmedLoop([start, ...turn("a", "b"), ...turn("c", "d"), ...turn("e", "f")], {}).blocked, true);
+  });
+
+  it("keeps every other byte when a screenshot is replaced", async () => {
+    const turns = toolsetTurns().slice(0, 2).map((item) => {
+      const body = JSON.parse(item.body);
+      for (const message of body.messages) for (const block of Array.isArray(message.content) ? message.content : []) if (block.type === "tool_result") block.content[0].source.data = png(1280, 800, 9);
+      return { ...item, body: JSON.stringify(body).replace('"input":{}', '"input":{"n":12345678901234567890}') };
+    });
+    const { results } = await runSession(turns, { sub: false, native: true, settings: { computerUse: { dedupScreenshots: true } } });
+    assert.match(results[1].sent.body, /unchanged screenshot, same as turn 1/);
+    assert.match(results[1].sent.body, /"n":12345678901234567890/);
+  });
+
+  it("checks the spend caps even while the provider is cooling down", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-p4-audit-"));
+    process.env.P4_AUDIT_KEY = "k";
+    setStatePath(path.join(dir, "state.json"));
+    resetMemoryForTests();
+    try {
+      const provider = { id: "claude", dialect: "anthropic", model: "claude-sonnet-5-6", apiKeyEnv: "P4_AUDIT_KEY", inputCostPer1M: 2, outputCostPer1M: 10 };
+      const state = loadState();
+      setCooldown(state, "claude", Date.now() + 60_000, 0);
+      const ctx = { config: { settings: DEFAULT_SETTINGS, runtime: {}, providers: [provider] }, profile: { dailyBudgetUsd: 0, requireVision: true }, profileName: "auto", agent: "default", state, now: Date.now(), headers: {}, estimatedTokens: 10, routingMode: "free-first" };
+      assert.notEqual(skipReason(provider, ctx), "budget");
+      assert.equal(skipReason(provider, { ...ctx, moneyOnly: true }), "budget");
+    } finally {
+      delete process.env.P4_AUDIT_KEY;
+      flushStateSync();
+      setStatePath(null);
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it("stops an identical screen on a routed Chat Completions loop with dedup on", async () => {
+    const { chatLoop } = await import("../bench/phase4.js");
+    const { results } = await runSession(chatLoop(3), { sub: false, path: "/v1/chat/completions", settings: { computerUse: { dedupScreenshots: true } } });
+    assert.match(results[2].response.text, /BLOCKED: Loop detected/);
+    assert.equal(results[2].sent, null);
+  });
+});
+
 describe("loop guard on screen tools", () => {
   const history = (name, results) => results.flatMap((content, i) => [
     { role: "assistant", tool_calls: [{ id: `c${i}`, function: { name, arguments: "{}" } }] },
@@ -317,8 +401,22 @@ describe("cache marker for one-shot screenshot requests", () => {
     }
   });
 
-  it("goes on the system block, with the request's end left unmarked", async () => {
+  it("is not added by default, so a one-off call never pays for a cache write", async () => {
+    assert.equal(normalizeCacheBoosters({}).oneShotScreenshotCache, false);
     const { results } = await runSession(freefallTurns(), { sub: false });
+    for (const r of results) assert.doesNotMatch(r.sent.body, /cache_control/);
+  });
+
+  it("still marks a conversation that goes past its first turn", async () => {
+    const [turn] = freefallTurns();
+    const body = JSON.parse(turn.body);
+    body.messages.push({ role: "assistant", content: "ok" }, { role: "user", content: "next" });
+    const { results } = await runSession([{ ...turn, body: JSON.stringify(body) }], { sub: false });
+    assert.match(results[0].sent.body, /cache_control/);
+  });
+
+  it("goes on the system block when switched on, with the request's end left unmarked", async () => {
+    const { results } = await runSession(freefallTurns(), { sub: false, settings: { cacheBoosters: { oneShotScreenshotCache: true } } });
     for (const r of results) {
       const sent = JSON.parse(r.sent.body);
       assert.equal(sent.cache_control, undefined);

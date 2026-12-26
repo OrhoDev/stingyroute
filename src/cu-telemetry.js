@@ -15,6 +15,8 @@ const HIGH_TIER = { edge: 2576, tokens: 4784 };
 const STANDARD_TIER = { edge: 1568, tokens: 1568 };
 const OPENAI_MAX_PATCHES = 30000;
 const HEADER_BYTES = 64 * 1024;
+// The largest side a provider takes. A header that claims more is damaged.
+const MAX_SIDE = 65535;
 
 const sessions = new Map();
 
@@ -55,8 +57,9 @@ function jpegSize(buf) {
 function webpSize(buf) {
   if (buf.length < 30 || buf.toString("latin1", 0, 4) !== "RIFF" || buf.toString("latin1", 8, 12) !== "WEBP") return null;
   const chunk = buf.toString("latin1", 12, 16);
-  if (chunk === "VP8 ") return { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
+  if (chunk === "VP8 ") return buf.readUIntBE(23, 3) !== 0x9d012a ? null : { width: buf.readUInt16LE(26) & 0x3fff, height: buf.readUInt16LE(28) & 0x3fff };
   if (chunk === "VP8L") {
+    if (buf[20] !== 0x2f) return null;
     const bits = buf.readUInt32LE(21);
     return { width: (bits & 0x3fff) + 1, height: ((bits >>> 14) & 0x3fff) + 1 };
   }
@@ -66,7 +69,7 @@ function webpSize(buf) {
 
 const sizeOf = (buf) => {
   const size = pngSize(buf) || jpegSize(buf) || webpSize(buf);
-  return size && size.width > 0 && size.height > 0 ? size : null;
+  return size && size.width > 0 && size.height > 0 && size.width <= MAX_SIDE && size.height <= MAX_SIDE ? size : null;
 };
 
 // Width and height from the file header of base64 PNG, JPEG or WebP data, or null. No pixels are decoded.
@@ -74,8 +77,8 @@ export function imageDimensions(base64) {
   if (typeof base64 !== "string") return null;
   const head = Math.ceil(HEADER_BYTES / 3) * 4;
   const size = sizeOf(Buffer.from(base64.slice(0, head), "base64"));
-  if (size || base64.length <= head) return size;
-  // A JPEG with large metadata puts its size marker further in.
+  // Only a JPEG can have its size further in, behind large metadata.
+  if (size || base64.length <= head || !base64.startsWith("/9j/")) return size;
   return sizeOf(Buffer.from(base64, "base64"));
 }
 
@@ -94,12 +97,13 @@ const patches = (width, height, size) => Math.ceil(width / size) * Math.ceil(hei
 // Shrinks (never enlarges) until both the long edge and the patch count fit.
 function fit(width, height, patch, maxEdge, maxPatches) {
   let scale = Math.min(1, maxEdge / Math.max(width, height));
-  let w = Math.round(width * scale);
-  let h = Math.round(height * scale);
+  const scaled = (side) => Math.max(1, Math.round(side * scale));
+  let w = scaled(width);
+  let h = scaled(height);
   while (patches(w, h, patch) > maxPatches && scale > 0.01) {
     scale *= 0.995;
-    w = Math.round(width * scale);
-    h = Math.round(height * scale);
+    w = scaled(width);
+    h = scaled(height);
   }
   return patches(w, h, patch);
 }
@@ -314,7 +318,7 @@ function adviseCache(row, headers, body, upstream) {
   const next = {
     system: "StingyRoute added a breakpoint to the system prompt on the request it sent upstream.",
     request: "The request StingyRoute sent upstream carried a cache marker for its end only. With a new screenshot every turn that can pay cache writes and read nothing, so mark the system block itself.",
-  }[upstreamMarker] || "If the prompt is long enough for Anthropic's minimum cacheable length, adding cache_control to it would turn repeats into cache reads. A cache write costs more than plain input, so measure it. StingyRoute has not changed the request.";
+  }[upstreamMarker] || "If the prompt is long enough for Anthropic's minimum cacheable length, adding cache_control to it would turn repeats into cache reads. A cache write costs more than plain input, so measure it. StingyRoute has not changed the request. settings.cacheBoosters.oneShotScreenshotCache makes it add the marker.";
   row.cacheAdvice = {
     requests: seen,
     systemTokens: tokens,

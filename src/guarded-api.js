@@ -1,5 +1,6 @@
-// API-key /v1/messages requests that must stay native (auto mode, and Anthropic's own computer and browser tools): the client's bytes go to Anthropic with the configured
-// Anthropic key, and the response comes back untouched. No routing, translation, trimming or ledger.
+// API-key /v1/messages requests that must stay native (auto mode, and Anthropic's own computer and browser tools):
+// the client's bytes go to Anthropic with the configured Anthropic key, and the response comes back untouched. No
+// routing, translation, trimming or ledger.
 import { resolveApiKey } from "./config.js";
 import { leaseCredential, sessionKeyFor, warmWindowMs } from "./credential-pool.js";
 import { conversationKey } from "./cache-boosters.js";
@@ -72,8 +73,8 @@ export async function handleGuardedApi(req, res, config, { raw, parsed, reason, 
   const routingMode = effectiveRoutingMode(config, profile, headers);
   const estimatedTokens = estimateInputTokens(parsed, 1);
   // Only the money rules apply here. A cooldown or rate limit is Anthropic's to report.
-  const stop = skipReason({ ...provider, rpmLimit: null, tpmLimit: null, rpdLimit: null, tpdLimit: null, maxBodyBytes: null }, {
-    config, profile, profileName, agent, state, now: Date.now(), headers, estimatedTokens, routingMode,
+  const stop = skipReason(provider, {
+    moneyOnly: true, config, profile, profileName, agent, state, now: Date.now(), headers, estimatedTokens, routingMode,
     freeOnly: routingMode === "free-only" || Boolean(config.runtime?.freeOnly) || headerHasFlag(headers, "x-stingy-free-only"),
   });
   if (stop === "budget" && budgetOnlyHeld(state, config, profile, profileName, agent, routingMode)) {

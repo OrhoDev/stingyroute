@@ -592,11 +592,16 @@ export function budgetOnlyHeld(state, config, profile, profileName, agent, routi
   return paidRequestInFlight(agent, profileName) && paidSpendToday(state, agent, profileName) < paidBudget(profile, config, routingMode);
 }
 
+// `moneyOnly` leaves out capability, cooldown and rate limits, so none of them can answer before the spend caps do.
 export function skipReason(provider, ctx) {
   if (!provider || provider.enabled === false) return "disabled";
   if (!resolveApiKey(provider)) return "missing-key";
   if ((ctx.routingMode === "free-only" || ctx.freeOnly) && !requestUsesFreeModel(provider, ctx.config)) return "free_only";
   if (ctx.routingMode === "paid-only" && provider.isFree === true) return "paid_only_mode";
+  return (ctx.moneyOnly ? null : capacityReason(provider, ctx)) || moneyReason(provider, ctx);
+}
+
+function capacityReason(provider, ctx) {
   if (ctx.profile.requireVision && !provider.supportsVision) return "vision";
   if (ctx.hasImages && !provider.supportsVision && !sidecarVisionPending(ctx.profile, ctx.headers)) return "vision";
   if (ctx.hasTools && !provider.supportsTools) return "tools";
@@ -612,9 +617,13 @@ export function skipReason(provider, ctx) {
   if (provider.tpmLimit && tpmUsed + ctx.estimatedTokens > provider.tpmLimit) return "tpm";
   if (provider.rpdLimit && bucket.rpd >= provider.rpdLimit) return "rpd";
   if (provider.tpdLimit && bucket.tpd + ctx.estimatedTokens > provider.tpdLimit) return "tpd";
+  return null;
+}
+
+function moneyReason(provider, ctx) {
   if (!requestUsesFreeModel(provider, ctx.config)) {
     const budget = paidBudget(ctx.profile, ctx.config, ctx.routingMode);
-    if (paidSpendToday(state, ctx.agent, ctx.profileName) >= budget || paidRequestInFlight(ctx.agent, ctx.profileName)) return "budget";
+    if (paidSpendToday(ctx.state, ctx.agent, ctx.profileName) >= budget || paidRequestInFlight(ctx.agent, ctx.profileName)) return "budget";
     const cap = ctx.profile.maxRequestCostUsd ?? ctx.config.settings?.maxRequestCostUsd;
     if (cap != null && cap !== "" && worstCaseInputCost(provider, ctx.estimatedTokens, ctx.config) > Number(cap)) return "max-request-cost";
   }
@@ -1250,6 +1259,8 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
   // Sidecar calls are one-shot, so there is no later turn to hit a cache.
   const boost = sidecar ? null : { key: conversationKey(clientBody, headers), settings: config.settings, session: sessionPinFor(clientBody, headers) };
   const boosted = new Set();
+  // A one-shot screenshot request gets no cache marker, from here or from the system split, unless that is switched on.
+  let unmarked = false;
   if (boost) {
     const stable = stabilizeToolOrder(body, boost.key, config.settings);
     if (stable !== body) boosted.add("stabilizeToolOrder");
@@ -1260,12 +1271,14 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     }
     boost.autoCache = inbound === "anthropic" && wantsAutoCache(clientBody, headers, boost.key, config.settings, estimateInputTokens(clientBody));
     boost.oneShot = inbound === "anthropic" && isOneShotScreenshot(clientBody);
+    unmarked = boost.oneShot && !boosterSettings(config.settings).oneShotScreenshotCache;
+    if (unmarked) boost.autoCache = false;
   }
   // The vision sidecar is nobody's conversation: no session pin, dedup or breakpoint.
   const lane = sidecar ? "" : laneKey(clientBody, headers);
   const session = sidecar ? "" : sessionKeyFor(clientBody, headers, conversationKey(clientBody, headers));
   const dedup = !sidecar && lineDedupAllowed(clientBody, lane, config.settings);
-  const splitOn = !sidecar && boosterSettings(config.settings).anthropicSystemSplit;
+  const splitOn = !sidecar && !unmarked && boosterSettings(config.settings).anthropicSystemSplit;
   const split = splitOn ? (payload) => {
     const next = splitSystemCache(payload, { key: lane });
     if (next !== payload) recordCacheBooster(state, "anthropicSystemSplit");

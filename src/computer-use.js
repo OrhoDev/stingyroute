@@ -36,7 +36,7 @@ const LOOK_ACTION = /screenshot|snapshot|zoom/i;
 const CHAIN_MAX = 2000;
 
 const lanes = new Map();
-// Loop state of a `previous_response_id` chain, by the id of the response the next request will name.
+// Loop state of a stored chain, by the id of the response or conversation the next request will name.
 const chains = new Map();
 
 export function resetComputerUse() {
@@ -75,6 +75,8 @@ function readHistory(body, known) {
   const responses = !Array.isArray(body?.messages);
   const list = responses ? body?.input : body.messages;
   const events = [];
+  // `input` as a plain string is a typed message.
+  if (responses && typeof list === "string") events.push({ type: "user" });
   if (!Array.isArray(list)) return { events, list: [], responses };
   const calls = new Map(known);
   let turn = 0;
@@ -380,6 +382,13 @@ function visualStop(reason, headers, body, now) {
   }, now);
 }
 
+// The stored history a Responses request continues, or "". `conversation` is an id or an object holding one.
+export function storedChainKey(body) {
+  if (body?.previous_response_id != null) return String(body.previous_response_id);
+  const id = body?.conversation?.id ?? body?.conversation;
+  return typeof id === "string" && id ? `conversation:${id}` : "";
+}
+
 /**
  * The loop breaker for requests forwarded natively, where a `previous_response_id` request holds only the newest
  * results. Returns null when off, else { stop, remember(responseId, output) }. Nothing in the request is changed.
@@ -387,7 +396,8 @@ function visualStop(reason, headers, body, now) {
 export function checkChainLoop(body, { headers = {}, settings = {}, now = Date.now() } = {}) {
   const threshold = configOf(settings).frameLoopThreshold;
   if (!threshold || !body || typeof body !== "object" || guardedReason(body)) return null;
-  const before = chains.get(body.previous_response_id);
+  const key = storedChainKey(body);
+  const before = chains.get(key);
   const next = loopFrames(readHistory(body, before?.calls).events, before);
   next.frames = next.frames.slice(-threshold);
   const reason = loopReason(next.frames, threshold);
@@ -397,8 +407,11 @@ export function checkChainLoop(body, { headers = {}, settings = {}, now = Date.n
       if (typeof responseId !== "string" || !responseId) return;
       const calls = new Map();
       for (const item of output || []) if (CALL_ITEMS.has(item?.type)) calls.set(item.call_id, responsesCall(item));
-      chains.delete(responseId);
-      chains.set(responseId, { ...next, calls });
+      // A conversation keeps its id from turn to turn, so its state is replaced.
+      for (const id of new Set([responseId, ...(key.startsWith("conversation:") ? [key] : [])])) {
+        chains.delete(id);
+        chains.set(id, { ...next, calls });
+      }
       while (chains.size > CHAIN_MAX) chains.delete(chains.keys().next().value);
     },
   };

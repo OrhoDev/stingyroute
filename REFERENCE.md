@@ -199,8 +199,8 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - A stored chain (`previous_response_id`, `conversation`, `item_reference`) is sent as the client's own bytes; only the model name is changed when the proxy picked it. Nothing is deduplicated, pruned or filtered. Budgets, rate limits and usage metering apply.
 - A translated reply's id means nothing to OpenAI. A loop whose first turn has no computer tool, such as code execution with `exec_js`, needs `nativeResponses: "always"` on the provider, which forwards every Responses request it is first in line for. `nativeResponses: false` turns native forwarding off.
 - Natively forwarded requests get no failover and no `extraBody`, `stripFields` or `maxOutputTokens`. A chain stays on the provider and key that answered it (in memory, 2000 responses).
-- The loop breaker remembers each chain's recent screens by response id. After a restart it starts counting again.
-- A budget estimate of a stored chain sees only the new items, so `maxRequestCostUsd` cannot bound it.
+- The loop breaker remembers each chain's recent screens by response id, or by `conversation` id. After a restart it starts counting again.
+- `maxRequestCostUsd` on a stored chain counts the tokens the chain's last reply reported plus the new items, because OpenAI bills the whole history each turn. After a restart, or on a chain StingyRoute did not start, it sees only the new items until the next reply.
 - StingyRoute answers Freefall and browser-use stops with 402 when their User-Agent, or `x-stingyroute-client`, names them. An unnamed browser-use gets the 429 with `x-should-retry: false`.
 
 ### Thinking, tool call and prose split (`src/output-waste.js`)
@@ -216,7 +216,8 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `stabilizeToolOrder` | `true` | Routed requests: sorts `tools` by name. A `cache_control` marker keeps its position. |
-| `anthropicAutoCache` | `true` | API-key `/v1/messages`, not Claude Code, no `cache_control` anywhere, at least 1,024 estimated tokens: adds top-level `cache_control: {type:"ephemeral"}`. Sent to Anthropic-dialect providers and OpenRouter Claude models only. |
+| `anthropicAutoCache` | `true` | API-key `/v1/messages`, not Claude Code, no `cache_control` anywhere, at least 1,024 estimated tokens: adds top-level `cache_control: {type:"ephemeral"}`. Not on one-shot screenshot requests, see the next row. Sent to Anthropic-dialect providers and OpenRouter Claude models only. |
+| `oneShotScreenshotCache` | `false` | Opt-in for requests with a system prompt, one user message holding an image, and no tools, such as Freefall's planner. On: the marker goes on the system prompt only. Off: neither `anthropicAutoCache` nor `anthropicSystemSplit` marks them, because a cache write costs 1.25 times plain input and a one-off call never reads it back. A chat that opens with a picture looks the same, so its first turn is not cached either. |
 | `openrouterSessionPin` | `true` | OpenRouter requests: adds `session_id` derived from the session and agent ids, or from the conversation when the client names no session. A client's `session_id` or `x-session-id` is sent instead, whatever this flag says. `provider.order` is never added. |
 | `promoteGpt62Instructions` | `true` | `gpt-6.2*`/`gpt-6.3*`: `instructions` goes first. Routed `/v1/responses` already sends it as the first system message. |
 | `promoteGpt62InstructionsPassthrough` | `false` | Opt-in for Codex passthrough (needs the flag above too): moves `instructions` into the first `developer` item of `input`. |

@@ -23,7 +23,7 @@ import { laneKey, noteStall } from "./affinity.js";
 import { confirmedLoop, claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
 import { codexSubRoute, handleCodexSub } from "./passthrough-codex.js";
 import { handleNativeResponses, planNativeResponses } from "./native-responses.js";
-import { observeCompaction, observeSessionLedger } from "./passthrough-common.js";
+import { observeCompaction, observeSessionLedger, spliceJson } from "./passthrough-common.js";
 import { injectLedger, ledgerSnapshot } from "./ledger.js";
 import { redactLogText } from "./redact.js";
 import { fleetRows, prefixTax } from "./fleet.js";
@@ -516,9 +516,9 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   // is answered here too.
   if (livelock.blocked) return sendBlocked(res, responseModel || openaiBody.model, livelock.message, { anthropic, stream });
   let loopMessages = openaiBody.messages;
-  if (anthropic && parsed !== asSent) {
+  if (parsed !== asSent) {
     try {
-      loopMessages = anthropicRequestToOpenAI(asSent).messages;
+      loopMessages = anthropic ? anthropicRequestToOpenAI(asSent).messages : asSent.messages;
     } catch {
       // The rewritten history is still a fair view.
     }
@@ -687,7 +687,9 @@ async function handleNativeTools(req, res, config, { bytes, parsed, keepWarm }) 
   const seen = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
   const sent = filterArrivals(seen, { headers: req.headers, blobDir: config.runtime.blobSpilloverDir }).body;
   noteUpstreamRequest(sent);
-  return handleGuardedApi(req, res, config, { raw: sent === parsed ? bytes : Buffer.from(JSON.stringify(sent)), parsed, reason: "native_tools", keepWarm });
+  // Only the rewritten results change. Serializing the whole body again would round large integers in earlier turns.
+  const raw = sent === parsed ? bytes : Buffer.from(spliceJson(bytes.toString("utf8"), parsed, sent) ?? JSON.stringify(sent));
+  return handleGuardedApi(req, res, config, { raw, parsed, reason: "native_tools", keepWarm });
 }
 
 async function handleResponses(req, res, config) {
@@ -731,6 +733,7 @@ async function handleResponses(req, res, config) {
   // Stateful and computer use requests go to OpenAI's own Responses API, untranslated.
   const native = planNativeResponses(config, parsed, req.headers);
   if (native) return handleNativeResponses(req, res, config, { plan: native, raw, parsed });
+  const asSent = parsed;
   parsed = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
   parsed = filterArrivals(parsed, { headers: req.headers, blobDir: config.runtime.blobSpilloverDir }).body;
 
@@ -749,7 +752,9 @@ async function handleResponses(req, res, config) {
     sessionId: sessionIdOf(req.headers, parsed),
     client: req.headers["user-agent"],
   });
-  const history = livelock.blocked ? livelock : checkHistoryLoop(openaiBody.messages, config.settings);
+  // As in handleChat, repeats are judged on the results the client sent.
+  const loopMessages = parsed === asSent ? openaiBody.messages : responsesRequestToChat(asSent).messages;
+  const history = livelock.blocked ? livelock : checkHistoryLoop(loopMessages, config.settings);
   if (history.blocked) {
     if (!livelock.blocked) {
       noteStall(laneKey(parsed, req.headers));
@@ -794,7 +799,7 @@ async function handleResponses(req, res, config) {
       }
       return json(res, result.status, result.json);
     }
-    const loop = checkResponseLoop(openaiBody.messages, result.json, config.settings);
+    const loop = checkResponseLoop(loopMessages, result.json, config.settings);
     if (loop.blocked) {
       noteStall(laneKey(parsed, req.headers));
       recordLoopBlock(loadState());
@@ -829,7 +834,7 @@ async function handleResponses(req, res, config) {
   const usage = parseUsage(assembled.usage || {});
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
-  const loop = checkResponseLoop(openaiBody.messages, assembled, config.settings);
+  const loop = checkResponseLoop(loopMessages, assembled, config.settings);
   if (loop.blocked) {
     noteStall(laneKey(parsed, req.headers));
     recordLoopBlock(loadState());

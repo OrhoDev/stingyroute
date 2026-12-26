@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { createProxyServer } from "../src/server.js";
 import { setStatePath, flushStateSync, resetMemoryForTests, loadState } from "../src/state.js";
-import { DEFAULT_SETTINGS } from "../src/config.js";
+import { DEFAULT_SETTINGS, validateConfig } from "../src/config.js";
 import { applyComputerUse, checkVisualLoop, resetComputerUse } from "../src/computer-use.js";
 import { resetAgentGuard } from "../src/agent-guard.js";
 import { planNativeResponses } from "../src/native-responses.js";
@@ -119,6 +119,15 @@ describe("native /v1/responses forwarding", () => {
     assert.equal(fs.existsSync(blobDir), false);
   });
 
+  it("bills cache writes once", async () => {
+    await start();
+    reply = () => ({ json: { ...response("resp_w", []), usage: { input_tokens: 1000, input_tokens_details: { cached_tokens: 400, cache_write_tokens: 500 }, output_tokens: 100 } } });
+    await send({ model: "gpt-test", previous_response_id: "resp_abc", input: "go on" });
+    const { totals } = loadState();
+    assert.equal(totals.totalPromptTokens, 1000);
+    assert.ok(Math.abs(totals.paidSpendUsd - (100 * 2 + 400 * 0.2 + 500 * 2.5 + 100 * 10) / 1e6) < 1e-12);
+  });
+
   it("changes only the model name when the proxy picked the model", async () => {
     await start();
     const raw = `{"model":"auto", "previous_response_id":"resp_abc","input":"go on"}`;
@@ -195,6 +204,42 @@ describe("native /v1/responses forwarding", () => {
   });
 });
 
+describe("maxRequestCostUsd on a stored chain", () => {
+  // Every reply reports 1,000 input tokens and 100 output tokens, at $2 per million input.
+  const settings = { maxRequestCostUsd: 0.0015 };
+
+  it("counts the history the upstream bills again", async () => {
+    await start({ settings });
+    assert.equal((await send({ model: "gpt-test", tools, input: "go" })).status, 200);
+    const stopped = await send({ model: "gpt-test", tools, previous_response_id: "resp_1", input: "next" });
+    assert.equal(stopped.status, 429);
+    assert.match(stopped.text, /max_request_cost_exceeded/);
+    assert.equal(stopped.headers["x-should-retry"], "false");
+    assert.equal(seen.length, 1);
+    assert.equal((await send({ model: "gpt-test", tools, previous_response_id: "resp_unknown", input: "next" })).status, 200);
+  });
+
+  it("follows a conversation by its id, and leaves reasoning out", async () => {
+    await start({ settings: { maxRequestCostUsd: 0.0022 } });
+    reply = (n) => ({ json: { ...response(`resp_${n}`, []), usage: { input_tokens: 1000, output_tokens: 900, output_tokens_details: { reasoning_tokens: 880 } } } });
+    const body = { model: "gpt-test", conversation: { id: "conv_1" }, input: "hi" };
+    assert.deepEqual([(await send(body)).status, (await send(body)).status], [200, 200]);
+    reply = (n) => ({ json: { ...response(`resp_${n}`, []), usage: { input_tokens: 1000, output_tokens: 900 } } });
+    assert.deepEqual([(await send(body)).status, (await send({ ...body, conversation: "conv_1" })).status], [200, 429]);
+  });
+});
+
+describe("nativeResponses setting", () => {
+  it("accepts only true, false and always", () => {
+    const raw = (nativeResponses) => ({
+      settings: {}, profiles: { auto: { waterfall: ["oa"] } },
+      providers: [{ id: "oa", dialect: "openai", baseUrl: "https://api.openai.com/v1", model: "gpt-test", apiKeyEnv: "OPENAI_API_KEY", inputCostPer1M: 2, outputCostPer1M: 10, nativeResponses }],
+    });
+    for (const value of [true, false, "always", undefined]) assert.equal(validateConfig(raw(value)).providers[0].nativeResponses, value);
+    for (const value of ["false", "true", 1]) assert.throws(() => validateConfig(raw(value)), /nativeResponses must be/);
+  });
+});
+
 describe("loop breaker across a previous_response_id chain", () => {
   const settings = { computerUse: { frameLoopThreshold: 3 } };
 
@@ -233,6 +278,22 @@ describe("loop breaker across a previous_response_id chain", () => {
     const call = (n) => ({ type: "function_call", call_id: `c${n}`, name: "exec_js", arguments: "{}" });
     const answer = (n, frame) => ({ type: "function_call_output", call_id: `c${n}`, output: [{ type: "input_image", image_url: png(frame) }] });
     assert.deepEqual(await drive(["a", "a", "a"], call, answer), [200, 200, 200, 429]);
+  });
+
+  it("starts over after a message sent as a plain string", async () => {
+    await start({ settings });
+    assert.deepEqual(await drive(["a", "a"]), [200, 200, 200]);
+    assert.equal((await send({ model: "gpt-test", tools, previous_response_id: "resp_3", input: "try the other button" })).status, 200);
+    assert.equal((await send({ model: "gpt-test", tools, previous_response_id: "resp_4", input: [screenshot("c4", "a")] })).status, 200);
+  });
+
+  it("follows a conversation object, which has no previous_response_id", async () => {
+    await start({ settings });
+    reply = (n) => ({ json: response(`resp_${n}`, [computerCall(`c${n}`, "click")]) });
+    const statuses = [];
+    for (let i = 0; i < 3; i += 1) statuses.push((await send({ model: "gpt-test", tools, conversation: "conv_loop", input: [screenshot(`c${i}`, "a")] })).status);
+    assert.deepEqual(statuses, [200, 200, 429]);
+    assert.equal((await send({ model: "gpt-test", tools, conversation: "conv_other", input: [screenshot("c9", "a")] })).status, 200);
   });
 
   it("starts over when the screen changes or the user says something", async () => {
