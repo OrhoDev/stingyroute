@@ -172,6 +172,23 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - Held in memory (500 lanes, 200 sessions, 50 stops), so a restart clears it. `/api/stats` reports `agentGuard.stops`.
 - A final upstream 429 or 529 on the routed API keeps the provider's status, body, `retry-after` and `x-should-retry`.
 
+### Computer use and browser loops (`settings.computerUse`, `src/computer-use.js`)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `dedupScreenshots` | `false` | A screenshot identical (SHA-256) to the one before it becomes `[unchanged screenshot, same as turn N, blob:<id>]`. |
+| `keepScreenshots` | `null` | Keep the last K distinct screenshots. Older ones become `[old screenshot pruned, turn N, blob:<id>]`, decided only when the cache is cold or the history was just compacted. |
+| `coldAfterMs` | `null` | Idle time that counts as cold. `null`: 5m for Claude on the Messages API (1h with a 1h TTL), 1h otherwise, 24h with `prompt_cache_retention: "24h"`, longer with keep-warm on, plus 1m. |
+| `filterDom` | `false` | Drops unnamed wrappers and repeated lines from accessibility trees, and scripts, styles, SVG and comments from HTML. The raw text goes to a blob, named by the spill marker. |
+| `frameLoopThreshold` | `0` | This many identical screenshots in a row, or clicks and scrolls ping-ponging between two screens (4 or more), get HTTP 429 with `x-should-retry: false`. |
+
+- Applies to all API-key routes and both subscription passthroughs, only to results of tools whose name says computer, browser, screenshot, playwright, puppeteer, chrome or devtools. Other images still go to the vision sidecar.
+- Only inline base64 screenshots are compared. A Responses `computer_call_output` is never rewritten, though it counts for the loop breaker. Screenshots sent in user messages are not covered.
+- Requests with `safeguards` or `fallback_check` are never touched or stopped. A conversation that has sent `safeguards` is not rewritten afterwards. Auto mode sends `safeguards`, so these settings do nothing there.
+- `dedupScreenshots` and `filterDom` are fixed per conversation (in memory, 500 lanes). After a restart the same rewrites are rebuilt from the history, but pruned screenshots are sent in full again, which misses the cache once.
+- The loop stop is read from the history, so a new user message clears it. Waiting on an unchanged screen counts, so use a threshold of at least 5.
+- A screenshot blob holds the image as a data URL. Recovering text needs `stingyroute mcp` (`read_blob`). Screenshots share the blob store limits (200 files, 50 MB) with other spills.
+
 ### Thinking, tool call and prose split (`src/output-waste.js`)
 
 - `output` in `/health` and `/api/stats` carries `thinkingTokens`, `toolCallTokens`, `proseTokens` and `overThinking` on `totals` (kept in `state.json`) and on the rows of `sessions` (session and agent lane), `bySession` and `models` (in memory, 50 each). `overThinkingTurns` lists the last 20 flagged turns.

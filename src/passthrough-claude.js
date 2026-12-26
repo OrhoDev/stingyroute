@@ -17,6 +17,7 @@ import { createSplitMeter } from "./output-waste.js";
 import { carriesSafeguards, guardedReason, hasSafeguardResults, isFallbackCheck } from "./auto-mode.js";
 import { admitAgent, laneFor, overAgentBudget, sendStop } from "./agent-guard.js";
 import { autoOffloadActive } from "./pace.js";
+import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
 
 const ANTHROPIC_ORIGIN = "https://api.anthropic.com";
@@ -307,6 +308,8 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
     if (classifier) recordFallbackCheck(loadState());
     const stop = admitAgent(agentLane, { body: parsed, settings: config.settings, res, classifier });
     if (stop) return sendStop(res, stop, "anthropic");
+    const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
+    if (looping) return sendStop(res, looping, "anthropic");
   }
   // The client's own safety check goes out as it came: no guard may answer it and nothing may be added to it.
   if (classifier) {
@@ -339,7 +342,8 @@ export async function handleClaudeSub(req, res, config, route, { readBodyBytes, 
       res.end(payload);
       return;
     }
-    const trimmed = trimBody(parsed, req.headers, config);
+    const seen = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime?.blobSpilloverDir || path.join(process.cwd(), "blobs") });
+    const trimmed = trimBody(seen, req.headers, config);
     let { payload, tokensStripped } = trimmedPayload(raw, parsed, trimmed);
     let sent = payload === raw ? parsed : trimmed.body;
     const noted = injectLedger(sent, ledger, { enabled: config.settings?.sessionLedgerInject === true });

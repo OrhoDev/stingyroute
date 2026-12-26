@@ -7,6 +7,7 @@ import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
 import { redactLogText } from "./redact.js";
 import { chargeCurrentLane, noteLaneLoop, resetAgentGuard } from "./agent-guard.js";
 import { resetFleet } from "./fleet.js";
+import { resetComputerUse } from "./computer-use.js";
 import { resetLedger } from "./ledger.js";
 import { emptyOutput, outputStats, recordOutputTurn, resetOutputRows } from "./output-waste.js";
 import { fallbackPrice } from "./pricing.js";
@@ -1250,6 +1251,7 @@ export function resetMemoryForTests() {
   resetCacheBoosterPins();
   resetAffinity();
   resetAgentGuard();
+  resetComputerUse();
   if (timer) {
     clearTimeout(timer);
     timer = null;
