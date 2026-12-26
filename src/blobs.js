@@ -54,6 +54,12 @@ export function pruneBlobs(blobDir, now = Date.now()) {
   return { files: remaining.length, bytes };
 }
 
+// Spill marker with the recovery call spelled out (format documented in REFERENCE.md). It depends only
+// on the id, so the same output keeps the same bytes on every turn.
+export function spillMarker(id) {
+  return `[truncated; blob:${id}; read_blob id=blob:${id} mode=lines start_line=1 end_line=80]`;
+}
+
 export function writeBlob(raw, blobDir) {
   const id = crypto.createHash("sha256").update(String(raw)).digest("hex").slice(0, 16);
   restrictDir(blobDir);

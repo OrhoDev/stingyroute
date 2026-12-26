@@ -8,6 +8,7 @@ import { stdin, stdout, stderr } from "node:process";
 import { loadConfig, stingyHome } from "./config.js";
 import { detectClipKind, optimizeText, redactSecrets } from "./optimizer.js";
 import { writeBlob } from "./blobs.js";
+import { BLOB_MODES, sliceBlob } from "./blob-slice.js";
 import { lookupCachedImage, storeCachedImage, sha256Hex } from "./image-cache.js";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
@@ -717,8 +718,12 @@ export async function readImageCached({ path: filePath, allowPaid = false }, con
   return `${description}\n[cache MISS]`;
 }
 
-export function readBlobSlice({ id, offset = 0, limit = 4000 }, config = loadMcpConfig()) {
-  if (!/^[0-9a-f]{16}$/.test(String(id || ""))) throw new Error("read_blob id must be 16 hex characters");
+const BLOB_HANDLE = /^(?:blob:)?([0-9a-f]{16})$/;
+const BLOB_GONE = "blob not found: unknown or expired handle. Blobs are kept for up to 7 days (200 files, 50 MB); run the original command or read again to get the output.";
+
+export function readBlobSlice(args = {}, config = loadMcpConfig()) {
+  const id = typeof args.id === "string" ? BLOB_HANDLE.exec(args.id)?.[1] : undefined;
+  if (!id) throw new Error("read_blob id must be 16 hex characters, as blob:<id> or <id>");
   const blobDir = path.resolve(config.runtime.blobSpilloverDir || path.join(stingyHome(), "blobs"));
   const file = path.resolve(blobDir, `${id}.txt`);
   const relative = path.relative(blobDir, file);
@@ -727,7 +732,7 @@ export function readBlobSlice({ id, offset = 0, limit = 4000 }, config = loadMcp
   try {
     link = fs.lstatSync(file);
   } catch (err) {
-    if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) throw new Error("blob not found");
+    if (err && (err.code === "ENOENT" || err.code === "ENOTDIR")) throw new Error(BLOB_GONE);
     throw new Error("read_blob path rejected");
   }
   if (link.isSymbolicLink()) throw new Error("read_blob path rejected");
@@ -748,15 +753,12 @@ export function readBlobSlice({ id, offset = 0, limit = 4000 }, config = loadMcp
   try {
     text = fs.readFileSync(fileReal, "utf8");
   } catch (err) {
-    if (err && err.code === "ENOENT") throw new Error("blob not found");
+    if (err && err.code === "ENOENT") throw new Error(BLOB_GONE);
     throw new Error("read_blob path rejected");
   }
   const digest = sha256Hex(text).slice(0, 16);
   if (digest !== id) throw new Error("read_blob path rejected");
-  const start = Math.max(0, Number(offset) || 0);
-  const size = Math.min(20000, Math.max(1, Number(limit) || 4000));
-  const slice = text.slice(start, start + size);
-  return `${slice}\n[showing ${start}..${start + slice.length} of ${text.length} chars]`;
+  return sliceBlob(text, args);
 }
 
 const TOOLS = [
@@ -794,12 +796,23 @@ const TOOLS = [
   },
   {
     name: "read_blob",
-    description: "Read a slice of a spilled StingyRoute blob by id.",
+    description: "Read part of output that StingyRoute spilled to a blob. Modes: lines (numbered line range), search (lines containing a keyword), json_path (one value from a JSON blob), chars (character slice). Replies are capped at about 8000 chars and give the next cursor.",
     inputSchema: {
       type: "object",
-      properties: { id: { type: "string" }, offset: { type: "number" }, limit: { type: "number" } },
+      properties: {
+        id: { type: "string", description: "Handle from the marker, blob:<id> or the 16-hex id" },
+        mode: { type: "string", enum: BLOB_MODES, description: "Inferred from the other arguments when omitted" },
+        start_line: { type: "integer", description: "lines, search: first line, from 1" },
+        end_line: { type: "integer", description: "lines, search: last line, inclusive" },
+        offset: { type: "integer", description: "chars, json_path: first character, from 0" },
+        limit: { type: "integer", description: "chars, json_path: characters, default 4000, max 8000" },
+        json_path: { type: "string", description: "Dotted keys and indexes, e.g. results[0].name" },
+        query: { type: "string", description: "search: plain text, case-insensitive" },
+        max_matches: { type: "integer", description: "search: default 50, max 200" },
+      },
       required: ["id"],
     },
+    annotations: { readOnlyHint: true },
   },
   {
     name: "review_local",
