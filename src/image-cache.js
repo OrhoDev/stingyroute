@@ -5,6 +5,7 @@ import { stingyHome, ensureHome, atomicWriteJson, restrictDir } from "./config.j
 import { redactSecrets } from "./redact.js";
 
 const DATA_IMAGE_RE = /^data:image\/[a-zA-Z0-9.+-]+;base64,([A-Za-z0-9+/=\s]+)$/i;
+export const IMAGE_TOKEN_ESTIMATE = 800;
 const DESCRIBE_PROMPT =
   "Describe this image tersely and factually for an AI agent: layout, visible text, buttons/labels, error messages, numbers, and state. No filler.";
 const IMAGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
@@ -449,14 +450,13 @@ export async function applyVisionOffload(body, options = {}) {
     const key = imageCacheKey(slot.source);
     if (!key) continue;
     if (!isInlineImageSource(slot.source)) continue;
-    const originalTokens = estimateTokensFromText(typeof slot.part === "string" ? slot.part : JSON.stringify(slot.part));
     try {
       const cached = lookupCachedImage(key, maxEntries);
       if (cached?.description) {
         const text = replacementText(key, redactSecrets(cached.description));
         replaceSlot(messages, slot, text);
         stats.imageCacheHits += 1;
-        stats.imageTokensSavedEst += Math.max(0, originalTokens - estimateTokensFromText(text));
+        stats.imageTokensSavedEst += Math.max(0, IMAGE_TOKEN_ESTIMATE - estimateTokensFromText(text));
         continue;
       }
       if (typeof options.sidecar !== "function") continue;
@@ -475,7 +475,7 @@ export async function applyVisionOffload(body, options = {}) {
       );
       const text = replacementText(key, redactSecrets(described.description));
       replaceSlot(messages, slot, text);
-      stats.imageTokensSavedEst += Math.max(0, originalTokens - estimateTokensFromText(text));
+      stats.imageTokensSavedEst += Math.max(0, IMAGE_TOKEN_ESTIMATE - estimateTokensFromText(text));
     } catch {
       // Keep the original image block if the sidecar fails or times out.
     }

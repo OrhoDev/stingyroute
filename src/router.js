@@ -519,7 +519,10 @@ export function computeShadow(runtime, rawTokens, outputTokens) {
 }
 
 // What this request would have cost without StingyRoute, at the price of the model the client asked for.
-function requestShadow(config, model, rawTokens, billed) {
+// Savings are counted on billed tokens, so the bill without StingyRoute is never priced on fewer than those plus what was stripped.
+function requestShadow(config, model, rawEstimate, billed, optimized) {
+  const stripped = Math.max(0, (optimized.rawTokens || 0) - (optimized.forwardedTokens || 0));
+  const rawTokens = Math.max(rawEstimate || 0, (billed.promptTokens || 0) + stripped);
   return shadowFor({
     runtime: config.runtime, providers: config.providers, model, rawTokens, promptTokens: billed.promptTokens,
     cacheReadTokens: billed.cached, cacheWriteTokens: billed.cacheWrite, outputTokens: billed.completion,
@@ -1358,7 +1361,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const billed = billedUsageParts(usage);
       if (billed.promptTokens) updateCalibration(state, provider.id, estimated, billed.promptTokens);
       const resolved = resolveCost(provider, usage, config);
-      const shadow = requestShadow(config, requestedModel, rawEstimate, billed);
+      const shadow = requestShadow(config, requestedModel, rawEstimate, billed, optimized);
       recordCompletion(state, {
         isFree: requestUsesFreeModel(provider, config),
         cachedTokens: usage.cached,
@@ -1691,7 +1694,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const resolved = resolveCost(provider, usage, config);
       const costUsd = resolved.costUsd;
       const costSource = resolved.costSource;
-      const shadow = requestShadow(config, requestedModel, rawEstimate, billed);
+      const shadow = requestShadow(config, requestedModel, rawEstimate, billed, optimized);
       const shadowUsd = shadow.usd;
       const priced = pricingProvider(provider, config);
       const roi = cacheRoi(priced, usage);
@@ -1911,7 +1914,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   const resolved = resolveCost(result.provider, parsed, config);
   const costUsd = resolved.costUsd;
   const costSource = resolved.costSource;
-  const shadow = requestShadow(config, result.requestedModel, result.rawEstimate, billed);
+  const shadow = requestShadow(config, result.requestedModel, result.rawEstimate, billed, result.optimized);
   const shadowUsd = shadow.usd;
   const priced = pricingProvider(result.provider, config);
   const roi = cacheRoi(priced, parsed);

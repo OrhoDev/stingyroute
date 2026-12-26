@@ -181,16 +181,18 @@ function strippedUsd(tokens, price, parts) {
 // Free-tier and offloaded turns are compared with it (or the fallback); other turns only count what was stripped.
 export function routedSavings({ rawTokens, forwardedTokens, completionTokens, costUsd, isFree, offloaded, switched, baseline, served, fallback, parts }) {
   const stripped = Math.max(0, (rawTokens || 0) - (forwardedTokens || 0));
+  // The provider's billed prompt size beats our estimate of what was forwarded.
+  const sent = parts?.promptTokens || forwardedTokens || 0;
   // With the provider's cache split, a known baseline is not charged full input for tokens it would have read from cache.
   const atBaseline = (price) => usd(completionTokens, price.output)
-    + (parts && price.cacheRead !== undefined && price.write !== undefined ? inputAt(price, forwardedTokens || 0, parts) : usd(forwardedTokens, price.input));
+    + (parts && price.cacheRead !== undefined && price.write !== undefined ? inputAt(price, sent, parts) : usd(sent, price.input));
   const cheaper = Boolean(switched && baseline && (costUsd || 0) < atBaseline(baseline));
   const moved = Boolean(isFree || offloaded || cheaper);
   const price = moved ? baseline || fallback : served;
   return {
     strippedSavedUsd: strippedUsd(stripped, price, parts),
     strippedPricedTokens: stripped,
-    offloadedTokens: moved ? forwardedTokens || 0 : 0,
+    offloadedTokens: moved ? sent : 0,
     // Negative when a paid offload target cost more than the baseline.
     offloadedSavedUsd: moved ? atBaseline(price) - (costUsd || 0) : 0,
   };

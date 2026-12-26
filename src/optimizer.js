@@ -2,7 +2,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { redactSecrets } from "./redact.js";
 import { touchStaticPrefix, markStaticPrefixEnabled } from "./state.js";
-import { applyVisionOffload } from "./image-cache.js";
+import { applyVisionOffload, IMAGE_TOKEN_ESTIMATE } from "./image-cache.js";
 import { shouldRunMemorySweep, sweepWorkingMemory } from "./memory-sweep.js";
 import { writeBlob } from "./blobs.js";
 import { isFileReadCall } from "./loop-guard.js";
@@ -57,6 +57,26 @@ export function sortKeysDeep(value) {
 
 export function estimateTokensFromText(text) {
   return Math.ceil(String(text || "").length / 3);
+}
+
+const DATA_IMAGE_URL = /^data:image\/[a-z0-9+.-]+(?:;[^;,]*)*;base64,/i;
+const isImageMime = (mime) => /^image\//i.test(String(mime || ""));
+
+// The size of a request as text. Base64 image bytes are not text, so each inline image counts as a fixed amount.
+export function estimateTokensFromBody(body) {
+  let images = 0;
+  const placeholder = () => {
+    images += 1;
+    return "[image]";
+  };
+  const text = JSON.stringify(body, (key, value) => {
+    if (typeof value === "string") return DATA_IMAGE_URL.test(value) ? placeholder() : value;
+    if (!value || typeof value !== "object") return value;
+    // Anthropic `source`, then Gemini `inlineData`.
+    const inline = value.type === "base64" ? isImageMime(value.media_type) : (key === "inlineData" || key === "inline_data") && isImageMime(value.mimeType || value.mime_type);
+    return inline && typeof value.data === "string" ? { ...value, data: placeholder() } : value;
+  });
+  return estimateTokensFromText(text) + images * IMAGE_TOKEN_ESTIMATE;
 }
 
 function contentToText(content) {
@@ -673,7 +693,7 @@ function stripCacheControl(value) {
 }
 
 function promptTokenEstimate(body) {
-  return estimateTokensFromText(JSON.stringify({ messages: body.messages, tools: body.tools, system: body.system }));
+  return estimateTokensFromBody({ messages: body.messages, tools: body.tools, system: body.system });
 }
 
 export const OUTPUT_STYLE_LINES = {
@@ -1193,8 +1213,8 @@ function trimNativeContent(content, fn) {
 }
 
 function nativeResult(input, body) {
-  const rawTokens = estimateTokensFromText(JSON.stringify(input));
-  const forwardedTokens = body === input ? rawTokens : estimateTokensFromText(JSON.stringify(body));
+  const rawTokens = estimateTokensFromBody(input);
+  const forwardedTokens = body === input ? rawTokens : estimateTokensFromBody(body);
   return { body, rawTokens, forwardedTokens, tokensStripped: Math.max(0, rawTokens - forwardedTokens) };
 }
 
