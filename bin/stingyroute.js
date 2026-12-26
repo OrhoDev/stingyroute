@@ -22,6 +22,7 @@ import { loadState, flushStateSync, cacheMetrics, acquireStateLock, releaseState
 import { listenProxy } from "../src/server.js";
 import { findCloudflared, startTunnel, stopTunnel, cloudflaredInstallHelp } from "../src/tunnel.js";
 import { runDoctor } from "../src/doctor.js";
+import { runtimeSnippets } from "../src/runtime-setup.js";
 import { runSync } from "../src/sync.js";
 import { runAddWizard, runModelsCommand } from "../src/add-provider.js";
 import { runCleanMemory } from "../src/clean-memory.js";
@@ -78,6 +79,8 @@ Usage:
   stingyroute init
   stingyroute setup claude-sub [--local]    Use your Claude Pro/Max plan through StingyRoute
   stingyroute setup codex-sub [--local]     Use your ChatGPT Plus/Pro plan through StingyRoute
+  stingyroute setup <runtime>               Print the config for opencode, opencode-v1, gemini-cli, cline,
+                                            openclaw, openhands, goose, pi or aider
   stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]
   stingyroute [--port 8787] [--local] claude [args...]
   stingyroute [--port 8787] [--local] codex [args...]
@@ -225,7 +228,9 @@ function codexSubInstructions(origin) {
 export function cmdSetup(args) {
   const target = args._[1];
   const kind = { "claude-sub": "claude", "codex-sub": "codex" }[target];
-  if (!kind) throw new Error("Usage: stingyroute setup <claude-sub|codex-sub>");
+  const snippets = runtimeSnippets(`http://127.0.0.1:${Number(process.env.PORT) || 8787}`);
+  if (Object.hasOwn(snippets, target || "")) return console.log(snippets[target].join("\n"));
+  if (!kind) throw new Error(`Usage: stingyroute setup <claude-sub|codex-sub|${Object.keys(snippets).join("|")}>`);
   // Read the shell's own variables before .env adds StingyRoute's provider keys to this process.
   const shellConflicts = CLAUDE_SUB_CONFLICTS.filter((name) => process.env[name]);
   loadDotEnv(process.cwd(), Boolean(args.local));

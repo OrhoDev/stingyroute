@@ -4,6 +4,7 @@ import crypto from "node:crypto";
 import { buildPrefixAnatomy } from "./prefix-diet.js";
 import { fallbackPrice, priceFor } from "./pricing.js";
 import { redactLogText } from "./redact.js";
+import { runtimeLane } from "./runtimes.js";
 
 export const FLEET_MAX = 50;
 // The default prompt cache TTL. An agent seen within it is counted as running now.
@@ -32,6 +33,11 @@ function firstUserHash(history) {
 
 // Claude Code identifies sessions and agents by header. Other clients are grouped by conversation.
 export function fleetIdentity(headers, body) {
+  const lane = runtimeLane(headers);
+  if (lane) {
+    const child = lane.agent !== "main";
+    return { client: lane.client, session: clean(lane.session), agentId: child ? clean(lane.agent) : "", parentAgentId: clean(lane.parent), requestClass: "", agentType: "" };
+  }
   const agentId = header(headers, "x-claude-code-agent-id");
   const requestClass = header(headers, "x-claude-code-request-class");
   const agentType = header(headers, "x-claude-code-agent-type");

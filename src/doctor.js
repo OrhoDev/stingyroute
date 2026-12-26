@@ -2,6 +2,7 @@ import { resolveApiKey } from "./config.js";
 import { callOpenAI, prepareOpenAIBody } from "./adapters/openai.js";
 import { callGemini } from "./adapters/gemini.js";
 import { callAnthropic } from "./adapters/anthropic-up.js";
+import { checkRuntimeConfigs } from "./runtime-setup.js";
 
 function color(ok, text) {
   const code = ok ? "32" : "31";
@@ -62,6 +63,9 @@ export async function runDoctor(config) {
     const status = color(basic.ok, basic.ok ? "PASS" : "FAIL");
     const toolNote = tools == null ? "" : tools ? " tools:PASS" : " tools:FAIL";
     console.log(`${status} ${provider.id} ${basic.ms}ms ${basic.detail}${toolNote}`);
+  }
+  for (const finding of checkRuntimeConfigs({ port: config.runtime?.port || 8787 })) {
+    console.log(`${color(finding.level === "ok", finding.level === "ok" ? "PASS" : "WARN")} ${finding.message}`);
   }
   return rows;
 }

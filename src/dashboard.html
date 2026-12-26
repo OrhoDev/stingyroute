@@ -387,6 +387,17 @@
         </details>
       </section>
       <section>
+        <details class="fold" id="wakeFold">
+        <summary><h2>Likely scheduled wakes</h2><span class="fold-line" id="wakeLine">None seen</span></summary>
+        <div class="body">
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Time</th><th>Client</th><th>Model</th><th class="num">Idle before</th></tr></thead>
+            <tbody id="wakeRows"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
         <details class="fold" id="outputFold">
         <summary><h2>Reply length</h2><span class="fold-line" id="outputLine">No replies seen yet</span></summary>
         <div class="body">
@@ -1325,7 +1336,7 @@
         [row.label], [row.count == null ? "n/a" : tokens(row.count)], [tokens(row.tokens)]
       ]), "No request with tools seen yet", 3);
       fillRows("fleetRows", (data.fleet || []).map((row) => [
-        [(row.client === "claude" ? "Session " : "Conversation ") + row.session.slice(0, 8), (row.active ? "active" : "idle") + " · last seen " + new Date(row.lastSeen).toLocaleTimeString()],
+        [(row.client === "claude" ? "Session " : row.client === "conversation" ? "Conversation " : (CLIENT_LABELS[row.client] || row.client) + " ") + row.session.slice(0, 8), (row.active ? "active" : "idle") + " · last seen " + new Date(row.lastSeen).toLocaleTimeString()],
         [(row.agentType || row.requestClass || "main") + (row.agentId ? " " + row.agentId.slice(0, 12) : ""), [row.model, row.parentAgentId && "parent " + row.parentAgentId].filter(Boolean).join(" · ")],
         [tokens(row.requests)], [tokens(row.inputTokens)], [tokens(row.cacheReadTokens)], [tokens(row.cacheWriteTokens)], [tokens(row.outputTokens)], [tokens(row.offloaded)]
       ]), "No sessions seen since the proxy started", 8);
@@ -1334,6 +1345,14 @@
       tip.textContent = data.ttlIdleBusts
         ? "Tip: " + data.ttlIdleBusts + " recent subagent cache bust(s) after more than 5 idle minutes. Consider subagentPromptCacheTtl: \"1h\" in Claude Code settings for new sessions (1h cache writes cost more)."
         : "";
+    }
+    const CLIENT_LABELS = { claude: "Claude", codex: "Codex", stingyroute: "Session", opencode: "OpenCode", goose: "Goose", pi: "Pi", cline: "Cline", openclaw: "OpenClaw", openhands: "OpenHands", "gemini-cli": "Gemini CLI", aider: "Aider" };
+    function renderWakes(data) {
+      const wakes = data.scheduledWakes || { total: 0, recent: [] };
+      document.getElementById("wakeLine").textContent = wakes.total ? plural(wakes.total, "likely scheduled wake") : "None seen";
+      fillRows("wakeRows", wakes.recent.map((row) => [
+        [new Date(row.at).toLocaleTimeString()], [CLIENT_LABELS[row.client] || row.client], [row.model], [String(row.idleMinutes) + " min"]
+      ]), "No request has followed a long idle gap", 4);
     }
     function renderGuard(data) {
       const t = data.totals || {};
@@ -1354,7 +1373,7 @@
       fillRows("agentStops", stops.slice(0, 10).map((row) => [
         [new Date(row.at).toLocaleTimeString()],
         [row.kind.replaceAll("_", " ") + (row.active ? "" : " (lifted)"), row.message],
-        [(row.client === "claude" ? "Claude " : "Codex ") + row.session.slice(0, 8)],
+        [(CLIENT_LABELS[row.client] || row.client) + " " + row.session.slice(0, 8)],
         [row.agent.slice(0, 12)],
         [tokens(row.count)]
       ]), "No agent has been stopped since the proxy started", 5);
@@ -1594,6 +1613,7 @@
       renderDiagnostics(data);
       renderFleet(data);
       renderGuard(data);
+      renderWakes(data);
       updateModeSwitch(data);
       updateConfigButton(data.tunnel);
       if (configOpen) setKeyControlsLocked(Boolean(data.tunnel) || Boolean(configDraft && configDraft.tunnelActive));

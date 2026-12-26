@@ -512,7 +512,7 @@ function routePrice(provider, config) {
   return { input, cacheRead: Number(priced.cachedInputCostPer1M ?? input * (priced.cacheReadMultiplier ?? 0.1)) };
 }
 
-function quotaKey(provider) {
+export function quotaKey(provider) {
   return provider.quotaGroup || provider.id;
 }
 
@@ -646,7 +646,7 @@ export function selectCandidates(config, body, profile, profileName, agent, stat
   return { selected, skipped, caps, estimatedTokens: estimateInputTokens(body, 1), routingMode };
 }
 
-function shouldFailover(status, text) {
+export function shouldFailover(status, text) {
   if (status >= 200 && status < 300) return false;
   if (status === 400) {
     return isThoughtSignatureError(status, text) || isCapabilityRejection(status, text) || /stream_options/i.test(String(text || ""));
@@ -654,7 +654,7 @@ function shouldFailover(status, text) {
   return true;
 }
 
-function applyCooldown(state, provider, settings, status, headers, text) {
+export function applyCooldown(state, provider, settings, status, headers, text) {
   const retry = parseRetryAfter(headers?.["retry-after"]);
   let seconds = retry ?? settings.defaultCooldownSeconds ?? 60;
   if (status === 429 && looksLikeDailyQuota(text)) seconds = settings.dailyQuotaCooldownSeconds ?? 3600;

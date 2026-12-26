@@ -5,6 +5,7 @@ import { isOpenAIUrl, isOpenRouterUrl } from "./adapters/http.js";
 import { compareToolNames } from "./optimizer.js";
 import { jsonUnsafeToRewrite } from "./prefix-diet.js";
 import { laneSessionId } from "./agent-guard.js";
+import { runtimeSessionId } from "./runtimes.js";
 
 const MIN_AUTO_CACHE_TOKENS = 1024;
 
@@ -183,7 +184,8 @@ function takesCacheControl(provider) {
 // What to send OpenRouter as `session_id`: the client's own when it sent one, else an id for this agent session.
 export function sessionPinFor(body, headers = {}) {
   const client = body?.session_id || headers["x-session-id"];
-  return { client: typeof client === "string" ? client : "", agent: laneSessionId(headers, body) };
+  const runtime = runtimeSessionId(headers, body);
+  return { client: typeof client === "string" ? client : "", agent: laneSessionId(headers, body), ...(runtime ? { runtime } : {}) };
 }
 
 // Adds the per-provider fields to a routed request. Returns the body to send and the names of the boosters used.
@@ -201,7 +203,7 @@ export function boostForProvider(body, provider, { key, autoCache, settings, res
     // Format conversion drops the client's own id, so put it back rather than replace it.
     if (session?.client) next = { ...next, session_id: session.client };
     else if (pinned(key, "sessionPin", boosterSettings(settings).openrouterSessionPin)) {
-      next = { ...next, session_id: `sr-${session?.agent || key}` };
+      next = { ...next, session_id: session?.runtime || `sr-${session?.agent || key}` };
       applied.push("openrouterSessionPin");
     }
   }
