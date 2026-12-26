@@ -1,7 +1,7 @@
 {
   "name": "stingyroute",
   "version": "1.0.0",
-  "description": "Zero-dependency local LLM cost-saving proxy: free-tier TPM/TPD waterfall, cache-safe prefix alignment, DOM slimming, and loop breaker.",
+  "description": "Zero-dependency local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Bring your own API keys.",
   "type": "module",
   "bin": {
     "stingyroute": "./bin/stingyroute.js"
@@ -33,7 +33,10 @@
     ".env.example",
     "assets/logo.svg",
     "start-stingyroute.bat",
-    "docs",
+    "docs/index.html",
+    "docs/docs.html",
+    "docs/install.txt",
+    "docs/llms.txt",
     "skills",
     ".claude-plugin"
   ],
@@ -45,6 +48,8 @@
     "gemini",
     "openrouter",
     "cost-saving",
+    "prompt-cache",
+    "computer-use",
     "cli"
   ],
   "dependencies": {},

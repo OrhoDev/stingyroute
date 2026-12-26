@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>StingyRoute: local cost-saving proxy for coding agents</title>
-  <meta name="description" content="StingyRoute is a local proxy that sits between your coding agent and the model providers you already use, and spends less to get the same work done. Zero npm dependencies, Node.js 20+." />
+  <title>StingyRoute: local spend control and prompt-cache debugging for coding agents</title>
+  <meta name="description" content="StingyRoute: local spend control, prompt-cache debugging, and computer-use optimization for coding agents. Built so it never breaks your prompt cache or Claude Code auto mode. Bring your own API keys. Zero npm dependencies, Node.js 20+." />
   <link rel="canonical" href="https://orhodev.github.io/stingyroute/" />
   <meta name="robots" content="index, follow" />
   <meta property="og:title" content="StingyRoute" />
-  <meta property="og:description" content="A local proxy that sits between your coding agent and the model providers you already use, and spends less to get the same work done." />
+  <meta property="og:description" content="Local spend control, prompt-cache debugging, and computer-use optimization for coding agents. Built so it never breaks your prompt cache or Claude Code auto mode." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://orhodev.github.io/stingyroute/" />
   <meta property="og:site_name" content="StingyRoute" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="StingyRoute" />
-  <meta name="twitter:description" content="A local proxy that sits between your coding agent and the model providers you already use, and spends less to get the same work done." />
+  <meta name="twitter:description" content="Local spend control, prompt-cache debugging, and computer-use optimization for coding agents. Built so it never breaks your prompt cache or Claude Code auto mode." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32' fill='none'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='%23111419' stroke='%238b949e' stroke-width='1.3'/%3E%3Cpath d='M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6' stroke='%238b949e' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <meta name="theme-color" content="#111419" />
   <script type="application/ld+json">
@@ -22,7 +22,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "StingyRoute",
-    "description": "A standalone, zero-dependency local proxy that sits between your coding agent and LLM providers. It keeps prompt prefixes cache-stable, slims bulky tool output, and stops identical tool-call loops.",
+    "description": "A standalone, zero-dependency local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Bring your own API keys.",
     "url": "https://orhodev.github.io/stingyroute/",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Windows, macOS, Linux (Node.js 20 or newer)",
@@ -101,29 +101,31 @@
       </nav>
     </header>
 
-    <p>StingyRoute is a local proxy that sits between your coding agent and the model providers you already use. It can ride free-tier capacity when that is available, or stay on the same paid model and simply waste less, so the same work costs less and your keys stay on your machine.</p>
+    <p>StingyRoute is a local proxy that sits between your coding agent and the model providers you already pay for. Bring your own API keys. It trims bulky tool output without changing anything the provider has already cached, passes Claude Code auto-mode checks through untouched, stops runaway agents with errors each client treats as final, and shows you where your tokens and cache misses go on a local dashboard.</p>
 
     <ul>
-      <li>It can route free-first, or lock itself to free providers only.</li>
-      <li>Paid-only mode stays on the same model and sends fewer tokens.</li>
-      <li>It cleans bulky tool output without breaking cache, and stops identical tool-call loops.</li>
-      <li>A local dashboard shows spend, cache, and the request feed.</li>
+      <li><strong>Cache-safe:</strong> where a request uses provider prompt caching, already sent content is not rewritten. Optional line dedup (off by default) refers repeated lines back to the earlier copy.</li>
+      <li><strong>Auto-mode safe:</strong> Claude Code auto-mode checks pass through unchanged, and the hooks never rewrite Bash commands.</li>
+      <li><strong>Computer use:</strong> opt-in screenshot dedup and pruning, DOM and accessibility-tree filtering, and a loop breaker for identical frames.</li>
+      <li><strong>Spend control:</strong> daily paid budget caps, per-lane stops, and a local dashboard that shows spend and why a cache missed.</li>
     </ul>
 
-    <p>In a paid A/B test on 23 December 2026, deepseek/deepseek-v4-flash ran the same six tasks twice and scored 6 out of 6 both times, before and after compression. With compression on, it was sent 46% fewer tokens (15,375 down to 8,245) and the cost was 48% lower ($0.00145 down to $0.00075).</p>
+    <p>In a deterministic fixture replay of 66 synthetic agent turns, split caching plus line dedup gave 27.5% lower input cost than the same replay with those two features off. Line dedup is off by default. This is a fixture replay of input cost at list prices, not a live provider bill. It does not measure output tokens, and real sessions will vary. See the <a href="docs.html#benchmark">benchmark details</a>.</p>
 
     <h2>Works with</h2>
     <ul>
-      <li>Coding agents and clients: Claude Code, Claude Desktop, Cursor and Grok Build, Codex CLI, GitHub Copilot, Cline, OpenCode, Aider, and OpenBot.</li>
+      <li>Coding agents and clients: Claude Code, Claude Desktop, Cursor and Grok Build, Codex CLI, Gemini CLI, GitHub Copilot, Cline, OpenCode, OpenClaw, Goose, Pi, Aider, and OpenBot.</li>
       <li>Providers: OpenRouter, DeepSeek, Groq, Anthropic, OpenAI, Gemini, Vaaya, and local Ollama or LM Studio.</li>
     </ul>
 
     <pre>node ./bin/stingyroute.js init
 node ./bin/stingyroute.js start</pre>
 
-    <p>Requires Node.js 20 or newer. There are no npm dependencies.</p>
+    <p>Run <code>init</code> with your own provider API keys. Requires Node.js 20 or newer. There are no npm dependencies. Runs on <code>127.0.0.1</code> by default.</p>
 
     <p>Setting this up with a coding agent? Point it at <a href="install.txt">install.txt</a> and it can do the install and client setup in one go. Full documentation is in the <a href="docs.html">docs</a>.</p>
+
+    <p>Optional <a href="docs.html#subscriptions">local subscription passthrough</a> is an advanced setting, off by default. Read the provider terms there before turning it on.</p>
 
     <footer>
       <a href="docs.html">docs</a> · <a href="llms.txt">llms.txt</a> · <a href="install.txt">install.txt</a>

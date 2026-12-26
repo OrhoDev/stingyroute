@@ -256,6 +256,15 @@ Add more keys for one provider next to `apiKeyEnv`, at most 16:
 
 `bench/fixtures.js` holds synthetic agent sessions. `bench/run.js` replays them through the proxy against fake upstreams, checks that a second replay sends the same bytes, that earlier messages are resent unchanged and that safeguards traffic is verbatim, then prices the input under a simulated prompt cache. The figures are estimates, not billed amounts. `scripts/bench.js` is a separate live benchmark.
 
+It also prints the same corpus three ways (client direct, feature off, feature on) with uncached input, cache read and cache write tokens, net savings after `read_blob` retrieval tokens and keep-warm ping cost, and a cache-integrity table that counts prefix changes the client did not make (target 0). The run is labelled "fixture replay, not a live bill" and makes no paid calls.
+
+- `npm run bench -- --trace <file>` prices recorded usage, given as a JSON array, `{ "records": [...] }` or JSON lines of `{ "arm": "off", "model": "claude-sonnet-5-6", "usage": { ... }, "billedUsd": 0.01, "kind": "keep_warm_ping" }`. `usage` is the provider's own object (Anthropic or OpenAI). `arm` is `direct`, `off` or `on`; `billedUsd` and `kind` are optional. Output and thinking tokens come only from here.
+- Fixtures under `test/fixtures/phase3/` are included: JSON, or modules exporting `fixtures`. Each is `{ name, mode, turns: [{ at, lane, headers, body }] }` with `mode` one of `claude-sub`, `codex-sub`, `api-anthropic`, `api-openai`, and optional `verbatim`, `on`, `off` (settings) and `onEnv`, `offEnv` (environment).
+
+### Doctor port check (`src/doctor.js`)
+
+`stingyroute doctor` reports whether the configured port is free, held by a StingyRoute (by the shape of `/health`), or held by another program such as Headroom, whose proxy also defaults to 8787. It only reads, and never stops a process. `stingyroute start` prints the same message when the port is taken. Use `--port` or `PORT` to move.
+
 ### Cache-aware offload (`settings.cacheAwareRouting`, `src/affinity.js`)
 
 | Setting | Default | Effect |

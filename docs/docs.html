@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>StingyRoute docs: routing, providers, client setup, and benchmarks</title>
-  <meta name="description" content="Full StingyRoute documentation: quick start and CLI, routing modes, providers and models, profiles and daily budgets, client setup, cache-safe optimization, hooks and MCP, tunnel and security, and the verified benchmark." />
+  <title>StingyRoute docs: spend control, prompt-cache debugging, and client setup</title>
+  <meta name="description" content="Full StingyRoute documentation: quick start with your own API keys, CLI, daily budgets, client setup, cache-safe optimization, Claude Code auto-mode passthrough, hooks and MCP, tunnel and security, and fixture replay benchmarks." />
   <link rel="canonical" href="https://orhodev.github.io/stingyroute/docs.html" />
   <meta name="robots" content="index, follow" />
   <meta property="og:title" content="StingyRoute docs" />
-  <meta property="og:description" content="Full documentation for StingyRoute, the local cost-saving proxy for coding agents." />
+  <meta property="og:description" content="Full documentation for StingyRoute, a local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://orhodev.github.io/stingyroute/docs.html" />
   <meta property="og:site_name" content="StingyRoute" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="StingyRoute docs" />
-  <meta name="twitter:description" content="Full documentation for StingyRoute, the local cost-saving proxy for coding agents." />
+  <meta name="twitter:description" content="Full documentation for StingyRoute, a local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32' fill='none'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='%23111419' stroke='%238b949e' stroke-width='1.3'/%3E%3Cpath d='M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6' stroke='%238b949e' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <meta name="theme-color" content="#111419" />
   <style>
@@ -106,13 +106,12 @@
       </nav>
     </header>
 
-    <p class="lead">StingyRoute is a local proxy that sits between your coding agent and the model providers you already use, and spends less to get the same work done. It keeps prompt prefixes cache-stable, slims bulky tool output, and stops identical tool-call loops before they burn quota. Your API keys stay on your machine.</p>
+    <p class="lead">StingyRoute is a local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Use it with your own API keys. It trims bulky tool output without changing anything the provider has already cached, passes Claude Code auto-mode checks through untouched, and stops runaway agents with errors each client treats as final. Your API keys stay on your machine.</p>
 
     <p class="label">Contents</p>
     <ul class="toc">
       <li><a href="#quick-start">Quick start and CLI commands</a></li>
       <li><a href="#wrappers">Wrapper commands</a></li>
-      <li><a href="#subscriptions">Claude and ChatGPT subscriptions</a></li>
       <li><a href="#routing-modes">Routing modes</a></li>
       <li><a href="#providers-models">Providers and models</a></li>
       <li><a href="#profiles-budgets">Profiles and daily budgets</a></li>
@@ -124,16 +123,19 @@
       <li><a href="#compaction-guard">Compaction loop protection</a></li>
       <li><a href="#hooks-mcp-clip">Hooks, MCP, and clip</a></li>
       <li><a href="#tunnel-security">Tunnel, security, and dashboard</a></li>
+      <li><a href="#subscriptions">Advanced: local subscription passthrough</a></li>
       <li><a href="#benchmark">Benchmark</a></li>
     </ul>
 
     <section id="quick-start">
-      <h2>Quick start and CLI commands</h2>
+      <h2>Quick start with your own API keys and CLI commands</h2>
       <pre><code>git clone https://github.com/OrhoDev/stingyroute.git
 cd stingyroute
 node ./bin/stingyroute.js init
 node ./bin/stingyroute.js start</code></pre>
       <p>The proxy listens on <code>http://127.0.0.1:8787</code>, and the dashboard is at <code>http://127.0.0.1:8787/</code>. Requires Node.js 20 or newer. There are no npm dependencies. On Windows you can also double-click <code>start-stingyroute.bat</code>.</p>
+      <p>If something else already uses port 8787 (Headroom's proxy defaults to it too), <code>stingyroute doctor</code> says so. Start with <code>--port 8788</code> or set <code>PORT</code>, and use that port in your client settings.</p>
+      <p><code>init</code> asks for your provider API keys. Paste the ones you have and leave the rest blank. Subscription passthrough stays off unless you turn it on yourself.</p>
       <p>Setting this up with a coding agent? Point it at <a href="install.txt">install.txt</a> and it can do the install and client setup in one go.</p>
 
       <h3>What init does</h3>
@@ -200,14 +202,14 @@ stingyroute --local codex</code></pre>
         <li>A proxy started this way keeps running after the CLI exits. Its log is <code>~/.stingyroute/proxy.log</code>.</li>
       </ul>
 
-      <h3>Subscription or API keys</h3>
-      <p>The wrapper reads the same switches that <code>setup claude-sub</code> and <code>setup codex-sub</code> set.</p>
+      <h3>API keys or optional subscription passthrough</h3>
+      <p>The wrapper uses API keys by default. It reads the same switches that <code>setup claude-sub</code> and <code>setup codex-sub</code> set, which are described under <a href="#subscriptions">Advanced: local subscription passthrough</a>.</p>
       <div class="table">
         <table>
-          <thead><tr><th></th><th>Subscription on</th><th>Subscription off (API keys)</th></tr></thead>
+          <thead><tr><th></th><th>Subscription off (API keys)</th><th>Subscription on</th></tr></thead>
           <tbody>
-            <tr><td><code>claude</code></td><td>Keeps your Pro/Max login. Removes <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code>, and <code>ANTHROPIC_MODEL=auto</code>.</td><td>Sets <code>ANTHROPIC_AUTH_TOKEN</code> to <code>PROXY_API_KEY</code> and removes <code>ANTHROPIC_API_KEY</code>.</td></tr>
-            <tr><td><code>codex</code></td><td>Uses your ChatGPT login through <code>requires_openai_auth</code>.</td><td>Uses <code>STINGYROUTE_API_KEY</code>, set to <code>PROXY_API_KEY</code>.</td></tr>
+            <tr><td><code>claude</code></td><td>Sets <code>ANTHROPIC_AUTH_TOKEN</code> to <code>PROXY_API_KEY</code> and removes <code>ANTHROPIC_API_KEY</code>.</td><td>Keeps your Pro/Max login. Removes <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code>, and <code>ANTHROPIC_MODEL=auto</code>.</td></tr>
+            <tr><td><code>codex</code></td><td>Uses <code>STINGYROUTE_API_KEY</code>, set to <code>PROXY_API_KEY</code>.</td><td>Uses your ChatGPT login through <code>requires_openai_auth</code>.</td></tr>
           </tbody>
         </table>
       </div>
@@ -216,67 +218,14 @@ stingyroute --local codex</code></pre>
       <h3>What differs between the two</h3>
       <div class="table">
         <table>
-          <thead><tr><th></th><th>Subscription passthrough</th><th>API keys</th></tr></thead>
+          <thead><tr><th></th><th>API keys</th><th>Subscription passthrough</th></tr></thead>
           <tbody>
-            <tr><td>Where requests go</td><td>Anthropic or ChatGPT only, except turns you choose to offload</td><td>Your provider waterfall, with failover</td></tr>
-            <tr><td>Request body</td><td>Native format. Only tool output is trimmed, unless you opt in to a Codex booster or keep-warm.</td><td>Optimized per provider, and converted between formats when needed</td></tr>
-            <tr><td>Spend and budgets</td><td>Counted as $0. Plan limits apply.</td><td>Billed per token, with daily caps</td></tr>
+            <tr><td>Where requests go</td><td>Your provider waterfall, with failover</td><td>Anthropic or ChatGPT only, except turns you choose to offload</td></tr>
+            <tr><td>Request body</td><td>Optimized per provider, and converted between formats when needed</td><td>Native format. Only tool output is trimmed, unless you opt in to a Codex booster or keep-warm.</td></tr>
+            <tr><td>Spend and budgets</td><td>Billed per token, with daily caps</td><td>Counted as $0. Plan limits apply.</td></tr>
           </tbody>
         </table>
       </div>
-      <p class="top"><a href="#top">Back to top</a></p>
-    </section>
-
-    <section id="subscriptions">
-      <h2>Claude and ChatGPT subscriptions</h2>
-      <p>StingyRoute can sit between your own unmodified Claude Code or Codex CLI and the first-party service your plan already uses. Requests keep their native format, so prompt caching keeps working. Only <a href="#tool-trimming">tool output is trimmed</a>, the same way on every turn. Your plan has no per-token price, so these turns count as $0 and stay out of the spend and budget figures.</p>
-      <ul>
-        <li>Claude Code goes to <code>https://api.anthropic.com</code>. Codex CLI goes to <code>https://chatgpt.com/backend-api/codex</code>. A subscription token is never sent anywhere else.</li>
-        <li>Both are off by default and work on loopback only. Tunneled, forwarded, and non-loopback requests get HTTP 403.</li>
-        <li>StingyRoute does not read <code>~/.claude</code> or <code>~/.codex/auth.json</code>, and never logs your token or writes it to disk. It is held in memory between turns only with <a href="#keep-warm">subscription keep-warm</a> on.</li>
-        <li>Use it for your own account with those two CLIs. Do not route other apps through a subscription.</li>
-      </ul>
-      <p>The setup commands edit only one flag in <code>providers.json</code>. Restart a running proxy afterwards, or use the dashboard toggles, which apply at once.</p>
-
-      <h3>Claude Pro/Max (Claude Code)</h3>
-      <pre><code>stingyroute setup claude-sub
-stingyroute start
-
-# Bash / Zsh
-export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
-export CLAUDE_CODE_GATEWAY_HINT_HEADERS=1   # optional, for offloading
-
-# PowerShell
-$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8787"
-$env:CLAUDE_CODE_GATEWAY_HINT_HEADERS = "1"</code></pre>
-      <p>Do not set <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code>, or an <code>apiKeyHelper</code>. Any of them replaces your subscription login. Also unset <code>ANTHROPIC_MODEL=auto</code>, because Anthropic has no model by that name.</p>
-
-      <h3>ChatGPT Plus/Pro (Codex CLI)</h3>
-      <p>Run <code>stingyroute setup codex-sub</code>, then edit <code>~/.codex/config.toml</code> (Windows: <code>%USERPROFILE%\.codex\config.toml</code>). <code>model_provider</code> must be above the first section.</p>
-      <pre><code>model_provider = "stingyroute"
-
-[model_providers.stingyroute]
-name = "StingyRoute Local"
-base_url = "http://127.0.0.1:8787/v1"
-wire_api = "responses"
-supports_websockets = false
-requires_openai_auth = true</code></pre>
-      <p>Remove <code>env_key</code>, <code>experimental_bearer_token</code>, and provider <code>auth</code> settings, and pick a real model instead of <code>auto</code>. A request counts as ChatGPT traffic when its token is a sign-in token (JWT) issued by <code>auth.openai.com</code>, or when it carries an opaque token with <code>chatgpt-account-id</code> or <code>x-inference-authorization</code>. A JWT from any other issuer is never sent to ChatGPT. OpenAI <code>sk-</code> API keys and your configured provider keys keep using the normal routed path.</p>
-
-      <h3>Offload Explore and auxiliary turns (Claude only)</h3>
-      <p>With <code>CLAUDE_CODE_GATEWAY_HINT_HEADERS=1</code> (Claude Code v2.1.273 or newer), Claude Code labels its side requests. Turn on <strong>Offload Explore &amp; Aux</strong> on the dashboard to run titles, classifiers, summaries, and Explore subagents on your own API providers, which saves plan quota. Main turns always stay on the subscription. Your login headers are removed first. If no provider is ready, the turn goes to the subscription as usual. So do turns that need Anthropic-only features, such as web search, tool search (deferred MCP tools), or structured output.</p>
-      <p>Offloaded turns contain parts of your conversation and code. The default target is <code>auto</code>, which tries free providers first (some log or train on prompts) and may fall back to paid ones. Set <code>offloadHints.targetModel</code> to another profile or <code>provider/model</code> to change that.</p>
-      <p>Compaction stays on the subscription by default because it carries the whole conversation. To offload it too, add <code>"compaction"</code> to <code>offloadHints.classes</code> in <code>providers.json</code>. Switching the dashboard toggle on resets the list to auxiliary and Explore.</p>
-      <pre><code>"subscriptionPassthrough": {
-  "claude": true,
-  "codex": false,
-  "offloadHints": {
-    "enabled": true,
-    "classes": ["auxiliary"],
-    "agentTypes": ["Explore"],
-    "targetModel": "auto"
-  }
-}</code></pre>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
 
@@ -285,12 +234,12 @@ requires_openai_auth = true</code></pre>
       <ul>
         <li><code>free-first</code> (default): uses free providers first and falls back to paid only when free capacity is gone. Free tiers are tracked with TPM/RPM/TPD/RPD sliding windows, shared <code>quotaGroup</code> pools, and <code>Retry-After</code> cooldowns.</li>
         <li><code>free-only</code>: a hard $0 lock. Paid providers are skipped.</li>
-        <li><code>paid-only</code>: keeps the same strong paid model and spends less on it. Free providers are skipped, so there are no silent quality downgrades.</li>
+        <li><code>paid-only</code>: keeps the same strong paid model and trims repeated or bulky tool output. Free providers are skipped, so there are no silent quality downgrades.</li>
       </ul>
       <p>Each profile has a <code>routingMode</code>. <code>settings.globalFreeTierMode</code> can override every profile with <code>free-only</code> or <code>paid-only</code>; <code>profile</code> respects each profile. <code>X-Stingy-Free-Only: 1</code> always wins and locks the request to free providers.</p>
 
       <h3>Model names</h3>
-      <p>The primary way to use StingyRoute is to send one of these <code>model</code> values:</p>
+      <p>To choose a model, send one of these <code>model</code> values:</p>
       <ul>
         <li><code>auto</code>: free-first waterfall, then paid fallback.</li>
         <li><code>free</code>: hard $0 lock (<code>routingMode: "free-only"</code>, terse output, $0 daily paid budget).</li>
@@ -364,8 +313,8 @@ curl http://127.0.0.1:8787/p/coding/v1/chat/completions -d '{"model":"claude-opu
           <thead><tr><th>Client</th><th>How to connect</th></tr></thead>
           <tbody>
             <tr><td>OpenAI-compatible clients, Cline, OpenCode, Aider</td><td>Base URL <code>http://127.0.0.1:8787/v1</code></td></tr>
-            <tr><td>Claude Code</td><td>API keys: <code>ANTHROPIC_BASE_URL=http://127.0.0.1:8787</code> plus <code>ANTHROPIC_AUTH_TOKEN</code>. Pro/Max plan: <a href="#subscriptions">subscription setup</a></td></tr>
-            <tr><td>Codex CLI</td><td>API keys: custom provider with <code>wire_api = "responses"</code>, function tools only. Plus/Pro plan: <a href="#subscriptions">subscription setup</a></td></tr>
+            <tr><td>Claude Code</td><td>API keys: <code>ANTHROPIC_BASE_URL=http://127.0.0.1:8787</code> plus <code>ANTHROPIC_AUTH_TOKEN</code>. Pro/Max plan: <a href="#subscriptions">optional local passthrough (advanced)</a></td></tr>
+            <tr><td>Codex CLI</td><td>API keys: custom provider with <code>wire_api = "responses"</code>, function tools only. Plus/Pro plan: <a href="#subscriptions">optional local passthrough (advanced)</a></td></tr>
             <tr><td>Cursor / Grok Build</td><td><code>stingyroute start --tunnel</code>, because these editors reject localhost addresses</td></tr>
             <tr><td>OpenBot Desktop</td><td><code>http://127.0.0.1:8787/v1</code> directly. OpenBot Cloud needs <code>--tunnel</code>.</td></tr>
             <tr><td>Claude Desktop, GitHub Copilot, Antigravity CLI, Gemini CLI</td><td>Hooks and/or the local MCP server (see <a href="#hooks-mcp-clip">Hooks, MCP, and clip</a>)</td></tr>
@@ -457,7 +406,7 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
     </section>
 
     <section id="tool-trimming">
-      <h2>Tool output trimming on subscriptions</h2>
+      <h2>Tool output trimming in subscription passthrough</h2>
       <p>Claude Code and Codex resend the whole history every turn, so an old tool result has to be trimmed to exactly the same bytes each time or the provider cache misses. The subscription trimmer depends only on the output text, the tool name, and your settings, never on where the message sits in the history.</p>
       <p>Every non-file output loses ANSI codes and repeated log lines. Outputs over 1,500 characters also get content-aware rules:</p>
       <ul>
@@ -515,7 +464,7 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
 
     <section id="hooks-mcp-clip">
       <h2>Hooks, MCP, and clip</h2>
-      <p>StingyRoute can save tokens for consumer and flat-rate subscriptions without proxying OAuth. Hooks, MCP, and clip never read, store, or forward Claude, Google, OpenAI, Cursor, or Copilot login tokens.</p>
+      <p>StingyRoute hooks and MCP work with tools that manage their own login, without proxying OAuth. The hooks never rewrite Bash commands, so Claude Code auto mode does not pay for an extra classifier call per command. Hooks, MCP, and clip never read, store, or forward Claude, Google, OpenAI, Cursor, or Copilot login tokens.</p>
       <div class="table">
         <table>
           <thead><tr><th>Surface</th><th>What works</th></tr></thead>
@@ -560,7 +509,7 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
       </ul>
 
       <h3>Local dashboard</h3>
-      <p>The dashboard at <code>http://127.0.0.1:8787/</code> shows savings, paid spend, tokens, free and cache rates, the provider waterfall, and a request feed. <code>stingyroute stats</code> prints the ledger in the terminal. Its <strong>USD Saved</strong> figure compares against the Shadow Bill, which prices the original unoptimized request at the configured baseline <code>SHADOW_BILL_INPUT_PER_1M</code> / <code>SHADOW_BILL_OUTPUT_PER_1M</code> (defaults $0.50 input and $2.00 output per 1M tokens). That baseline is a comparison yardstick, not any model's list price. The dashboard uses it only for models with no known price.</p>
+      <p>The dashboard at <code>http://127.0.0.1:8787/</code> shows savings, paid spend, tokens, free and cache rates, the provider waterfall, and a request feed. <code>stingyroute stats</code> prints the ledger in the terminal. Its <strong>USD Saved</strong> figure compares against the Shadow Bill, which prices the original unoptimized request at the configured baseline <code>SHADOW_BILL_INPUT_PER_1M</code> / <code>SHADOW_BILL_OUTPUT_PER_1M</code> (defaults $0.50 input and $2.00 output per 1M tokens). That baseline is a placeholder comparison yardstick, not any model's list price, so treat dollar figures derived from it as estimates. The dashboard uses it only for models with no known price.</p>
       <h3 id="dashboard-views">Savings, pace, prefix tax, and agents</h3>
       <ul>
         <li><strong>Models</strong> lists each model used, free routes first: requests, tokens in and out, cost, and how close the route is to its limit. Switch between today (UTC) and all time. Counting starts when you update to this version.</li>
@@ -576,23 +525,78 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
 
+    <section id="subscriptions">
+      <h2>Advanced: local subscription passthrough</h2>
+      <p>Optional and off by default. If you use Claude Code with a Claude Pro/Max login, or Codex CLI with a ChatGPT login, StingyRoute can sit in front of that CLI on your own machine and forward your own local login, unchanged, to Anthropic or OpenAI. Requests keep their native format, so prompt caching keeps working. Only <a href="#tool-trimming">tool output is trimmed</a>, the same way on every turn. Your plan has no per-token price, so these turns count as $0 and stay out of the spend and budget figures.</p>
+      <p>Provider terms apply to you. <a href="https://www.anthropic.com/legal/aup">Anthropic's Usage Policy</a> (effective December 8, 2026) prohibits services that route requests through consumer subscriptions, and <a href="https://code.claude.com/docs/en/legal-and-compliance">Anthropic's Claude Code docs</a> say developers may not collect, store, or intermediate claude.ai credentials. Anthropic's gateway docs do describe pointing <code>ANTHROPIC_BASE_URL</code> at a gateway while your claude.ai login stays the active credential. Whether local passthrough fits those terms is your call, so read them before turning it on. If you would rather not think about it, use API keys.</p>
+      <ul>
+        <li>Claude Code goes to <code>https://api.anthropic.com</code>. Codex CLI goes to <code>https://chatgpt.com/backend-api/codex</code>. A subscription token is never sent anywhere else.</li>
+        <li>Both are off by default and work on loopback only. Tunneled, forwarded, and non-loopback requests get HTTP 403.</li>
+        <li>StingyRoute does not read <code>~/.claude</code> or <code>~/.codex/auth.json</code>, and never logs your token or writes it to disk. It is held in memory between turns only with <a href="#keep-warm">subscription keep-warm</a> on.</li>
+        <li>Use it for your own account with those two CLIs. Do not route other apps through a subscription.</li>
+      </ul>
+      <p>The setup commands edit only one flag in <code>providers.json</code>. Restart a running proxy afterwards, or use the dashboard toggles, which apply at once.</p>
+
+      <h3>Claude Pro/Max (Claude Code)</h3>
+      <pre><code>stingyroute setup claude-sub
+stingyroute start
+
+# Bash / Zsh
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+export CLAUDE_CODE_GATEWAY_HINT_HEADERS=1   # optional, for offloading
+
+# PowerShell
+$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8787"
+$env:CLAUDE_CODE_GATEWAY_HINT_HEADERS = "1"</code></pre>
+      <p>Do not set <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code>, or an <code>apiKeyHelper</code>. Any of them replaces your subscription login. Also unset <code>ANTHROPIC_MODEL=auto</code>, because Anthropic has no model by that name.</p>
+
+      <h3>ChatGPT Plus/Pro (Codex CLI)</h3>
+      <p>Run <code>stingyroute setup codex-sub</code>, then edit <code>~/.codex/config.toml</code> (Windows: <code>%USERPROFILE%\.codex\config.toml</code>). <code>model_provider</code> must be above the first section.</p>
+      <pre><code>model_provider = "stingyroute"
+
+[model_providers.stingyroute]
+name = "StingyRoute Local"
+base_url = "http://127.0.0.1:8787/v1"
+wire_api = "responses"
+supports_websockets = false
+requires_openai_auth = true</code></pre>
+      <p>Remove <code>env_key</code>, <code>experimental_bearer_token</code>, and provider <code>auth</code> settings, and pick a real model instead of <code>auto</code>. A request counts as ChatGPT traffic when its token is a sign-in token (JWT) issued by <code>auth.openai.com</code>, or when it carries an opaque token with <code>chatgpt-account-id</code> or <code>x-inference-authorization</code>. A JWT from any other issuer is never sent to ChatGPT. OpenAI <code>sk-</code> API keys and your configured provider keys keep using the normal routed path.</p>
+
+      <h3>Offload Explore and auxiliary turns (Claude only)</h3>
+      <p>With <code>CLAUDE_CODE_GATEWAY_HINT_HEADERS=1</code> (Claude Code v2.1.273 or newer), Claude Code labels its side requests. Turn on <strong>Offload Explore &amp; Aux</strong> on the dashboard to run titles, classifiers, summaries, and Explore subagents on your own API providers, which saves plan quota. Main turns always stay on the subscription. Your login headers are removed first. If no provider is ready, the turn goes to the subscription as usual. So do turns that need Anthropic-only features, such as web search, tool search (deferred MCP tools), or structured output.</p>
+      <p>Offloaded turns contain parts of your conversation and code. The default target is <code>auto</code>, which tries free providers first (some log or train on prompts) and may fall back to paid ones. Set <code>offloadHints.targetModel</code> to another profile or <code>provider/model</code> to change that.</p>
+      <p>Compaction stays on the subscription by default because it carries the whole conversation. To offload it too, add <code>"compaction"</code> to <code>offloadHints.classes</code> in <code>providers.json</code>. Switching the dashboard toggle on resets the list to auxiliary and Explore.</p>
+      <pre><code>"subscriptionPassthrough": {
+  "claude": true,
+  "codex": false,
+  "offloadHints": {
+    "enabled": true,
+    "classes": ["auxiliary"],
+    "agentTypes": ["Explore"],
+    "targetModel": "auto"
+  }
+}</code></pre>
+      <p class="top"><a href="#top">Back to top</a></p>
+    </section>
+
     <section id="benchmark">
-      <h2>Benchmark</h2>
-      <p>On 23 December 2026, a paid A/B eval (<code>scripts/eval-quality.js</code>) ran the same six exact-recall tasks twice on <code>deepseek/deepseek-v4-flash</code> through OpenRouter, in <code>paid-only</code> mode.</p>
+      <h2>Benchmark: deterministic fixture replay</h2>
+      <p>The old claim is retired. Earlier versions of these docs said a DeepSeek eval sent 46% fewer tokens at 48% lower cost. That was a 6-task run on one cheap model, and it is not a number we stand behind anymore.</p>
+      <p>What we measure now is <code>npm run bench</code>, a deterministic replay of 66 synthetic agent turns (including subagent lanes, workflow fan-out, compaction, and scheduled wakes) through a real proxy with fake upstreams. It makes no paid calls.</p>
       <div class="table">
         <table>
-          <thead><tr><th></th><th>Without compression</th><th>With compression</th></tr></thead>
+          <thead><tr><th>Replay mode</th><th>Input cost</th></tr></thead>
           <tbody>
-            <tr><td>Settings</td><td><code>compression: off</code>, <code>outputStyle: off</code></td><td><code>compression: aggressive</code>, <code>outputStyle: terse</code></td></tr>
-            <tr><td>Tasks passed</td><td>6/6</td><td>6/6</td></tr>
-            <tr><td>Tokens sent</td><td>15,375</td><td>8,245</td></tr>
-            <tr><td>Cost (OpenRouter <code>usage.cost</code>)</td><td>$0.00145</td><td>$0.00075</td></tr>
+            <tr><td>Client direct, no proxy</td><td>$0.2651</td></tr>
+            <tr><td>Through StingyRoute, split caching and line dedup off</td><td>$0.2160</td></tr>
+            <tr><td>Through StingyRoute, default settings (line dedup off)</td><td>$0.1935</td></tr>
+            <tr><td>Through StingyRoute, split caching + line dedup</td><td>$0.1565</td></tr>
           </tbody>
         </table>
       </div>
-      <p>With compression on, the model was sent 46% fewer tokens and the cost was 48% lower, with the same 6/6 score. The run with compression missed no fact that the run without it got right.</p>
-      <p>The big savings came from noisy HTML and ANSI logs. File reads and some JSON stayed slightly larger with compression, because those paths keep source text as it is and terse adds one system line.</p>
-      <p>This is one run on one model. It is not a guarantee for every model, prompt, or provider.</p>
+      <p>That is <strong>27.5% lower input cost than the same replay with split caching and line dedup off</strong>, and up to 60.4% on the <code>api-agent-fleet</code> fixture. The <code>safeguards-passthrough</code> fixture shows 0.0% change, meaning those requests were forwarded byte-identical. Line dedup is off by default, so the 27.5% figure needs it turned on.</p>
+      <p>The bench also reports uncached input, cache read and cache write tokens, counts unexpected prefix changes (target 0), and subtracts <code>read_blob</code> retrieval tokens and keep-warm ping cost. <code>npm run bench -- --trace &lt;file&gt;</code> prices recorded provider usage. Output and thinking tokens are only reported from a trace. The corpus name <code>gpt-6</code> is a placeholder priced at an assumed $2 input and $0.20 cached per 1M.</p>
+      <p>This is a <strong>fixture replay of input cost</strong>, priced at list rates. It is not a live provider bill, it does not measure output tokens, and real sessions will vary. Dollar figures on the dashboard are estimates at API list price, not an invoice. Live provider-bill runs have not been published yet.</p>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
 

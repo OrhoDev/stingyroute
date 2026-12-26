@@ -1,3 +1,4 @@
+import net from "node:net";
 import { resolveApiKey } from "./config.js";
 import { callOpenAI, prepareOpenAIBody } from "./adapters/openai.js";
 import { callGemini } from "./adapters/gemini.js";
@@ -7,6 +8,39 @@ import { checkRuntimeConfigs } from "./runtime-setup.js";
 function color(ok, text) {
   const code = ok ? "32" : "31";
   return `\x1b[${code}m${text}\x1b[0m`;
+}
+
+// What is on the proxy's port: nothing, a StingyRoute, or another program. It only reads /health.
+export async function checkPort(port, host = "127.0.0.1", timeoutMs = 2000) {
+  const target = !host || host === "0.0.0.0" || host === "::" ? "127.0.0.1" : host.replace(/^\[|\]$/g, "");
+  const open = await new Promise((resolve) => {
+    const socket = net.connect({ host: target, port });
+    const done = (value) => {
+      socket.destroy();
+      resolve(value);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
+  if (!open) return { state: "free", level: "ok", message: `Port ${port} is free. StingyRoute is not running on it.` };
+  try {
+    const res = await fetch(`http://${target.includes(":") ? `[${target}]` : target}:${port}/health`, { redirect: "manual", signal: AbortSignal.timeout(timeoutMs) });
+    const body = await res.json();
+    const health = res.ok && body?.totals && body?.quotas && body?.budgetCaps;
+    // A tunnelled StingyRoute asks for the key before it answers a request from another host.
+    const locked = res.status === 401 && body?.error?.message === "Auth required for remote dashboard access";
+    if (health || locked) return { state: "stingyroute", level: "ok", message: `Port ${port}: StingyRoute is already running there.` };
+  } catch {
+    // Not HTTP, not JSON, or no answer in time: not StingyRoute.
+  }
+  const next = port === 8788 ? 8789 : 8788;
+  return {
+    state: "other",
+    level: "warn",
+    message: `Port ${port} is in use by a program that does not answer like StingyRoute. Headroom's proxy also defaults to 8787. `
+      + `Leave it running and pick another port: "stingyroute start --port ${next}" or set PORT=${next}, then use that port in your client settings.`,
+  };
 }
 
 export async function ping(provider, timeoutMs) {
@@ -64,7 +98,10 @@ export async function runDoctor(config) {
     const toolNote = tools == null ? "" : tools ? " tools:PASS" : " tools:FAIL";
     console.log(`${status} ${provider.id} ${basic.ms}ms ${basic.detail}${toolNote}`);
   }
-  for (const finding of checkRuntimeConfigs({ port: config.runtime?.port || 8787 })) {
+  const port = config.runtime?.port || 8787;
+  const listener = await checkPort(port, config.runtime?.host);
+  console.log(`${color(listener.level === "ok", listener.level === "ok" ? "PASS" : "WARN")} ${listener.message}`);
+  for (const finding of checkRuntimeConfigs({ port })) {
     console.log(`${color(finding.level === "ok", finding.level === "ok" ? "PASS" : "WARN")} ${finding.message}`);
   }
   return rows;
