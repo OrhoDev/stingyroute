@@ -197,6 +197,33 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - While a ping is pending, that request and its auth header are held in memory (16 threads, 64 MB at most). They are never logged or written to disk.
 - `/api/stats` reports `keepWarm`, and fleet rows carry `keepWarmPings`, `keepWarmStoppedReason` and `adaptiveTtlPromotions`.
 
+### Cheap digests (`settings.cheapDigests`, `src/digest.js`)
+
+Off by default. Claude Code `PostToolUse` hook only. A large read-only result is replaced by a summary from a model behind the local proxy, so the proxy must be running. The summary ends with `[digest of N lines; blob:<id>; read_blob id=blob:<id> mode=lines start_line=1 end_line=80]`, and `<id>` holds the redacted original. Recovery needs `stingyroute mcp` in the client, with a `read_blob` that accepts `blob:<id>` and `mode=lines`.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `enabled` | `false` | Master switch. |
+| `profile` | `"free"` | Proxy profile that writes the digest. |
+| `allowPaid` | `false` | Allow paid providers. Also pick a profile that is not free-only, such as `auto`. |
+| `timeoutMs` | `20000` | Wait for the digest (at most 50000). |
+| `dailyMaxCalls` | `50` | Digest calls per UTC day, failed ones included. |
+| `dailyBudgetUsd` | `0.1` | Paid digest spend per UTC day. The profile's own budget also applies. |
+| `minFileLines` | `350` | Whole-file reads longer than this qualify. |
+| `minWebTokens` | `4000` | Fetched pages above this estimate qualify. |
+| `maxDigestTokens` | `700` | Output limit of the digest call. |
+| `maxInputChars` | `200000` | Larger inputs are left alone rather than digested in part. |
+| `retrievalRate` | `0.5` | Expected `read_blob` calls per digest. |
+| `retrievalOverheadTokens` | `1500` | Input-token cost assumed for the extra turn of a retrieval. |
+| `mainInputPer1M` | `2` | Main model input price, to weigh a paid digest call. |
+| `codeAgentTypes` | `["Explore", "Plan"]` | Subagents that cannot edit, so their code reads may be digested. |
+
+- A digest is used only when the input tokens it saves beat `retrievalRate * (80 lines + retrievalOverheadTokens)` plus the call cost.
+- Code is never digested for the main agent or other subagents, because a hook cannot tell whether an edit is coming. Prose, logs and tables (`.log .out .txt .md .markdown .rst .adoc .csv .tsv .jsonl .ndjson`) are, except agent instruction files.
+- Never digested: ranged or partial reads, files edited this session, a second whole read of the same file by the same agent, images, PDFs, notebooks, binaries, diffs, sensitive paths.
+- The file text is sent to the digest provider after secret redaction. Free tiers may log or train on it: set `excludeTrainingFree` on the profile if that matters.
+- Any error, timeout, cap or cut-off reply leaves the normal hook output.
+
 ### ChatGPT Plus/Pro in Codex CLI (subscription passthrough)
 
 - Implemented in `src/passthrough-codex.js`, off by default (`settings.subscriptionPassthrough.codex`, or `stingyroute setup codex-sub`). Gateway guide: [https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway)

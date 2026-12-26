@@ -75,6 +75,48 @@ export function normalizeCacheAwareRouting(value) {
   return out;
 }
 
+export const DEFAULT_CHEAP_DIGESTS = Object.freeze({
+  enabled: false,
+  profile: "free",
+  allowPaid: false,
+  timeoutMs: 20_000,
+  dailyMaxCalls: 50,
+  dailyBudgetUsd: 0.1,
+  minFileLines: 350,
+  minWebTokens: 4000,
+  maxDigestTokens: 700,
+  maxInputChars: 200_000,
+  retrievalRate: 0.5,
+  retrievalOverheadTokens: 1500,
+  mainInputPer1M: 2,
+  // Subagent types that cannot edit, so code they read may be digested.
+  codeAgentTypes: Object.freeze(["Explore", "Plan"]),
+});
+
+export function normalizeCheapDigests(value) {
+  const label = "settings.cheapDigests";
+  if (value != null && (typeof value !== "object" || Array.isArray(value))) throw new Error(`${label} must be an object`);
+  const out = { ...DEFAULT_CHEAP_DIGESTS };
+  for (const name of Object.keys(out)) {
+    const next = value?.[name];
+    if (next == null) continue;
+    if (name === "codeAgentTypes") {
+      if (!Array.isArray(next) || next.some((item) => typeof item !== "string" || !item)) throw new Error(`${label}.${name} must be an array of strings`);
+    } else if (typeof next !== typeof out[name]) {
+      throw new Error(`${label}.${name} must be a ${typeof out[name]}`);
+    } else if (typeof next === "number" && !(Number.isFinite(next) && next >= 0)) {
+      throw new Error(`${label}.${name} must be a non-negative number`);
+    }
+    out[name] = next;
+  }
+  if (!out.profile) throw new Error(`${label}.profile must be a non-empty string`);
+  // The hook blocks the agent while it waits.
+  if (out.timeoutMs < 1 || out.timeoutMs > 50_000) throw new Error(`${label}.timeoutMs must be from 1 to 50000`);
+  if (!(out.mainInputPer1M > 0)) throw new Error(`${label}.mainInputPer1M must be above 0`);
+  out.codeAgentTypes = [...out.codeAgentTypes];
+  return out;
+}
+
 export const DEFAULT_SETTINGS = {
   redactSecretsOnFreeTiers: true,
   historyTruncation: "free-only",
@@ -112,6 +154,7 @@ export const DEFAULT_SETTINGS = {
   cacheBoosters: DEFAULT_CACHE_BOOSTERS,
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
+  cheapDigests: DEFAULT_CHEAP_DIGESTS,
   subscriptionPassthrough: {
     claude: false,
     codex: false,
@@ -543,6 +586,7 @@ export function validateConfig(raw) {
   settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
+  settings.cheapDigests = normalizeCheapDigests(settings.cheapDigests);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -848,6 +892,10 @@ export function mergeEditableConfig(live, payload) {
   settings.cacheAwareRouting = normalizeCacheAwareRouting({
     ...live.settings?.cacheAwareRouting,
     ...plainObject(payload.settings?.cacheAwareRouting, "settings.cacheAwareRouting"),
+  });
+  settings.cheapDigests = normalizeCheapDigests({
+    ...live.settings?.cheapDigests,
+    ...plainObject(payload.settings?.cheapDigests, "settings.cheapDigests"),
   });
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');
