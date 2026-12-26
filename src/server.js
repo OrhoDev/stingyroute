@@ -28,6 +28,11 @@ import { fleetRows, prefixTax } from "./fleet.js";
 import { savingsSummary } from "./pricing.js";
 import { autoOffloadActive, computePace } from "./pace.js";
 import { createKeepWarm } from "./cache-keep-warm.js";
+import { geminiClientKey, geminiRoute, handleGemini, isGeminiPath } from "./gemini-native.js";
+import { runtimeLane, setRuntimeStore } from "./runtimes.js";
+import { stateStore } from "./runtime-memory.js";
+import { shapeStop, writeStop } from "./stop-shape.js";
+import { noteWake, setWakeStore, wakeSnapshot } from "./wake.js";
 
 export { parseHostHeader, hostIsLocal } from "./net-guard.js";
 
@@ -118,7 +123,7 @@ function anthropicErrorSse(message, status) {
 }
 
 function scopedApiPath(pathname) {
-  return pathname.startsWith("/v1/") || pathname === "/messages";
+  return pathname.startsWith("/v1/") || pathname === "/messages" || isGeminiPath(pathname);
 }
 
 function originAllowed(origin, config) {
@@ -201,7 +206,14 @@ async function readBody(req, limit) {
 const SAFEGUARDS_ALLOWANCE_BYTES = 2 * 1024 * 1024;
 
 // Relays a failure the router built. A passed-through upstream limit keeps its own body and headers.
-function sendFailure(res, result) {
+// A spent budget or free-only refusal is worded for the runtime that asked, so it stops retrying.
+function sendFailure(res, result, dialect) {
+  const shaped = result.noRetry && result.status === 429 && result.raw == null
+    && shapeStop(res.req.headers, { kind: "daily_budget", message: result.json?.error?.message || "Daily paid budget exceeded." }, dialect);
+  if (shaped) {
+    writeStop(res, shaped);
+    return true;
+  }
   if (result.noRetry) res.setHeader("x-should-retry", "false");
   if (result.raw == null) return false;
   res.writeHead(result.status, securityHeaders({ "content-type": "application/json; charset=utf-8", ...result.headers }));
@@ -312,6 +324,7 @@ function healthPayload(config, keepWarm) {
   snap.savings = savingsSummary(snap.totals, config.runtime);
   snap.claudeRateLimit = config.runtime.claudeRateLimit || null;
   snap.agentGuard = agentGuardSnapshot();
+  snap.scheduledWakes = wakeSnapshot();
   snap.keepWarm = keepWarm.stats();
   const warmth = new Map(snap.keepWarm.sessions.map((row) => [`${row.session}|${row.agentId}`, row]));
   snap.fleet = fleetRows().map((row) => {
@@ -373,6 +386,8 @@ function modelsPayload(config) {
 }
 
 function sessionIdOf(headers, body) {
+  const lane = runtimeLane(headers);
+  if (lane) return lane.session;
   const id = headers["x-stingyroute-session"] || headers["x-claude-code-session-id"] || headers["x-session-id"] || headers.session_id || headers["session-id"]
     || body.metadata?.user_id || body.prompt_cache_key;
   return typeof id === "string" ? id : "";
@@ -401,10 +416,11 @@ function scopedPath(pathname, config) {
 
 function ledgerMeta(req, body) {
   const header = (name) => String(req.headers[name] || "").trim();
+  const runtime = runtimeLane(req.headers);
   return {
     sessionId: sessionIdOf(req.headers, body),
     client: req.headers["user-agent"],
-    lane: header("x-claude-code-agent-id") || header("x-claude-code-agent-type") || header("x-claude-code-request-class") || "main",
+    lane: (runtime && runtime.agent) || header("x-claude-code-agent-id") || header("x-claude-code-agent-type") || header("x-claude-code-request-class") || "main",
     requestClass: header("x-claude-code-request-class"),
   };
 }
@@ -454,6 +470,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     if (guarded) noteGuardedLane(config, parsed, headers);
     if (guarded && anthropic) return handleGuardedApi(req, res, config, { raw: bytes, parsed, reason: guarded, keepWarm });
     if (guarded) return json(res, 400, { error: { type: "invalid_request_error", message: guardedMessage(guarded) } });
+    noteWake(headers, parsed, config.settings);
   }
   if (!Array.isArray(parsed.messages) || parsed.messages.some((msg) => !msg || typeof msg !== "object" || Array.isArray(msg))) {
     return json(res, 400, { error: { message: "messages must be an array of objects" } });
@@ -523,7 +540,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
         const profileName = result.profileName || "auto";
         console.log(`[${agent}/${profileName}] CAPPED`);
       }
-      if (sendFailure(res, result)) return;
+      if (sendFailure(res, result, anthropic ? "anthropic" : "openai")) return;
       if (stream && anthropic) {
         const status = result.status >= 400 ? result.status : 502;
         res.writeHead(status, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -660,6 +677,7 @@ async function handleResponses(req, res, config) {
   if (guarded) return json(res, 400, { error: { type: "invalid_request_error", message: guardedMessage(guarded) } });
   const stop = admitAgent(laneFor(req.headers, parsed), { body: parsed, settings: config.settings, res, paid: true });
   if (stop) return sendStop(res, stop, "openai");
+  noteWake(req.headers, parsed, config.settings);
 
   let openaiBody;
   try {
@@ -713,7 +731,7 @@ async function handleResponses(req, res, config) {
         const profileName = result.profileName || "auto";
         console.log(`[${agent}/${profileName}] CAPPED`);
       }
-      if (sendFailure(res, result)) return;
+      if (sendFailure(res, result, "openai")) return;
       if (stream) {
         res.writeHead(result.status >= 400 ? result.status : 502, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         res.end(responsesFailedSse(parsed.model || openaiBody.model, result.json?.error?.message || "upstream failure"));
@@ -799,6 +817,8 @@ async function offloadClaudeTurn(req, res, config, parsed, target, onUnavailable
 }
 
 export function createProxyServer(config) {
+  setRuntimeStore(stateStore("sessions"));
+  setWakeStore(stateStore("wakes"));
   // `runtime.keepWarmClock` is a test seam, set in code only.
   const keepWarm = createKeepWarm({
     ...config.runtime?.keepWarmClock,
@@ -876,7 +896,9 @@ async function handleProxyRequest(req, res, config, keepWarm) {
         }
         return await handleCodexSub(req, res, config, codexRoute, { readBodyBytes, finishTooLarge });
       }
-      if (authRequired(config, pathname) && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
+      // Gemini clients send their key in x-goog-api-key.
+      const clientKey = isGeminiPath(pathname) ? geminiClientKey(req) : extractKey(req);
+      if (authRequired(config, pathname) && !keysMatch(clientKey, config.runtime.proxyApiKey)) {
         return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
       }
       if (config.runtime.tunnel && (pathname === "/" || pathname === "/health") && !hostIsLocal(req.headers.host) && config.runtime.proxyApiKey) {
@@ -1033,6 +1055,8 @@ async function handleProxyRequest(req, res, config, keepWarm) {
       if (req.method === "POST" && (pathname === "/v1/messages" || pathname === "/messages")) {
         return await handleChat(req, res, config, { anthropic: true, keepWarm });
       }
+      const gemini = req.method === "POST" ? geminiRoute(pathname) : null;
+      if (gemini) return await handleGemini(req, res, config, gemini, { readBodyBytes, finishTooLarge });
       if (req.method === "POST" && pathname === "/v1/responses") {
         return await handleResponses(req, res, config);
       }

@@ -78,7 +78,7 @@ function usageReader(headers, stream, pick, inspect, observe) {
   };
   const readLine = (line) => {
     if (!line.startsWith("data:")) return;
-    if (!(line.includes('"usage"') || (inspect && line.includes('"safeguard_results"')) || (observe && OUTPUT_EVENT.test(line)))) return;
+    if (!(line.includes('"usage"') || line.includes('"usageMetadata"') ||(inspect && line.includes('"safeguard_results"')) || (observe && OUTPUT_EVENT.test(line)))) return;
     try {
       merge(JSON.parse(line.slice(5)));
     } catch {
@@ -228,7 +228,7 @@ export function trimmedPayload(raw, parsed, trimmed) {
 }
 
 // Sends one request upstream and relays status, headers and bytes as they arrive.
-export function relay(req, res, config, { url, headers, payload, stream, responseHeaders, pickUsage, inspect, observe, onDone, onStatus, onUnreachable }) {
+export function relay(req, res, config, { url, headers, payload, stream, responseHeaders, pickUsage, inspect, observe, onDone, onStatus, onUnreachable, takeOver }) {
   if (payload != null) headers["content-length"] = Buffer.byteLength(payload);
 
   return new Promise((resolve) => {
@@ -252,6 +252,11 @@ export function relay(req, res, config, { url, headers, payload, stream, respons
     upstream.on("response", (reply) => {
       const status = reply.statusCode || 502;
       onStatus?.(status);
+      // The caller may drop this reply and try another provider. Nothing has reached the client yet.
+      if (takeOver?.(status, reply.headers)) {
+        reply.resume();
+        return resolve();
+      }
       const reader = onDone && status === 200 ? usageReader(reply.headers, stream, pickUsage, inspect, observe) : null;
       let settled = false;
       const done = () => {

@@ -3,6 +3,8 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 import crypto from "node:crypto";
 import { redactLogText } from "./redact.js";
+import { runtimeIdentity, runtimeLane, stingyrouteLane } from "./runtimes.js";
+import { shapeStop, writeStop } from "./stop-shape.js";
 
 export const DEFAULT_AGENT_GUARD = Object.freeze({
   // Paid API spend in USD. null is off.
@@ -99,12 +101,21 @@ function codexIdentity(headers, body) {
 
 // null when the client names no session, in which case only the daily cap applies.
 export function laneFor(headers, body) {
-  const identity = claudeIdentity(headers, body) || codexIdentity(headers, body);
+  let identity = runtimeLane(headers) || claudeIdentity(headers, body) || codexIdentity(headers, body) || stingyrouteLane(headers);
+  // A runtime without a session header may still send prompt_cache_key. Its lane is then named for it, not for Codex.
+  const client = identity?.client === "codex" ? runtimeIdentity(headers)?.client : "";
+  if (client) identity = { ...identity, client };
   if (!identity) return null;
   const session = identity.session.slice(0, 200);
   const agent = identity.agent.slice(0, 200);
   const sessionKey = JSON.stringify([identity.client, session]);
   return { client: identity.client, session, agent, sessionKey, key: JSON.stringify([identity.client, session, agent]) };
+}
+
+// A lane for a client that names no session, keyed by an id the caller derives from the conversation.
+export function conversationLane(client, session) {
+  const sessionKey = JSON.stringify([client, session]);
+  return { client, session, agent: "main", sessionKey, key: JSON.stringify([client, session, "main"]) };
 }
 
 // Stable for the life of one agent, including across compaction, which rewrites the opening message.
@@ -276,6 +287,8 @@ export function agentGuardSnapshot(now = Date.now()) {
 // 429 with x-should-retry: false, so neither Claude Code nor an unattended watchdog keeps trying.
 export function sendStop(res, stop, shape) {
   if (res.destroyed || res.headersSent) return;
+  const shaped = shapeStop(res.req?.headers, stop, shape);
+  if (shaped) return writeStop(res, shaped);
   const payload = JSON.stringify(shape === "anthropic"
     ? { type: "error", error: { type: "rate_limit_error", message: stop.message } }
     : { error: { type: "budget_exceeded", code: `stingyroute_${stop.kind}`, message: stop.message } });

@@ -83,6 +83,16 @@ Setting this up with a coding agent? Point it at [`docs/install.txt`](docs/insta
 **Clients:** Claude Code, Claude Desktop, Cursor and Grok Build, Codex CLI, GitHub Copilot, Cline, OpenCode, Aider, OpenBot, and other OpenAI-compatible clients.
 **Providers:** OpenRouter, DeepSeek, Groq, Anthropic, OpenAI, Gemini, Vaaya, and local Ollama or LM Studio.
 
+## Agent runtimes
+
+`stingyroute setup <runtime>` prints a config for `opencode`, `opencode-v1`, `gemini-cli`, `cline`, `openclaw`, `openhands`, `goose`, `pi` or `aider`. `stingyroute doctor` checks the ones it finds pointed at StingyRoute.
+
+- **Sessions:** OpenCode, Goose and Pi session headers group requests and agent limits. Child lanes count toward their root session.
+- **Stops:** Cline, OpenClaw and OpenHands get a 402, Gemini CLI a Google-shaped error with `limit: 0`, and others a 429 with `x-should-retry: false`.
+- **Native Gemini API:** `/v1beta/models/{model}:generateContent`, `:streamGenerateContent` and `:countTokens`, also under `/p/<profile>`. It passes through to Gemini providers with no translation. Long tool output is trimmed (`settings.passthroughCompression`), and a failed provider fails over to the next Gemini one. There is no keep-warm: Google does not promise that repeat requests extend its cache. API key or gateway auth only.
+- **Gemini CLI limits:** it names no session, so a conversation is recognized by its opening message, and agent limits and loop stops apply to it.
+- **Scheduled wakes:** a new prompt from OpenClaw, Cline or OpenHands after `settings.runtimes.wakeIdleMinutes` (default 20, 0 turns it off) is labeled on the dashboard.
+
 ## Benchmark
 
 On 23 December 2026, a paid A/B eval on `deepseek/deepseek-v4-flash` scored 6/6 with and without compression. With compression on, it was sent 46% fewer tokens and the cost was 48% lower.

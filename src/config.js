@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isOpenRouterUrl } from "./adapters/http.js";
 import { DEFAULT_AGENT_GUARD, normalizeAgentGuard } from "./agent-guard.js";
+import { DEFAULT_WAKE_IDLE_MINUTES, normalizeRuntimes } from "./wake.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -214,6 +215,7 @@ export const DEFAULT_SETTINGS = {
   cacheSafeMode: "auto",
   cacheBoosters: DEFAULT_CACHE_BOOSTERS,
   agentGuard: DEFAULT_AGENT_GUARD,
+  runtimes: Object.freeze({ wakeIdleMinutes: DEFAULT_WAKE_IDLE_MINUTES }),
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
   auxOffload: DEFAULT_AUX_OFFLOAD,
@@ -649,6 +651,7 @@ export function validateConfig(raw) {
   checkCompactionSettings(settings);
   settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
   settings.agentGuard = normalizeAgentGuard(settings.agentGuard);
+  settings.runtimes = normalizeRuntimes(settings.runtimes);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
   settings.auxOffload = normalizeAuxOffload(settings.auxOffload);
@@ -959,6 +962,10 @@ export function mergeEditableConfig(live, payload) {
   settings.agentGuard = normalizeAgentGuard({
     ...live.settings?.agentGuard,
     ...plainObject(payload.settings?.agentGuard, "settings.agentGuard"),
+  });
+  settings.runtimes = normalizeRuntimes({
+    ...live.settings?.runtimes,
+    ...plainObject(payload.settings?.runtimes, "settings.runtimes"),
   });
   settings.cacheKeepWarm = normalizeCacheKeepWarm({
     ...live.settings?.cacheKeepWarm,
