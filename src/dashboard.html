@@ -441,6 +441,18 @@
         </details>
       </section>
       <section>
+        <details class="fold" id="cuFold">
+        <summary><h2>Computer use</h2><span class="fold-line" id="cuLine">No screenshots seen yet</span></summary>
+        <div class="body">
+          <p class="section-note" id="cuFindings" hidden></p>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Session</th><th class="num">Screenshots</th><th class="num">Unique</th><th class="num">Repeated</th><th class="num">Image tokens (est.)</th><th class="num">Snapshot text</th><th class="num">Image share of input cost</th><th>Last size</th></tr></thead>
+            <tbody id="cuRows"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
         <details class="fold" id="bustFold">
         <summary><h2>Prompt cache misses</h2><span class="chip ok" id="bustPill">0 cache busts</span></summary>
         <div class="body">
@@ -1537,6 +1549,24 @@
         [row.name, row.id], [String(row.session || "").slice(0, 8), row.agent], [tokens(row.resultTokens)], usd(row.totalUsd), usd(row.directUsd), usd(row.laterCacheReadUsd)
       ]), "No tool results seen since the proxy started", 6);
     }
+    function renderComputerUse(data) {
+      const cu = data.computerUse || {};
+      const totals = cu.totals || {};
+      const findings = cu.findings || [];
+      const percent = (value) => value == null ? "n/a" : "\u2248" + Math.round(value * 100) + "%";
+      const size = (bytes) => bytes >= 1024 ? Math.round(bytes / 1024) + " KB" : (bytes || 0) + " B";
+      document.getElementById("cuLine").textContent = (cu.sessions || []).length
+        ? (findings.length ? plural(findings.length, "warning") + " \u00b7 " : "") + plural(totals.screenshotsSent, "screenshot") + ", " + tokens(totals.repeatedScreenshots) + " repeated \u00b7 image share of input cost " + percent(totals.imageShareOfInputCost)
+        : "No screenshots seen yet";
+      const note = document.getElementById("cuFindings");
+      note.hidden = !findings.length;
+      note.textContent = findings.map((finding) => finding.message).join(" ");
+      fillRows("cuRows", (cu.sessions || []).slice(0, 10).map((row) => [
+        [String(row.id).slice(0, 8), row.client], [tokens(row.screenshotsSent)], [tokens(row.uniqueScreenshots)], [tokens(row.repeatedScreenshots)],
+        [tokens(row.imageTokens), row.unmeasuredImages ? tokens(row.unmeasuredImages) + " not measured" : ""], [size(row.snapshotBytes)],
+        [percent(row.imageShareOfInputCost)], [row.lastWidth ? row.lastWidth + "x" + row.lastHeight : "n/a", row.model]
+      ]), "No screenshots seen since the proxy started", 8);
+    }
     function renderDiagnostics(data) {
       const busts = data.cacheBusts || [];
       const pill = document.getElementById("bustPill");
@@ -1730,6 +1760,7 @@
       renderThinking(data);
       renderMcp(data);
       renderToolCost(data);
+      renderComputerUse(data);
       renderTtl(data);
       updateModeSwitch(data);
       updateConfigButton(data.tunnel);

@@ -1,4 +1,4 @@
-// API-key /v1/messages requests that must stay native: the client's bytes go to Anthropic with the configured
+// API-key /v1/messages requests that must stay native (auto mode, and Anthropic's own computer and browser tools): the client's bytes go to Anthropic with the configured
 // Anthropic key, and the response comes back untouched. No routing, translation, trimming or ledger.
 import { resolveApiKey } from "./config.js";
 import { leaseCredential, sessionKeyFor, warmWindowMs } from "./credential-pool.js";
@@ -22,6 +22,18 @@ function isAnthropicProvider(provider) {
     return false;
   }
 }
+
+// Anthropic's computer and browser tools are declared by type and run batched calls tagged `toolset_name`. No other
+// request format can say either, so translating such a request would break it.
+const NATIVE_TOOL = /^(?:computer|browser)_(?:toolset_)?\d{8}$/;
+
+export function usesNativeScreenTools(body) {
+  if (Array.isArray(body?.tools) && body.tools.some((tool) => NATIVE_TOOL.test(String(tool?.type || "")))) return true;
+  // A history that carries toolset calls needs the field kept even when the tools are not declared again.
+  return Array.isArray(body?.messages) && body.messages.some((msg) => Array.isArray(msg?.content) && msg.content.some((block) => block?.toolset_name));
+}
+
+const NATIVE_MESSAGE = "Anthropic computer and browser tools need an Anthropic provider on api.anthropic.com with a key, and a claude- model. StingyRoute cannot translate them to another provider.";
 
 // The price of the model the client asked for. An unlisted model keeps the router's conservative default.
 function pricedAs(provider, model, config) {
@@ -49,7 +61,7 @@ export async function handleGuardedApi(req, res, config, { raw, parsed, reason, 
   if (reason === "safeguards") keepWarm?.begin({ mode: "api", headers: req.headers, body: parsed });
   const found = (config.providers || []).find((provider) => isAnthropicProvider(provider) && resolveApiKey(provider));
   if (!found || !/^claude-/.test(String(parsed.model || ""))) {
-    return sendError(res, 400, "invalid_request_error", guardedMessage(reason));
+    return sendError(res, 400, "invalid_request_error", reason === "native_tools" ? NATIVE_MESSAGE : guardedMessage(reason));
   }
   const provider = pricedAs(found, parsed.model, config);
   const headers = req.headers;
@@ -105,7 +117,7 @@ export async function handleGuardedApi(req, res, config, { raw, parsed, reason, 
         recordCompletion(state, {
           isFree: false, cachedTokens: usage.cached, cacheWriteTokens: usage.cacheWrite, rawTokens: promptTokens, forwardedTokens: promptTokens,
           promptTokens, completionTokens: usage.completion, costUsd, costSource, shadowUsd: shadow.usd, shadowBasis: shadow.basis,
-          agent, profile: profileName, provider: provider.id, model: redactLogText(parsed.model), route: [provider.id], routingMode, routeType: "guarded",
+          agent, profile: profileName, provider: provider.id, model: redactLogText(parsed.model), route: [provider.id], routingMode, routeType: reason === "native_tools" ? "native-tools" : "guarded",
         });
       },
       onUnreachable: (err) => sendError(res, 502, "api_error", `Could not reach Anthropic: ${redactLogText(err.code || err.message)}`),

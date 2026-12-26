@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { allFixtures, guardFixtures } from "./fixtures.js";
 import { compareFixture, loadExtraFixtures, printComparison, printPhase3, printTrace } from "./compare.js";
 import { SSE_REPLY, inputCost, prefixBreaks, replay } from "./harness.js";
+import { runPhase4 } from "./phase4.js";
 
 const OFF = { lineDedup: false, cacheBoosters: { anthropicSystemSplit: false, anthropicSystemSplitPassthrough: false } };
 const ON = { lineDedup: true, cacheBoosters: { anthropicSystemSplit: true, anthropicSystemSplitPassthrough: true } };
@@ -108,6 +109,7 @@ if (guard.exact !== guard.turns) failures += 1;
 if (!extra.found) console.log("Phase 3 fixtures: test/fixtures/phase3/ not present.");
 else console.log(`Phase 3 fixtures: ${extra.fixtures.length} included${extra.skipped.length ? `, skipped ${extra.skipped.join(", ")}` : ""}. They are not in the totals of the first two tables.`);
 if (extra.skipped.length) failures += 1;
+failures += await runPhase4();
 if (traceFile) printTrace(traceFile);
 else console.log("\nRun labelled: fixture replay, not a live bill. No paid calls were made. Use --trace <file> for recorded usage.");
 console.log(failures ? `${failures} check(s) FAILED` : "All determinism and passthrough checks passed.");

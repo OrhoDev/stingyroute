@@ -29,7 +29,7 @@ import { guardedMessage, guardedReason } from "./auto-mode.js";
 import { isCredentialFailure, isPooled, leaseCredential, sessionKeyFor, warmWindowMs } from "./credential-pool.js";
 import { dedupToolLines, lineDedupAllowed } from "./line-dedup.js";
 import { splitSystemCache } from "./system-split.js";
-import { boostForProvider, boosterSettings, sessionPinFor, conversationKey, hasConversationAnchor, stabilizeToolOrder, trackCacheKeyRequest, wantsAutoCache } from "./cache-boosters.js";
+import { boostForProvider, boosterSettings, sessionPinFor, conversationKey, hasConversationAnchor, stabilizeToolOrder, trackCacheKeyRequest, isOneShotScreenshot, wantsAutoCache } from "./cache-boosters.js";
 import { optimizeRequest, optimizeRequestAsync, detectCapabilities } from "./optimizer.js";
 import { DESCRIBE_PROMPT, rawVisionRequested } from "./image-cache.js";
 import { maybeReconcileOpenRouterCost } from "./reconcile.js";
@@ -1259,6 +1259,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       boost.responses = { clientKey, anchored: hasConversationAnchor(clientBody, headers) };
     }
     boost.autoCache = inbound === "anthropic" && wantsAutoCache(clientBody, headers, boost.key, config.settings, estimateInputTokens(clientBody));
+    boost.oneShot = inbound === "anthropic" && isOneShotScreenshot(clientBody);
   }
   // The vision sidecar is nobody's conversation: no session pin, dedup or breakpoint.
   const lane = sidecar ? "" : laneKey(clientBody, headers);
