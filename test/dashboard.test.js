@@ -139,7 +139,7 @@ describe("dashboard rendering", () => {
     assert.match($("subStats").textContent, /Served from cache/);
   });
 
-  it("lists free models first, keeps unused routes and switches the period", () => {
+  it("lists used models first, folds unconfigured routes and switches the period", () => {
     const { render, $ } = boot();
     const usage = (provider, model, requests, freeRequests = 0) => ({ provider, model, requests, freeRequests, inputTokens: 1000, outputTokens: 10, costUsd: 0 });
     render({
@@ -154,13 +154,48 @@ describe("dashboard rendering", () => {
       },
     });
     const names = () => $("models").children.map((row) => row.children[0].children[0].textContent);
-    assert.deepEqual(names(), ["llama", "quiet", "claude-x", "big"]);
+    assert.deepEqual(names(), ["llama", "claude-x", "big"]);
     assert.match($("models").textContent, /5 of 100 requests today/);
+    assert.doesNotMatch($("models").textContent, /no key/);
+    assert.match($("unconfiguredToggle").textContent, /1 unconfigured route$/);
+    $("unconfiguredToggle").onclick();
+    assert.deepEqual(names(), ["llama", "claude-x", "big", "quiet"]);
     assert.match($("models").textContent, /no key/);
-    assert.deepEqual($("models").children.map((row) => row.className), ["", "unused", "", ""]);
+    assert.deepEqual($("models").children.map((row) => row.className), ["", "", "", "unused"]);
     assert.match($("freeLine").textContent, /Free models today: 3 requests/);
     $("rangeAll").onclick();
     assert.match($("freeLine").textContent, /Free models all time: 40 requests/);
+  });
+});
+
+describe("dashboard period and subscriptions", () => {
+  const savings = (usd, count) => ({ netSaved: { usd, tokens: count }, cachePreserved: { usd, tokens: count } });
+
+  it("switches every top figure with the period toggle", () => {
+    const { render, $ } = boot();
+    render({
+      today: { paidSpendUsd: 0.0239 },
+      todayTotals: { requests: 2, freeHits: 1, claudeSubRequests: 3 },
+      todaySavings: savings(8.3998, 7881277),
+      totals: { paidSpendUsd: 12.5, requests: 10, freeHits: 9, claudeSubRequests: 1056 },
+      savings: savings(340.6194, 184083049),
+    });
+    assert.match($("kpis").textContent, /Paid today\$0\.0239/);
+    assert.match($("kpis").textContent, /\$8\.3998.*7\.9M tokens/);
+    assert.match($("subStats").textContent, /Claude turns3/);
+    $("rangeAll").onclick();
+    assert.match($("kpis").textContent, /Paid\$12\.50/);
+    assert.match($("kpis").textContent, /\$340\.62184\.1M tokens/);
+    assert.match($("subStats").textContent, /Claude turns1,056/);
+  });
+
+  it("hides the turn counter of a subscription that is off and unused", () => {
+    const { render, $ } = boot();
+    render({ subscription: { claude: true, codex: false } });
+    assert.match($("subStats").textContent, /Claude turns/);
+    assert.doesNotMatch($("subStats").textContent, /Codex turns/);
+    render({ subscription: { claude: true, codex: true } });
+    assert.match($("subStats").textContent, /Codex turns/);
   });
 });
 

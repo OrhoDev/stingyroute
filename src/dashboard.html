@@ -25,7 +25,7 @@
     * { box-sizing: border-box; }
     html, body { margin: 0; background: var(--bg); color: var(--text); }
     body { font: 15px/1.45 system-ui, sans-serif; }
-    main { max-width: 1180px; margin: 0 auto; padding: 18px 24px 40px; }
+    main { max-width: 1440px; margin: 0 auto; padding: 18px 24px 40px; }
     header {
       display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;
     }
@@ -91,6 +91,9 @@
     }
     .pill[hidden] { display: none; }
     section { margin-top: 24px; }
+    .range-bar { justify-content: flex-end; margin: 14px 0 0; }
+    .range-bar + .stats { margin-top: 6px; }
+    #unconfiguredToggle { margin-top: 4px; padding-left: 0; color: var(--text-dim); }
     .details { margin-top: 28px; }
     .details > section { margin-top: 0; border-bottom: 1px solid var(--border); }
     .fold > summary {
@@ -314,6 +317,12 @@
       </div>
     </section>
     <div id="overview">
+    <div class="section-head range-bar">
+      <div class="section-actions" role="group" aria-label="Usage period">
+        <button id="rangeToday" type="button" aria-pressed="true" title="Since 00:00 UTC">Today</button>
+        <button id="rangeAll" type="button" aria-pressed="false">All time</button>
+      </div>
+    </div>
     <div class="stats" id="kpis"></div>
     <section>
       <div class="section-head"><h2>Subscriptions</h2></div>
@@ -331,10 +340,6 @@
     <section>
       <div class="section-head">
         <h2>Models</h2>
-        <div class="section-actions" role="group" aria-label="Usage period">
-          <button id="rangeToday" type="button" aria-pressed="true">Today</button>
-          <button id="rangeAll" type="button" aria-pressed="false">All time</button>
-        </div>
       </div>
       <p class="section-note" id="freeLine"></p>
       <div class="scroll">
@@ -344,6 +349,7 @@
           <tbody id="models"></tbody>
         </table>
       </div>
+      <button id="unconfiguredToggle" type="button" aria-expanded="false" hidden></button>
     </section>
     <section>
       <div class="section-head">
@@ -534,6 +540,9 @@
     const diagFold = document.getElementById("diagFold");
     const fleetFold = document.getElementById("fleetFold");
     let range = "today";
+    let showUnconfigured = false;
+    // The setup hint last asked for by a subscription toggle, dropped once that client has sent a turn.
+    let subHint = "";
     // Newest stop already shown. The table reopens only when this changes.
     let stopSeen = "";
     const bustFold = document.getElementById("bustFold");
@@ -579,6 +588,7 @@
       const v = Number(n || 0);
       if (!v) return "$0.00";
       if (Math.abs(v) < 0.0001) return "$" + v.toFixed(6);
+      if (Math.abs(v) >= 10) return "$" + v.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
       return "$" + v.toFixed(4);
     }
     function moneyTitle(n) {
@@ -615,22 +625,31 @@
       card.append(el("span", null, label), el("b", null, value), el("small", null, sub));
       return card;
     }
+    // Counters and savings for the period picked at the top.
+    function ranged(data) {
+      return range === "today"
+        ? { totals: data.todayTotals || {}, savings: data.todaySavings }
+        : { totals: data.totals || {}, savings: data.savings };
+    }
     function renderStats(data) {
-      const t = data.totals || {};
-      const paid = Number((data.today || {}).paidSpendUsd || 0);
-      const requests = Number(t.requests || 0);
+      for (const [id, value] of [["rangeToday", "today"], ["rangeAll", "all"]]) {
+        document.getElementById(id).setAttribute("aria-pressed", String(range === value));
+      }
+      const today = range === "today";
+      const { totals: t, savings } = ranged(data);
+      const paid = Number(today ? (data.today || {}).paidSpendUsd || 0 : t.paidSpendUsd || 0);
       kpis.replaceChildren(
-        statCard("Paid today", money(paid), paidSubline(data) || "API spend, UTC day", "What paid API routes charged today. Free routes and subscriptions add nothing.", paid ? "" : "paid-zero"),
-        statCard("Free requests", pct(t.freeHits, t.requests) + "%", tokens(t.freeHits) + " of " + tokens(requests) + " routed, all time", "Share of routed requests answered by a free model. Subscription turns are not counted.")
+        statCard(today ? "Paid today" : "Paid", money(paid), paidSubline(data) || (today ? "API spend, UTC day" : "API spend"), "What paid API routes charged. Free routes and subscriptions add nothing.", paid ? "" : "paid-zero"),
+        statCard("Free requests", pct(t.freeHits, t.requests) + "%", compactCount(t.freeHits) + " of " + compactCount(t.requests) + " routed", "Share of routed requests answered by a free model. Subscription turns are not counted.")
       );
-      if (!data.savings) return;
-      const net = data.savings.netSaved;
-      const cache = data.savings.cachePreserved;
+      if (!savings) return;
+      const net = savings.netSaved;
+      const cache = savings.cachePreserved;
       kpis.append(
-        statCard("Saved by StingyRoute", "≈" + money(net.usd), tokens(net.tokens) + " tokens trimmed or moved to cheaper models",
+        statCard("Saved by StingyRoute", "≈" + money(net.usd), compactCount(net.tokens) + " tokens trimmed or moved to cheaper models",
           "Trimmed " + tokens(net.strippedTokens) + " (" + money(net.strippedUsd) + "), offloaded " + tokens(net.offloadedTokens) + " (" + money(net.offloadedUsd) + "). Estimated at API list prices; subscription plans are not billed per token."),
-        statCard("Saved by provider caching", "≈" + money(cache.usd), tokens(cache.tokens) + " tokens read from cache",
-          "The provider's own prompt cache, which StingyRoute keeps intact. Estimated at API list prices.")
+        statCard("Saved by provider caching", "≈" + money(cache.usd), compactCount(cache.tokens) + " tokens read from cache",
+          tokens(cache.tokens) + " tokens. The provider's own prompt cache, which StingyRoute keeps intact. Estimated at API list prices.")
       );
     }
     function routeState(q) {
@@ -672,12 +691,9 @@
         list.push({ ...row, kind: plan ? "plan" : row.freeRequests && row.freeRequests === row.requests ? "free" : "paid" });
       }
       const order = { free: 0, plan: 1, paid: 2 };
-      return list.sort((a, b) => order[a.kind] - order[b.kind] || b.requests - a.requests);
+      return list.sort((a, b) => Boolean(b.requests) - Boolean(a.requests) || order[a.kind] - order[b.kind] || b.requests - a.requests);
     }
     function renderModels(data) {
-      for (const [id, value] of [["rangeToday", "today"], ["rangeAll", "all"]]) {
-        document.getElementById(id).setAttribute("aria-pressed", String(range === value));
-      }
       const list = modelList(data);
       const free = list.filter((row) => row.kind === "free");
       const sum = (key) => free.reduce((total, row) => total + Number(row[key] || 0), 0);
@@ -685,13 +701,21 @@
         + plural(sum("requests"), "request") + " · " + compactCount(sum("inputTokens")) + " tokens in · " + compactCount(sum("outputTokens")) + " tokens out";
       const body = document.getElementById("models");
       body.replaceChildren();
-      if (!list.length) {
+      const unconfigured = (item) => !item.requests && item.quota && !item.quota.hasKey;
+      const hidden = list.filter(unconfigured);
+      const shown = list.filter((item) => !unconfigured(item));
+      const toggle = document.getElementById("unconfiguredToggle");
+      toggle.hidden = !hidden.length;
+      toggle.textContent = (showUnconfigured ? "▾ " : "▸ ") + plural(hidden.length, "unconfigured route");
+      toggle.setAttribute("aria-expanded", String(showUnconfigured));
+      if (showUnconfigured) shown.push(...hidden);
+      if (!shown.length) {
         const row = document.createElement("tr");
         row.append(el("td", { className: "empty", colspan: "7" }, "No models used yet"));
         body.append(row);
         return;
       }
-      for (const item of list) {
+      for (const item of shown) {
         const name = document.createElement("td");
         const via = el("span", { className: "sub" }, item.provider + " · ");
         via.append(el("span", { className: "kind " + item.kind }, item.kind));
@@ -1232,6 +1256,10 @@
       // Compaction summaries carry the whole conversation, so turning this on never includes them.
       subOffload: ["offload", (on) => ({ offloadHints: on ? { enabled: true, classes: ["auxiliary"], agentTypes: ["Explore"] } : { enabled: false } }), "Needs Claude Sub and CLAUDE_CODE_GATEWAY_HINT_HEADERS=1"],
     };
+    function subConfigured(id, t) {
+      const counter = { subClaude: "claudeSubRequests", subCodex: "codexSubRequests", subOffload: "subOffloadedCount" }[id];
+      return Number(t[counter] || 0) > 0;
+    }
     function setSubStatus(text, isError) {
       const line = document.getElementById("subStatus");
       line.hidden = !text;
@@ -1243,7 +1271,8 @@
         const on = !(latest && latest.subscription && latest.subscription[key]);
         try {
           await saveSettings({ subscriptionPassthrough: patch(on) });
-          setSubStatus(on ? hint : "", false);
+          subHint = on && !subConfigured(id, (latest && latest.totals) || {}) ? id : "";
+          setSubStatus(subHint ? hint : "", false);
           await tick();
         } catch (err) {
           setSubStatus(err.message, true);
@@ -1279,7 +1308,8 @@
       return "Claude plan utilization: " + parts.join(" · ") + " (as of " + new Date(limit.at).toLocaleTimeString() + ")";
     }
     function renderSubscription(data) {
-      const t = data.totals || {};
+      const all = data.totals || {};
+      const t = ranged(data).totals;
       const state = data.subscription || {};
       for (const [id, [key]] of Object.entries(SUB_TOGGLES)) {
         const button = document.getElementById(id);
@@ -1287,7 +1317,11 @@
         button.setAttribute("aria-pressed", String(on));
         button.textContent = button.dataset.label;
         button.disabled = Boolean(data.tunnel);
-        button.title = data.tunnel ? "Disabled while --tunnel is active" : "";
+        button.title = data.tunnel ? "Disabled while --tunnel is active" : SUB_TOGGLES[id][2];
+      }
+      if (subHint && subConfigured(subHint, all)) {
+        subHint = "";
+        setSubStatus("");
       }
       const claude = subUsage(t, "claudeSub");
       const codex = subUsage(t, "codexSub");
@@ -1296,10 +1330,10 @@
       stats.replaceChildren();
       stats.hidden = !(state.claude || state.codex || claude.turns || codex.turns || t.subOffloadedCount);
       if (!stats.hidden) {
-        const used = (prefix) => compactCount(subUsage(t, prefix).prompt) + " in · " + compactCount(t[prefix + "OutputTokens"]) + " out, all time";
+        const used = (prefix) => compactCount(subUsage(t, prefix).prompt) + " in · " + compactCount(t[prefix + "OutputTokens"]) + " out";
         for (const [label, value, note, title] of [
-          ["Claude turns", tokens(claude.turns), used("claudeSub"), ""],
-          ["Codex turns", tokens(codex.turns), used("codexSub"), ""],
+          ...(state.claude || claude.turns ? [["Claude turns", tokens(claude.turns), used("claudeSub"), ""]] : []),
+          ...(state.codex || codex.turns ? [["Codex turns", tokens(codex.turns), used("codexSub"), ""]] : []),
           ["Served from cache", prompt ? rateLabel((claude.read + codex.read) / prompt) : "n/a", "of subscription input", "cache read / (cache read + cache write + uncached input), subscription turns"],
           ["Moved off the plan", plural(t.subOffloadedCount, "turn"), "plus " + compactCount(Number(t.claudeSubTokensStripped || 0) + Number(t.codexSubTokensStripped || 0)) + " tokens trimmed",
             "Offloaded: " + savedText(t.subOffloadedTokens) + " estimated input tokens. Trimmed from tool output: " + savedText(Number(t.claudeSubTokensStripped || 0) + Number(t.codexSubTokensStripped || 0))]
@@ -1313,10 +1347,13 @@
       const limits = document.getElementById("claudeLimits");
       limits.textContent = limitsText(data.claudeRateLimit);
       limits.hidden = !limits.textContent;
+      // The warning is about the client's habits, so it reads all of the history.
+      const allClaude = subUsage(all, "claudeSub");
+      const allCodex = subUsage(all, "codexSub");
       const low = [
-        ["Claude Sub", claude.rate, claude.turns],
-        ["Codex Sub", codex.rate, codex.turns],
-        ["Paid API", t.cacheHitRate, Number(t.requests || 0) - Number(t.freeHits || 0)]
+        ["Claude Sub", allClaude.rate, allClaude.turns],
+        ["Codex Sub", allCodex.rate, allCodex.turns],
+        ["Paid API", all.cacheHitRate, Number(all.requests || 0) - Number(all.freeHits || 0)]
       ].filter(([, rate, turns]) => rate != null && turns >= MIN_TURNS_FOR_WARNING && rate < LOW_CACHE_RATE);
       const warn = document.getElementById("cacheWarn");
       warn.textContent = low.length
@@ -1801,6 +1838,10 @@
         if (latest) render(latest);
       };
     }
+    document.getElementById("unconfiguredToggle").onclick = () => {
+      showUnconfigured = !showUnconfigured;
+      if (latest) render(latest);
+    };
     feedMore.onclick = () => {
       feedExpanded = !feedExpanded;
       if (!feedExpanded) openId = null;

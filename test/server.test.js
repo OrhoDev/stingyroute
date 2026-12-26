@@ -366,7 +366,7 @@ describe("server", () => {
     const html = await dash.text();
     assert.match(html, /rel="icon"/);
     assert.match(html, /data:image\/svg\+xml/);
-    assert.match(html, /width="20" height="20"/);
+    assert.match(html, /width="24" height="24"/);
     assert.match(html, /r="12\.5"/);
     const svg = await fetch(`http://127.0.0.1:${port}/favicon.svg`);
     assert.equal(svg.status, 200);

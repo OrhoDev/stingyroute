@@ -26,4 +26,26 @@ describe("per-model usage", () => {
     setStatePath(null);
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it("counts today's totals from the start of the day", () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-today-"));
+    setStatePath(path.join(dir, "state.json"));
+    const state = loadState({ persist: false });
+    const turn = { provider: "groq", model: "llama", isFree: true, promptTokens: 100, rawTokens: 120, forwardedTokens: 100 };
+    const yesterday = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    recordCompletion(state, turn, yesterday);
+    recordCompletion(state, turn);
+    recordSubscriptionTurn(state, { mode: "claude-sub", model: "opus", inputTokens: 10 });
+    const { todayTotals, totals, today } = snapshotHealth(state, { providers: [] });
+    assert.equal(totals.requests, 2);
+    assert.equal(todayTotals.requests, 1);
+    assert.equal(todayTotals.freeHits, 1);
+    assert.equal(todayTotals.tokensStripped, 20);
+    assert.equal(todayTotals.claudeSubRequests, 1);
+    assert.equal(today.base, undefined);
+    assert.equal(Object.values(state.days).filter((day) => day.base).length, 1);
+    resetMemoryForTests();
+    setStatePath(null);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 });

@@ -530,7 +530,25 @@ function dayBucket(state, now = new Date()) {
   const key = todayKey(now);
   if (!state.days[key]) state.days[key] = emptyDay();
   else state.days[key] = ensureDayShape(state.days[key]);
+  // The totals as the day began, so today's figures are the difference. Only the newest day needs them.
+  if (!state.days[key].base) {
+    for (const [other, day] of Object.entries(state.days)) if (other < key) delete day.base;
+    state.days[key].base = { ...state.totals };
+  }
   return state.days[key];
+}
+
+// Call before adding to the totals, or the first event of a day lands in that day's starting figures.
+export function startDay(state, now = new Date()) {
+  dayBucket(state, now);
+}
+
+function totalsSince(totals, base) {
+  const out = {};
+  for (const [name, value] of Object.entries(totals)) {
+    if (typeof value === "number") out[name] = value - (Number(base[name]) || 0);
+  }
+  return out;
 }
 
 export function quotaBucket(state, key, resetUtcHour, now = Date.now()) {
@@ -648,6 +666,7 @@ function addSavings(totals, savings) {
 }
 
 function addSpend(state, entry, now) {
+  startDay(state, now);
   const totals = state.totals;
   const cost = safeSpendUsd(entry.costUsd);
   chargeCurrentLane(cost);
@@ -704,6 +723,7 @@ function addModelUsage(state, entry, usage, now) {
 const modelRows = (rows) => Object.values(rows || {}).sort((a, b) => b.requests - a.requests);
 
 export function recordOutput(state, identity, turn, config) {
+  startDay(state);
   state.output = state.output || emptyOutput();
   noteCuUsage(requestContext(), turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) });
   const attributed = recordToolTurn(identity, turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) });
@@ -756,6 +776,7 @@ export function recordKeepWarmSpend(state, entry, now = new Date()) {
 }
 
 export function recordCompletion(state, entry, now = new Date()) {
+  startDay(state, now);
   const totals = state.totals;
   totals.requests += 1;
   if (entry.isFree) totals.freeHits += 1;
@@ -893,6 +914,7 @@ export function reconcileRecentCost(state, { generationId, actualCost, now = new
 
 // Subscription turns cost no API money and stay out of the request, spend and cache-rate totals.
 export function recordSubscriptionTurn(state, entry, now = new Date()) {
+  startDay(state, now);
   const totals = state.totals;
   const prefix = entry.mode === "codex-sub" ? "codexSub" : "claudeSub";
   const add = (name, value) => {
@@ -939,6 +961,7 @@ export function recordSubscriptionTurn(state, entry, now = new Date()) {
 }
 
 export function recordSubscriptionOffload(state, tokens) {
+  startDay(state);
   state.totals.subOffloadedCount = (state.totals.subOffloadedCount || 0) + 1;
   state.totals.subOffloadedTokens = (state.totals.subOffloadedTokens || 0) + (tokens || 0);
   scheduleSave();
@@ -1229,13 +1252,14 @@ export function snapshotHealth(state, config, now = Date.now()) {
       resetAt: bucket.dayStart + 24 * 60 * 60 * 1000,
     };
   }
-  const day = dayBucket(state, new Date(now));
+  const { base, ...day } = dayBucket(state, new Date(now));
   const totals = { ...EMPTY().totals, ...(state.totals || {}), ...cacheMetrics(state.totals || {}) };
   return {
     ok: true,
     uptimeSec: Math.round(process.uptime()),
     totals,
     today: day,
+    todayTotals: totalsSince(state.totals || {}, base),
     modelUsage: { today: modelRows(day.models), all: modelRows(state.models) },
     quotas,
     calibration: state.calibration,

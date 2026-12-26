@@ -2,7 +2,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordVisualLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn, recordSafeguardRequest, recordFallbackCheck } from "./state.js";
+import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordVisualLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn, recordSafeguardRequest, recordFallbackCheck, startDay } from "./state.js";
 import { admitAgent, agentGuardSnapshot, laneFor, sendStop, withAgentContext } from "./agent-guard.js";
 import { carriesSafeguards, guardedMessage, guardedReason, isFallbackCheck } from "./auto-mode.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
@@ -329,6 +329,7 @@ function healthPayload(config, keepWarm) {
   snap.autoOffload = { at: sub?.autoOffloadAtUtilization ?? null, active: autoOffloadActive(config) };
   snap.pace = computePace(config.runtime.claudeRateLimit);
   snap.savings = savingsSummary(snap.totals, config.runtime);
+  snap.todaySavings = savingsSummary(snap.todayTotals, config.runtime);
   snap.claudeRateLimit = config.runtime.claudeRateLimit || null;
   snap.agentGuard = agentGuardSnapshot();
   snap.scheduledWakes = wakeSnapshot();
@@ -1110,6 +1111,7 @@ async function handleProxyRequest(req, res, config, keepWarm) {
         }
         const result = handleHookEvent({ target: "claude", event: "post-tool", payload: parsed, config, persistMetrics: false });
         const state = loadState();
+        startDay(state);
         state.totals.hookCallsCount = (state.totals.hookCallsCount || 0) + 1;
         state.totals.hookTokensSaved = (state.totals.hookTokensSaved || 0) + Math.max(0, result.stats?.savedChars ? Math.ceil(result.stats.savedChars / 3) : 0);
         flushStateSync();
