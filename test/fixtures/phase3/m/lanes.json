@@ -1,0 +1,11 @@
+[
+  { "name": "autonomous-loop", "kind": "main", "gapsMin": [0.5, 1, 2, 0.5, 4], "expect": { "ttl": "5m", "reason": "under_5m" } },
+  { "name": "one-coffee-break", "kind": "main", "gapsMin": [1, 12, 1], "expect": { "ttl": "5m", "reason": "single_gap" } },
+  { "name": "human-recurring-breaks", "kind": "main", "gapsMin": [2, 9, 1, 22, 3], "expect": { "ttl": "1h", "reason": "recurring_5_to_60m" } },
+  { "name": "overnight", "kind": "main", "gapsMin": [2, 600, 3, 900], "expect": { "ttl": "5m", "reason": "over_60m" } },
+  { "name": "fast-subagent", "kind": "subagent", "gapsMin": [0.2, 0.4, 0.3], "expect": { "ttl": "5m", "reason": "subagent_no_pause" } },
+  { "name": "subagent-waiting-on-build", "kind": "subagent", "gapsMin": [0.3, 8], "expect": { "ttl": "1h", "reason": "subagent_pauses" } },
+  { "name": "heartbeat-3m", "kind": "scheduled", "gapsMin": [3, 3, 3], "expect": { "ttl": "5m", "reason": "scheduled_le_5m" } },
+  { "name": "heartbeat-30m", "kind": "scheduled", "gapsMin": [30, 30], "expect": { "ttl": "1h", "reason": "scheduled_5_to_60m" } },
+  { "name": "heartbeat-2h", "kind": "scheduled", "gapsMin": [120, 120], "expect": { "ttl": "5m", "reason": "scheduled_over_60m" } }
+]

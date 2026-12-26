@@ -723,6 +723,9 @@ export function recordOutput(state, identity, turn, config) {
 // not a completed request, so request, free-hit and token totals stay untouched.
 export function recordFailedAttempt(state, entry, now = new Date()) {
   addSpend(state, entry, now);
+  if (entry.offloaded && entry.costUsd) {
+    state.totals.offloadedSavedUsd = (state.totals.offloadedSavedUsd || 0) - safeSpendUsd(entry.costUsd);
+  }
   if (entry.costUsd) addModelUsage(state, entry, { costUsd: safeSpendUsd(entry.costUsd) }, now);
   pushRecent(state, {
     at: now.toISOString(),
@@ -754,6 +757,7 @@ export function recordFailedAttempt(state, entry, now = new Date()) {
 // A cache warming ping is billed but is not a request anyone made, so it only counts against budgets.
 export function recordKeepWarmSpend(state, entry, now = new Date()) {
   addSpend(state, entry, now);
+  if (!entry.isFree) state.totals.keepWarmSpendUsd = (state.totals.keepWarmSpendUsd || 0) + safeSpendUsd(entry.costUsd);
   scheduleSave();
 }
 
@@ -812,6 +816,8 @@ export function recordCompletion(state, entry, now = new Date()) {
   }, now);
   addSavings(totals, entry.savings);
   totals.shadowBillUsd += entry.shadowUsd || 0;
+  if (entry.shadowBasis === "model") totals.shadowModelUsd = (totals.shadowModelUsd || 0) + (entry.shadowUsd || 0);
+  if (entry.shadowBasis === "override") totals.shadowOverrideUsd = (totals.shadowOverrideUsd || 0) + (entry.shadowUsd || 0);
   dayBucket(state, now).shadowBillUsd += entry.shadowUsd || 0;
   const recentAt = now.toISOString();
   pushRecent(state, {

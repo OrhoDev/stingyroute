@@ -7,7 +7,7 @@ import { runtimeIdentity } from "./runtimes.js";
 export const WAKE_KEY_MAX = 200;
 export const WAKE_RECENT_MAX = 20;
 export const DEFAULT_WAKE_IDLE_MINUTES = 20;
-const HEARTBEAT_CLIENTS = new Set(["openclaw", "cline", "openhands"]);
+export const HEARTBEAT_CLIENTS = new Set(["openclaw", "cline", "openhands"]);
 
 const seen = new Map();
 let recent = [];

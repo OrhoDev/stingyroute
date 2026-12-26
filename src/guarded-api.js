@@ -4,13 +4,13 @@ import { resolveApiKey } from "./config.js";
 import { leaseCredential, sessionKeyFor, warmWindowMs } from "./credential-pool.js";
 import { conversationKey } from "./cache-boosters.js";
 import { guardedMessage, hasSafeguardResults } from "./auto-mode.js";
-import { effectiveRoutingMode, resolveAgent, resolveCost, computeShadow, skipReason, headerHasFlag, budgetOnlyHeld } from "./router.js";
+import { effectiveRoutingMode, resolveAgent, resolveCost, skipReason, headerHasFlag, budgetOnlyHeld } from "./router.js";
 import { clientHeaders, relay } from "./passthrough-common.js";
 import { responseHeaders, upstreamOrigin } from "./passthrough-claude.js";
 import { estimateInputTokens, loadState, recordCompletion, recordOutput, recordSafeguardResponse, reserveBudget } from "./state.js";
 import { createSplitMeter } from "./output-waste.js";
 import { fleetIdentity } from "./fleet.js";
-import { priceFor } from "./pricing.js";
+import { priceFor, shadowFor } from "./pricing.js";
 import { redactLogText } from "./redact.js";
 
 // Only Anthropic itself. An Anthropic-compatible endpoint elsewhere is another provider.
@@ -99,10 +99,11 @@ export async function handleGuardedApi(req, res, config, { raw, parsed, reason, 
         };
         const { costUsd, costSource } = resolveCost(provider, usage, config);
         const promptTokens = usage.prompt + usage.cached + usage.cacheWrite;
+        const shadow = shadowFor({ runtime: config.runtime, providers: config.providers, model: parsed.model, rawTokens: promptTokens, promptTokens, cacheReadTokens: usage.cached, cacheWriteTokens: usage.cacheWrite, outputTokens: usage.completion });
         recordOutput(state, fleetIdentity(headers, parsed), { model: redactLogText(parsed.model), inputTokens: usage.prompt, cacheReadTokens: usage.cached, cacheWriteTokens: usage.cacheWrite, outputTokens: usage.completion, meter }, config);
         recordCompletion(state, {
           isFree: false, cachedTokens: usage.cached, cacheWriteTokens: usage.cacheWrite, rawTokens: promptTokens, forwardedTokens: promptTokens,
-          promptTokens, completionTokens: usage.completion, costUsd, costSource, shadowUsd: computeShadow(config.runtime, promptTokens, usage.completion),
+          promptTokens, completionTokens: usage.completion, costUsd, costSource, shadowUsd: shadow.usd, shadowBasis: shadow.basis,
           agent, profile: profileName, provider: provider.id, model: redactLogText(parsed.model), route: [provider.id], routingMode, routeType: "guarded",
         });
       },

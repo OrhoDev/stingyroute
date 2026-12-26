@@ -7,9 +7,10 @@ import path from "node:path";
 import { conversationKey } from "./cache-boosters.js";
 import { atomicWriteJson, providerById, stingyHome } from "./config.js";
 import { redactLogText } from "./redact.js";
+import { longContextDefaults, priceFor, rateCard } from "./pricing.js";
 import { clientEffort } from "./lane-caps.js";
 import { effectiveRoutingMode, paidBudget, resolveAgent, resolveRoute, routeChat } from "./router.js";
-import { loadState, paidSpendToday } from "./state.js";
+import { estimateInputTokens, loadState, paidSpendToday } from "./state.js";
 
 const LANE_MAX = 2000;
 const LANE_FILE = "offload-lanes.json";
@@ -142,6 +143,51 @@ function laneCapsFor(args, requestHeaders) {
   return pin.caps ? { ...pin.caps, asked: clientEffort(request) } : null;
 }
 
+// Output assumed when comparing targets. Side lanes reply briefly and read a lot.
+const COMPARE_OUTPUT_TOKENS = 1000;
+
+// Estimated cost of one call on a provider for a prompt of this size, or null when its price is unknown.
+function callUsd(provider, promptTokens) {
+  if (provider.isFree === true) return 0;
+  const listed = provider.modelPrices?.[provider.model] || provider;
+  let input = Number(listed.inputCostPer1M);
+  let output = Number(listed.outputCostPer1M);
+  if (!(input > 0)) {
+    const table = priceFor(provider.model);
+    if (!table) return null;
+    ({ input, output } = table);
+  }
+  const tier = provider.longContextThreshold == null ? longContextDefaults(provider.model) : provider;
+  const over = tier.longContextThreshold && promptTokens > tier.longContextThreshold;
+  const inputRate = input * (over ? Number(tier.longContextInputMultiplier ?? 2) : 1);
+  const outputRate = (output || 0) * (over ? Number(tier.longContextOutputMultiplier ?? 2) : 1);
+  return (promptTokens * inputRate + COMPARE_OUTPUT_TOKENS * outputRate) / 1_000_000;
+}
+
+// Haiku 5.5 is 5x dearer past 100k prompt tokens. Such a lane tries it only after the targets that are now cheaper.
+// Every other provider keeps the order the user gave.
+export function cliffOrder(providers, waterfall, promptTokens) {
+  const order = [...(waterfall || [])];
+  const find = (id) => providers.find((provider) => provider.id === id);
+  for (const id of waterfall || []) {
+    const haiku = find(id);
+    if (!haiku || !rateCard(haiku.model, [], promptTokens)?.longContext || !/haiku-5[-.]5/i.test(haiku.model)) continue;
+    const cost = callUsd(haiku, promptTokens);
+    const at = order.indexOf(id);
+    let last = -1;
+    for (let i = at + 1; i < order.length; i += 1) {
+      const other = find(order[i]);
+      const usd = other ? callUsd(other, promptTokens) : null;
+      if (usd != null && usd < cost) last = i;
+    }
+    if (last >= 0) {
+      order.splice(at, 1);
+      order.splice(last, 0, id);
+    }
+  }
+  return order;
+}
+
 // The routeChat arguments for an offloaded request, or null when the client's own limits rule the target out.
 // The target never loosens what the original route allowed: free-only, paid-only, training, budget and cost caps.
 function offloadArgs(args, settings, pin) {
@@ -157,7 +203,8 @@ function offloadArgs(args, settings, pin) {
   const costCaps = [origin.profile.maxRequestCostUsd, base.maxRequestCostUsd].filter((cap) => cap != null);
   const profile = {
     ...base,
-    waterfall: pin ? [pin.providerId] : base.waterfall,
+    // Only the first request of a lane chooses. The pin then holds, however far the prompt grows.
+    waterfall: pin ? [pin.providerId] : cliffOrder(config.providers, base.waterfall, estimateInputTokens(args.clientBody || body, 1)),
     excludeTrainingFree: Boolean(base.excludeTrainingFree || origin.profile.excludeTrainingFree),
     dailyBudgetUsd: Math.min(originBudget, paidBudget(base, config, targetMode)),
     ...(costCaps.length ? { maxRequestCostUsd: Math.min(...costCaps) } : {}),

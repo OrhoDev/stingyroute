@@ -1,7 +1,7 @@
 import { fleetIdentity, recordFleetTurn } from "./fleet.js";
 import { createSplitMeter } from "./output-waste.js";
 import { laneKey, noteCacheRead, noteServed, planRoute } from "./affinity.js";
-import { fallbackPrice, normalizeModel, priceFor, routedSavings } from "./pricing.js";
+import { fallbackPrice, longContextDefaults, normalizeModel, priceFor, rateCard, routedSavings, shadowFor } from "./pricing.js";
 import { resolveApiKey, apiKeysFor, providerById, isLocalBaseUrl, builtInFreeProfile, readOpenRouterModelCache } from "./config.js";
 import { redactLogText } from "./redact.js";
 import { applyLaneCaps } from "./lane-caps.js";
@@ -428,7 +428,13 @@ function unknownPaidPassthrough(provider, config) {
   return !modelPriceEntry(provider);
 }
 
+// A model with a long-prompt tier keeps it unless the provider entry sets its own threshold.
 function pricingProvider(provider, config) {
+  const priced = configuredPricing(provider, config);
+  return priced?.longContextThreshold == null ? { ...priced, ...longContextDefaults(priced?.model) } : priced;
+}
+
+function configuredPricing(provider, config) {
   const priced = modelPriceEntry(provider);
   if (priced) return { ...provider, ...priced };
   if (unknownPaidPassthrough(provider, config)) {
@@ -482,7 +488,7 @@ export function computeCost(provider, usage, config) {
 }
 
 // Dollar value of what this request saved, for the dashboard. The client's requested model is the baseline.
-function requestSavings(config, { provider, requestedModel, offloaded, rawTokens, forwardedTokens, completionTokens, costUsd }) {
+function requestSavings(config, { provider, requestedModel, offloaded, rawTokens, forwardedTokens, completionTokens, costUsd, billed }) {
   const fallback = fallbackPrice(config.runtime);
   const own = pricingProvider(provider, config);
   const ownInput = Number(own.inputCostPer1M || 0);
@@ -494,7 +500,8 @@ function requestSavings(config, { provider, requestedModel, offloaded, rawTokens
     isFree: requestUsesFreeModel(provider, config),
     offloaded,
     switched: normalizeModel(requestedModel) !== normalizeModel(provider.model),
-    baseline: priceFor(requestedModel, config.providers),
+    baseline: rateCard(requestedModel, config.providers, billed?.promptTokens),
+    parts: billed && { promptTokens: billed.promptTokens, cacheReadTokens: billed.cached, cacheWriteTokens: billed.cacheWrite },
     served: { input: ownInput, output: Number(own.outputCostPer1M || 0) },
     fallback,
   });
@@ -502,6 +509,14 @@ function requestSavings(config, { provider, requestedModel, offloaded, rawTokens
 
 export function computeShadow(runtime, rawTokens, outputTokens) {
   return ((rawTokens || 0) * (runtime.shadowBillInputPer1M || 0) + (outputTokens || 0) * (runtime.shadowBillOutputPer1M || 0)) / 1_000_000;
+}
+
+// What this request would have cost without StingyRoute, at the price of the model the client asked for.
+function requestShadow(config, model, rawTokens, billed) {
+  return shadowFor({
+    runtime: config.runtime, providers: config.providers, model, rawTokens, promptTokens: billed.promptTokens,
+    cacheReadTokens: billed.cached, cacheWriteTokens: billed.cacheWrite, outputTokens: billed.completion,
+  });
 }
 
 // List price per 1M tokens as the break-even check and the tier ladder see it. A free route costs nothing.
@@ -1320,6 +1335,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const billed = billedUsageParts(usage);
       if (billed.promptTokens) updateCalibration(state, provider.id, estimated, billed.promptTokens);
       const resolved = resolveCost(provider, usage, config);
+      const shadow = requestShadow(config, requestedModel, rawEstimate, billed);
       recordCompletion(state, {
         isFree: requestUsesFreeModel(provider, config),
         cachedTokens: usage.cached,
@@ -1328,7 +1344,10 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         costUsd: resolved.costUsd,
         costSource: resolved.costSource,
         generationId: usage.id || openai?.id || "",
-        shadowUsd: computeShadow(config.runtime, rawEstimate, usage.completion),
+        shadowUsd: shadow.usd,
+        shadowBasis: shadow.basis,
+        // A retried offload attempt is money the baseline would not have spent.
+        savings: offloaded ? { offloadedSavedUsd: -resolved.costUsd } : null,
         agent,
         profile: profileName,
         provider: provider.id,
@@ -1374,6 +1393,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       if (!(resolved.costUsd > 0)) return;
       const billed = billedUsageParts(billable);
       recordFailedAttempt(state, {
+        offloaded,
         isFree: requestUsesFreeModel(provider, config),
         costUsd: resolved.costUsd,
         costSource: resolved.costSource,
@@ -1648,7 +1668,8 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       const resolved = resolveCost(provider, usage, config);
       const costUsd = resolved.costUsd;
       const costSource = resolved.costSource;
-      const shadowUsd = computeShadow(config.runtime, rawEstimate, usage.completion);
+      const shadow = requestShadow(config, requestedModel, rawEstimate, billed);
+      const shadowUsd = shadow.usd;
       const roi = cacheRoi(provider, usage);
       const cliff = cliffMultipliers(provider, optimized.forwardedTokens);
       recordFleetTurn(fleet, fleetTurn(provider.model, usage, billed, optimized, offloaded));
@@ -1697,6 +1718,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           forwardedTokens: optimized.forwardedTokens,
           completionTokens: usage.completion,
           costUsd,
+          billed,
         }),
         cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
         cacheWritePremiumUsd: roi.cacheWritePremiumUsd,
@@ -1706,6 +1728,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
         costSource,
         generationId: usage.id || openai.id || "",
         shadowUsd,
+        shadowBasis: shadow.basis,
         agent,
         profile: profileName,
         provider: provider.id,
@@ -1864,7 +1887,8 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   const resolved = resolveCost(result.provider, parsed, config);
   const costUsd = resolved.costUsd;
   const costSource = resolved.costSource;
-  const shadowUsd = computeShadow(config.runtime, result.rawEstimate, parsed.completion);
+  const shadow = requestShadow(config, result.requestedModel, result.rawEstimate, billed);
+  const shadowUsd = shadow.usd;
   const roi = cacheRoi(result.provider, parsed);
   const cliff = cliffMultipliers(result.provider, result.optimized.forwardedTokens);
   recordFleetTurn(result.fleet, fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded));
@@ -1911,6 +1935,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
       forwardedTokens: result.optimized.forwardedTokens,
       completionTokens: parsed.completion,
       costUsd,
+      billed,
     }),
     cacheReadSavingsUsd: roi.cacheReadSavingsUsd,
     cacheWritePremiumUsd: roi.cacheWritePremiumUsd,
@@ -1920,6 +1945,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
     costSource,
     generationId: parsed.id || "",
     shadowUsd,
+    shadowBasis: shadow.basis,
     agent: result.agent,
     profile: result.profileName,
     provider: result.provider.id,
