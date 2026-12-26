@@ -165,6 +165,13 @@ export function spliceJson(text, before, after, { addKeys = false } = {}) {
   const walk = (from, to) => {
     if (from === to) return skipValue();
     space();
+    // A block that became another kind of block, such as an image replaced by text, is written whole.
+    if (from?.type !== to?.type && typeof from?.type === "string" && typeof to?.type === "string") {
+      const start = pos;
+      skipValue();
+      edits.push([start, pos, JSON.stringify(to)]);
+      return;
+    }
     if (typeof from === "string" && typeof to === "string") {
       const start = pos;
       if (text[pos] !== '"') fail();

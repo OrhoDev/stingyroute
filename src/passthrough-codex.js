@@ -14,6 +14,7 @@ import { redactLogText } from "./redact.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
 import { fallbackPrice, subscriptionSavings } from "./pricing.js";
 import { createSplitMeter } from "./output-waste.js";
+import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
 import { guardedMessage, guardedReason } from "./auto-mode.js";
 import { admitAgent, laneFor, sendStop } from "./agent-guard.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
@@ -230,6 +231,8 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
   if (guarded) return sendError(res, 400, "invalid_request_error", guardedMessage(guarded));
   const stop = admitAgent(laneFor(req.headers, parsed), { body: parsed, settings: config.settings, res });
   if (stop) return sendStop(res, stop, "openai");
+  const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
+  if (looping) return sendStop(res, looping, "openai");
 
   // A compressed or unreadable body goes through untouched.
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
@@ -257,7 +260,8 @@ export async function handleCodexSub(req, res, config, route, { readBodyBytes, f
     return;
   }
 
-  let trimmed = trimBody(parsed, config);
+  const seen = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime?.blobSpilloverDir || path.join(process.cwd(), "blobs") });
+  let trimmed = trimBody(seen, config);
   if (lineDedupAllowed(parsed, laneKey(parsed, req.headers), config.settings)) {
     const deduped = dedupToolLines(trimmed.body);
     if (deduped !== trimmed.body) {

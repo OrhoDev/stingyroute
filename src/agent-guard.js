@@ -145,6 +145,9 @@ function budgetStop(lane, config, state, session) {
   return null;
 }
 
+// Lists a stop decided elsewhere on the dashboard. A request naming no session has no lane to list.
+export const noteStop = (lane, stop, now = Date.now()) => (lane ? note(lane, stop, now) : stop);
+
 // Failed tool results at the end of the history, since the last message the user typed. Only Anthropic marks them.
 function trailingToolErrors(body) {
   let count = 0;
@@ -225,7 +228,7 @@ export function admitAgent(lane, { body, settings, res, paid = false, classifier
   if (classifier) return null;
   // A stop with no timer is over once a request of this lane passes the same check.
   for (const row of stops) {
-    if (row.key === lane.key && row.until == null && (paid || row.kind === "tool_errors")) row.lifted = true;
+    if (row.key === lane.key && row.until == null && (paid || row.kind === "tool_errors" || row.kind === "visual_loop")) row.lifted = true;
   }
   state.times.push(now);
   res?.once("finish", () => {

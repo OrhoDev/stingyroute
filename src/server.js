@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn, recordSafeguardRequest, recordFallbackCheck } from "./state.js";
 import { admitAgent, agentGuardSnapshot, laneFor, sendStop, withAgentContext } from "./agent-guard.js";
 import { carriesSafeguards, guardedMessage, guardedReason, isFallbackCheck } from "./auto-mode.js";
+import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
 import { handleGuardedApi } from "./guarded-api.js";
 import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey, readOpenRouterModelCache } from "./config.js";
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
@@ -451,7 +452,11 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     if (isFallbackCheck(parsed)) recordFallbackCheck(loadState());
     const stop = admitAgent(laneFor(headers, parsed), { body: parsed, settings: config.settings, res, paid: true, classifier: isFallbackCheck(parsed) });
     if (stop) return sendStop(res, stop, anthropic ? "anthropic" : "openai");
+    const looping = checkVisualLoop(parsed, { headers, settings: config.settings });
+    if (looping) return sendStop(res, looping, anthropic ? "anthropic" : "openai");
     if (guarded) noteGuardedLane(config, parsed, headers);
+    // Changes nothing here, but keeps the rest of this conversation from being rewritten.
+    if (guarded) applyComputerUse(parsed, { headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
     if (guarded && anthropic) return handleGuardedApi(req, res, config, { raw: bytes, parsed, reason: guarded, keepWarm });
     if (guarded) return json(res, 400, { error: { type: "invalid_request_error", message: guardedMessage(guarded) } });
   }
@@ -459,6 +464,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     return json(res, 400, { error: { message: "messages must be an array of objects" } });
   }
 
+  parsed = applyComputerUse(parsed, { headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
   if (anthropic) headers["x-stingy-anthropic-error"] = "1";
   let openaiBody;
   try {
@@ -660,6 +666,9 @@ async function handleResponses(req, res, config) {
   if (guarded) return json(res, 400, { error: { type: "invalid_request_error", message: guardedMessage(guarded) } });
   const stop = admitAgent(laneFor(req.headers, parsed), { body: parsed, settings: config.settings, res, paid: true });
   if (stop) return sendStop(res, stop, "openai");
+  const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
+  if (looping) return sendStop(res, looping, "openai");
+  parsed = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
 
   let openaiBody;
   try {

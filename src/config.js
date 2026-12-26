@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isOpenRouterUrl } from "./adapters/http.js";
 import { DEFAULT_AGENT_GUARD, normalizeAgentGuard } from "./agent-guard.js";
+import { DEFAULT_COMPUTER_USE, normalizeComputerUse } from "./computer-use-config.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -224,6 +225,7 @@ export const DEFAULT_SETTINGS = {
   auxOffload: DEFAULT_AUX_OFFLOAD,
   laneCaps: DEFAULT_LANE_CAPS,
   cheapDigests: DEFAULT_CHEAP_DIGESTS,
+  computerUse: DEFAULT_COMPUTER_USE,
   subscriptionPassthrough: {
     claude: false,
     codex: false,
@@ -661,6 +663,7 @@ export function validateConfig(raw) {
   settings.auxOffload = normalizeAuxOffload(settings.auxOffload);
   settings.laneCaps = normalizeLaneCaps(settings.laneCaps);
   settings.cheapDigests = normalizeCheapDigests(settings.cheapDigests);
+  settings.computerUse = normalizeComputerUse(settings.computerUse);
   if (!raw.profiles || typeof raw.profiles !== "object" || !raw.profiles.auto) {
     throw new Error('providers.json must include profiles.auto');
   }
@@ -993,6 +996,10 @@ export function mergeEditableConfig(live, payload) {
   settings.cheapDigests = normalizeCheapDigests({
     ...live.settings?.cheapDigests,
     ...plainObject(payload.settings?.cheapDigests, "settings.cheapDigests"),
+  });
+  settings.computerUse = normalizeComputerUse({
+    ...live.settings?.computerUse,
+    ...plainObject(payload.settings?.computerUse, "settings.computerUse"),
   });
   if (!HISTORY_TRUNCATION.has(settings.historyTruncation)) {
     throw new Error('settings.historyTruncation must be "free-only", "always", or "off"');
