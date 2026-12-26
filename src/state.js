@@ -10,6 +10,8 @@ import { resetFleet } from "./fleet.js";
 import { resetComputerUse } from "./computer-use.js";
 import { resetLedger } from "./ledger.js";
 import { emptyOutput, outputStats, recordOutputTurn, resetOutputRows } from "./output-waste.js";
+import { mcpStats, resetMcpBloat } from "./mcp-bloat.js";
+import { recordToolTurn, resetToolCost, toolCostStats } from "./tool-cost.js";
 import { fallbackPrice } from "./pricing.js";
 import { CACHE_KEY_RPM_LIMIT, resetCacheBoosterPins } from "./cache-boosters.js";
 
@@ -716,6 +718,7 @@ const modelRows = (rows) => Object.values(rows || {}).sort((a, b) => b.requests 
 
 export function recordOutput(state, identity, turn, config) {
   state.output = state.output || emptyOutput();
+  recordToolTurn(identity, turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) });
   if (recordOutputTurn(state.output, identity, turn, { providers: config?.providers, fallback: fallbackPrice(config?.runtime) })) scheduleSave();
 }
 
@@ -1201,6 +1204,8 @@ function resetDiagnostics() {
   resetFleet();
   resetLedger();
   resetOutputRows();
+  resetMcpBloat();
+  resetToolCost();
 }
 
 export function snapshotHealth(state, config, now = Date.now()) {
@@ -1236,6 +1241,8 @@ export function snapshotHealth(state, config, now = Date.now()) {
     cacheBoosters: Object.fromEntries(BOOSTER_NAMES.map((name) => [name, totals[boosterTotal(name)] || 0])),
     subagents: subagentStats(),
     output: outputStats(state.output),
+    mcp: mcpStats(config.providers),
+    toolCost: toolCostStats(),
     cacheKeyWarnings: Array.isArray(state.cacheKeyWarnings) ? state.cacheKeyWarnings : [],
   };
 }

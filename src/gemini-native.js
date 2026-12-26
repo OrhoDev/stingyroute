@@ -16,6 +16,7 @@ import { NO_READ_BLOB_MAX_CHARS, clientHeaders, relay, spliceJson } from "./pass
 import { fleetIdentity, recordFleetTurn } from "./fleet.js";
 import { noteWake } from "./wake.js";
 import { createSplitMeter } from "./output-waste.js";
+import { noteClientRequest } from "./mcp-bloat.js";
 import { priceFor } from "./pricing.js";
 import { redactLogText, redactSecrets } from "./redact.js";
 
@@ -394,6 +395,8 @@ function record(config, turn, reported) {
   const { costUsd, costSource } = resolveCost(provider, usage, config);
   const first = Array.isArray(body.contents) ? body.contents.find((item) => item?.role !== "model") : null;
   const fleet = fleetIdentity(headers, { messages: first ? [{ role: "user", content: first.parts }] : [] });
+  meter.observeUsage(reported);
+  noteClientRequest(headers, body);
   const sizes = { model: redactLogText(provider.model), inputTokens: Math.max(0, prompt - cached), cacheReadTokens: cached, cacheWriteTokens: 0, outputTokens: completion };
   recordFleetTurn(fleet, sizes);
   recordOutput(state, fleet, { ...sizes, isFree: Boolean(provider.isFree), meter }, config);

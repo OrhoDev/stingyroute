@@ -1,0 +1,15 @@
+{
+  "messages": [
+    { "role": "user", "content": "look around" },
+    { "role": "assistant", "content": [
+      { "type": "tool_use", "id": "toolu_read", "name": "Read", "input": { "file_path": "a.log" } },
+      { "type": "tool_use", "id": "toolu_ls", "name": "Bash", "input": { "command": "ls" } }
+    ] },
+    { "role": "user", "content": [
+      { "type": "tool_result", "tool_use_id": "toolu_read", "content": "READ" },
+      { "type": "tool_result", "tool_use_id": "toolu_ls", "content": "a.log b.log" },
+      { "type": "text", "text": "<system-reminder>keep going</system-reminder>" }
+    ] }
+  ],
+  "usage": { "inputTokens": 200, "cacheReadTokens": 30000, "cacheWriteTokens": 4000, "outputTokens": 500 }
+}
