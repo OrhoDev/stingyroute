@@ -156,6 +156,19 @@ describe("setup freefall and browser-use", () => {
     for (const text of [freefall.stdout, browser.stdout, help.stdout]) ascii(text);
   });
 
+  it("prints a browser-use 1.0 snippet without default_headers, and keeps the 0.x settings apart", () => {
+    const text = runtimeSnippets("http://127.0.0.1:9100")["browser-use"].join("\n");
+    const [one, zero] = text.split("browser-use 0.x.");
+    assert.match(one, /^from browser_use import Agent, Browser, ChatOpenAI$/m);
+    assert.match(one, /ChatOpenAI\(model="auto", base_url="http:\/\/127\.0\.0\.1:9100\/v1", api_key="stingyroute"\)$/m);
+    assert.match(one, /browser=Browser\("chromium"\)\)/);
+    assert.doesNotMatch(one, /default_headers=/);
+    assert.match(one, /"x-stingyroute-client": "browser-use"/);
+    assert.match(zero, /^OPENAI_BASE_URL=/m);
+    assert.match(zero, /default_headers=/);
+    ascii(text);
+  });
+
   it("is listed in the docs", () => {
     assert.ok(runtimeSnippets().freefall && runtimeSnippets()["browser-use"]);
     for (const file of ["README.md", "docs/docs.html", "docs/install.txt"]) {
@@ -202,6 +215,13 @@ describe("receipt", () => {
     assert.match(renderReceipt({ ok: true, totals: { claudeSubRequests: 3 } }), /Subscription turns +3/);
     assert.match(renderReceipt({ ok: true, totals: { codexSubRequests: 2 } }), /Subscription turns +2/);
     assert.doesNotMatch(renderReceipt(stats), /Subscription turns/);
+  });
+
+  it("says unmeasured instead of 0.0% when no screenshot could be estimated", () => {
+    const share = (totals) => renderReceipt({ ok: true, totals: {}, computerUse: { totals: { screenshotsSent: 2, ...totals } } });
+    assert.match(share({ imageTokens: 0, unmeasuredImages: 2, imageShareOfInputTokens: 0 }), /Image share of input tokens +unmeasured/);
+    assert.match(share({ imageTokens: 516, unmeasuredImages: 1, imageShareOfInputTokens: 0.25 }), /Image share of input tokens +25\.0%/);
+    assert.match(share({ imageTokens: 0, unmeasuredImages: 0, imageShareOfInputTokens: 0 }), /Image share of input tokens +0\.0%/);
   });
 
   it("leaves out screenshot and MCP sections when there is nothing to show", () => {

@@ -123,15 +123,22 @@ export function openaiImageTokens(width, height, detail = "auto") {
   return Math.ceil((count * 6) / 5);
 }
 
+// 258 tokens per 768 px tile. An image up to 384 px on both sides is one tile, so it needs no case of its own.
+export function geminiImageTokens(width, height) {
+  return patches(width, height, 768) * 258;
+}
+
 const familyOf = (model) => {
   const name = String(model || "").toLowerCase();
   if (/claude/.test(name)) return "anthropic";
+  if (/gemini/.test(name)) return "gemini";
   return /(?:^|[/:])(?:gpt|o\d|computer-use|codex)/.test(name) ? "openai" : "";
 };
 
 // Null when no published formula covers the model.
 function imageTokens(image, family, model) {
   if (!image.width || !family) return null;
+  if (family === "gemini") return geminiImageTokens(image.width, image.height);
   return family === "anthropic" ? anthropicImageTokens(image.width, image.height, model) : openaiImageTokens(image.width, image.height, image.detail);
 }
 

@@ -5,7 +5,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import {
-  CU_LIMITS, anthropicImageTokens, cuStats, imageDimensions, observeComputerUse, openaiImageTokens, readRequest, resetCuTelemetry,
+  CU_LIMITS, anthropicImageTokens, cuStats, geminiImageTokens, imageDimensions, observeComputerUse, openaiImageTokens, readRequest, resetCuTelemetry,
 } from "../src/cu-telemetry.js";
 import { ARRIVAL_MIN_CHARS, filterResult } from "../src/arrival-filters.js";
 import { DEFAULT_SETTINGS, normalizeCacheBoosters } from "../src/config.js";
@@ -93,6 +93,34 @@ describe("image token formulas", () => {
     for (const [w, h, tokens] of expect) assert.equal(openaiImageTokens(w, h), tokens, `${w}x${h}`);
     assert.ok(openaiImageTokens(3840, 2160, "high") <= 3000);
     assert.ok(openaiImageTokens(3840, 2160, "low") <= Math.ceil(256 * 1.2));
+  });
+});
+
+describe("Gemini screenshots", () => {
+  it("counts 258 tokens per 768 px tile", () => {
+    const expect = [[1, 1, 258], [384, 384, 258], [768, 768, 258], [769, 768, 516], [1280, 720, 516], [1280, 800, 1032], [1920, 1080, 1548]];
+    for (const [w, h, tokens] of expect) assert.equal(geminiImageTokens(w, h), tokens, `${w}x${h}`);
+  });
+
+  it("measures a Gemini vision turn sent as Chat or native Gemini", () => {
+    const data = png(1280, 800);
+    const bodies = [
+      { model: "gemini-2.5-flash", messages: [{ role: "user", content: [{ type: "image_url", image_url: { url: `data:image/png;base64,${data}` } }] }] },
+      { model: "google/gemini-3-flash", contents: [{ role: "user", parts: [{ inlineData: { mimeType: "image/png", data } }] }] },
+    ];
+    for (const body of bodies) {
+      resetCuTelemetry();
+      const usage = { model: body.model, turn: { model: body.model, inputTokens: 2064, outputTokens: 5 }, providers: [], fallback: {} };
+      observeComputerUse({ headers: {}, client: body, usage }, 200);
+      const row = only();
+      assert.deepEqual([row.imageTokens, row.imageInputTokens, row.unmeasuredImages, row.lastWidth, row.lastHeight], [1032, 1032, 0, 1280, 800], body.model);
+      assert.equal(row.imageShareOfInputTokens, 0.5);
+    }
+  });
+
+  it("leaves a model with no formula unmeasured", () => {
+    observe(request(loop(png(1280, 800)), { model: "mystery-vision" }), { headers: { "x-session-id": "m" } });
+    assert.deepEqual([only().imageTokens, only().unmeasuredImages], [0, 1]);
   });
 });
 

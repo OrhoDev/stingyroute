@@ -201,7 +201,7 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - Natively forwarded requests get no failover and no `extraBody`, `stripFields` or `maxOutputTokens`. A chain stays on the provider and key that answered it (in memory, 2000 responses).
 - The loop breaker remembers each chain's recent screens by response id, or by `conversation` id. After a restart it starts counting again.
 - `maxRequestCostUsd` on a stored chain counts the tokens the chain's last reply reported plus the new items, because OpenAI bills the whole history each turn. After a restart, or on a chain StingyRoute did not start, it sees only the new items until the next reply.
-- StingyRoute answers Freefall and browser-use stops with 402 when their User-Agent, or `x-stingyroute-client`, names them. An unnamed browser-use gets the 429 with `x-should-retry: false`.
+- StingyRoute answers Freefall and browser-use stops with 402 when their User-Agent, or `x-stingyroute-client`, names them. An unnamed browser-use gets the 429 with `x-should-retry: false`. browser-use 1.0 is unnamed by default: it sends a `pydantic-ai/` User-Agent. `stingyroute setup browser-use` shows how to add the header.
 
 ### Thinking, tool call and prose split (`src/output-waste.js`)
 

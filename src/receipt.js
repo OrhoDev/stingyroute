@@ -72,7 +72,9 @@ export function renderReceipt(data = {}) {
   if (num(shots?.screenshotsSent)) {
     out.push(rule, "Screenshots (estimates)");
     out.push(line("  Sent / unique", `${count(shots.screenshotsSent)} / ${count(shots.uniqueScreenshots)}`));
-    out.push(line("  Image share of input tokens", percent(shots.imageShareOfInputTokens)));
+    // Images of a model with no token formula count as zero, which is not a real 0.0% share.
+    const unmeasured = !num(shots.imageTokens) && num(shots.unmeasuredImages) > 0;
+    out.push(line("  Image share of input tokens", unmeasured ? "unmeasured" : percent(shots.imageShareOfInputTokens)));
   }
 
   const bloat = (data.mcp?.findings || []).map((finding) => finding.message);
