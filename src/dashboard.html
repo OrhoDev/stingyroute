@@ -231,6 +231,7 @@
     </div>
     <div id="alert" hidden class="pill">FREE-ONLY MODE</div>
     <div id="cliff" hidden class="pill">LONG-CTX CLIFF</div>
+    <div id="stopped" hidden class="pill">AGENT STOPPED</div>
     <section id="configDrawer" hidden>
       <div>
         <div class="cfg-block">
@@ -375,12 +376,30 @@
         </details>
       </section>
       <section>
+        <details class="fold" id="guardFold">
+        <summary><h2>Auto mode and agent limits</h2><span class="fold-line" id="guardLine">No safeguards requests or stops yet</span></summary>
+        <div class="body">
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Time</th><th>Stop</th><th>Session</th><th>Agent</th><th class="num">Refused</th></tr></thead>
+            <tbody id="agentStops"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
         <details class="fold" id="outputFold">
         <summary><h2>Reply length</h2><span class="fold-line" id="outputLine">No replies seen yet</span></summary>
         <div class="body">
           <div class="output-stats" id="outputStats"></div>
+          <h3>Where the output went</h3>
+          <div class="output-stats" id="splitStats"></div>
           <div class="scroll"><table class="feed">
-            <thead><tr><th>Session</th><th>Agent</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Output</th><th class="num">Output / input</th><th class="num">Est. output cost</th><th class="num">Spikes</th><th class="num">Largest reply</th></tr></thead>
+            <thead><tr><th>Model</th><th class="num">Turns</th><th class="num">Thinking</th><th class="num">Tool calls</th><th class="num">Prose</th><th class="num">Over-thinking</th></tr></thead>
+            <tbody id="splitModels"></tbody>
+          </table></div>
+          <h3>By session and agent</h3>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Session</th><th>Agent</th><th class="num">Turns</th><th class="num">Input</th><th class="num">Output</th><th class="num">Output / input</th><th class="num">Est. output cost</th><th class="num">Spikes</th><th class="num">Largest reply</th><th class="num">Thinking</th><th class="num">Tool calls</th><th class="num">Prose</th><th class="num">Over-thinking</th></tr></thead>
             <tbody id="outputRows"></tbody>
           </table></div>
         </div>
@@ -446,6 +465,8 @@
     const diagFold = document.getElementById("diagFold");
     const fleetFold = document.getElementById("fleetFold");
     let range = "today";
+    // Newest stop already shown. The table reopens only when this changes.
+    let stopSeen = "";
     const bustFold = document.getElementById("bustFold");
     const agentFold = document.getElementById("agentFold");
     const taxFold = document.getElementById("taxFold");
@@ -1314,6 +1335,30 @@
         ? "Tip: " + data.ttlIdleBusts + " recent subagent cache bust(s) after more than 5 idle minutes. Consider subagentPromptCacheTtl: \"1h\" in Claude Code settings for new sessions (1h cache writes cost more)."
         : "";
     }
+    function renderGuard(data) {
+      const t = data.totals || {};
+      const stops = (data.agentGuard || {}).stops || [];
+      const active = stops.filter((row) => row.active);
+      document.getElementById("stopped").hidden = !active.length;
+      const parts = [
+        t.safeguardRequests ? plural(t.safeguardRequests, "safeguards request") + ", " + tokens(t.safeguardResponses) + " answered with safeguard_results" : "",
+        t.fallbackCheckRequests ? plural(t.fallbackCheckRequests, "fallback classifier request") : "",
+        stops.length ? plural(active.length, "active stop") : ""
+      ].filter(Boolean);
+      document.getElementById("guardLine").textContent = parts.join(" · ") || "No safeguards requests or stops yet";
+      const seen = stops.length ? stops[0].session + stops[0].agent + stops[0].kind : "";
+      if (seen !== stopSeen) {
+        stopSeen = seen;
+        document.getElementById("guardFold").open = Boolean(seen);
+      }
+      fillRows("agentStops", stops.slice(0, 10).map((row) => [
+        [new Date(row.at).toLocaleTimeString()],
+        [row.kind.replaceAll("_", " ") + (row.active ? "" : " (lifted)"), row.message],
+        [(row.client === "claude" ? "Claude " : "Codex ") + row.session.slice(0, 8)],
+        [row.agent.slice(0, 12)],
+        [tokens(row.count)]
+      ]), "No agent has been stopped since the proxy started", 5);
+    }
     function renderOutput(data) {
       const output = data.output || { totals: {}, sessions: [] };
       const total = output.totals || {};
@@ -1333,12 +1378,32 @@
         card.append(el("span", null, label), el("b", null, value), el("small", null, sub));
         stats.append(card);
       }
+      const split = [["Thinking", "thinkingTokens"], ["Tool calls", "toolCallTokens"], ["Prose", "proseTokens"]];
+      const counted = split.reduce((sum, [, key]) => sum + Number(total[key] || 0), 0);
+      const splitStats = document.getElementById("splitStats");
+      splitStats.replaceChildren();
+      const unsplit = Math.max(0, Number(total.outputTokens || 0) - counted);
+      for (const [label, value, sub, title] of [
+        ...split.map(([label, key]) => [label, tokens(total[key]), counted ? share((total[key] || 0) / counted) + " of split output" : "nothing split yet",
+          key === "thinkingTokens" ? "The provider's own count when it sends one, otherwise an estimate." : "Estimated from the size of what the model sent back."]),
+        ["Over-thinking turns", tokens(total.overThinking), unsplit ? tokens(unsplit) + " tokens not split" : "long reasoning, little result",
+          "At least 2,000 thinking tokens and 4 times the tool calls and prose together."]
+      ]) {
+        const card = el("div", { className: "kpi", title });
+        card.append(el("span", null, label), el("b", null, value), el("small", null, sub));
+        splitStats.append(card);
+      }
+      const splitCells = (row) => split.map(([, key]) => [tokens(row[key])]);
+      fillRows("splitModels", (output.models || []).slice(0, 10).map((row) => [
+        [row.model], [tokens(row.turns)], ...splitCells(row), [tokens(row.overThinking)]
+      ]), "No replies seen since the proxy started", 6);
       fillRows("outputRows", (output.sessions || []).slice(0, 10).map((row) => [
         [row.session.slice(0, 8)],
         [row.agent + (row.agentId ? " " + row.agentId.slice(0, 12) : ""), row.model],
         [tokens(row.turns)], [tokens(row.inputTokens)], [tokens(row.outputTokens)],
-        [share(row.outputPerInput)], ["≈" + money(row.outputUsd)], [tokens(row.spikes)], [tokens(row.maxOutputTokens)]
-      ]), "No replies seen since the proxy started", 9);
+        [share(row.outputPerInput)], ["≈" + money(row.outputUsd)], [tokens(row.spikes)], [tokens(row.maxOutputTokens)],
+        ...splitCells(row), [tokens(row.overThinking)]
+      ]), "No replies seen since the proxy started", 13);
     }
     function renderDiagnostics(data) {
       const busts = data.cacheBusts || [];
@@ -1528,6 +1593,7 @@
       renderOutput(data);
       renderDiagnostics(data);
       renderFleet(data);
+      renderGuard(data);
       updateModeSwitch(data);
       updateConfigButton(data.tunnel);
       if (configOpen) setKeyControlsLocked(Boolean(data.tunnel) || Boolean(configDraft && configDraft.tunnelActive));

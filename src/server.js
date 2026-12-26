@@ -2,7 +2,10 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn } from "./state.js";
+import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn, recordSafeguardRequest, recordFallbackCheck } from "./state.js";
+import { admitAgent, agentGuardSnapshot, laneFor, sendStop, withAgentContext } from "./agent-guard.js";
+import { carriesSafeguards, guardedMessage, guardedReason, isFallbackCheck } from "./auto-mode.js";
+import { handleGuardedApi } from "./guarded-api.js";
 import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey, readOpenRouterModelCache } from "./config.js";
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
@@ -193,6 +196,18 @@ async function readBody(req, limit) {
   return (await readBodyBytes(req, limit)).toString("utf8");
 }
 
+// Claude Code adds up to about 1 MB of `safeguards` to a request.
+const SAFEGUARDS_ALLOWANCE_BYTES = 2 * 1024 * 1024;
+
+// Relays a failure the router built. A passed-through upstream limit keeps its own body and headers.
+function sendFailure(res, result) {
+  if (result.noRetry) res.setHeader("x-should-retry", "false");
+  if (result.raw == null) return false;
+  res.writeHead(result.status, securityHeaders({ "content-type": "application/json; charset=utf-8", ...result.headers }));
+  res.end(result.raw);
+  return true;
+}
+
 function readBodyBytes(req, limit) {
   return new Promise((resolve, reject) => {
     const chunks = [];
@@ -295,6 +310,7 @@ function healthPayload(config, keepWarm) {
   snap.pace = computePace(config.runtime.claudeRateLimit);
   snap.savings = savingsSummary(snap.totals, config.runtime);
   snap.claudeRateLimit = config.runtime.claudeRateLimit || null;
+  snap.agentGuard = agentGuardSnapshot();
   snap.keepWarm = keepWarm.stats();
   const warmth = new Map(snap.keepWarm.sessions.map((row) => [`${row.session}|${row.agentId}`, row]));
   snap.fleet = fleetRows().map((row) => {
@@ -402,10 +418,10 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   req.on("aborted", onClose);
   res.on("close", onClose);
   let parsed = preParsed;
+  let bytes;
   if (!parsed) {
-    let raw;
     try {
-      raw = await readBody(req, config.runtime.maxBodyBytes);
+      bytes = await readBodyBytes(req, config.runtime.maxBodyBytes + (anthropic ? SAFEGUARDS_ALLOWANCE_BYTES : 0));
     } catch (err) {
       if (err.status === 413) {
         finishTooLarge(req, res);
@@ -415,13 +431,27 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
       return;
     }
     try {
-      parsed = JSON.parse(raw || "{}");
+      parsed = JSON.parse(bytes.toString("utf8") || "{}");
     } catch {
       return json(res, 400, { error: { message: "Malformed JSON body" } });
+    }
+    // Only a request carrying safeguards may use the extra room.
+    if (bytes.length > config.runtime.maxBodyBytes && !carriesSafeguards(parsed)) {
+      return json(res, 413, { error: { message: "payload too large" } });
     }
   }
   if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
     return json(res, 400, { error: { message: "Request body must be a JSON object" } });
+  }
+  // An offloaded turn was already counted and admitted on the subscription path.
+  if (!onUnavailable) {
+    const guarded = guardedReason(parsed);
+    if (carriesSafeguards(parsed)) recordSafeguardRequest(loadState());
+    if (isFallbackCheck(parsed)) recordFallbackCheck(loadState());
+    const stop = admitAgent(laneFor(headers, parsed), { body: parsed, settings: config.settings, res, paid: true, classifier: isFallbackCheck(parsed) });
+    if (stop) return sendStop(res, stop, anthropic ? "anthropic" : "openai");
+    if (guarded && anthropic) return handleGuardedApi(req, res, config, { raw: bytes, parsed, reason: guarded, keepWarm });
+    if (guarded) return json(res, 400, { error: { type: "invalid_request_error", message: guardedMessage(guarded) } });
   }
   if (!Array.isArray(parsed.messages) || parsed.messages.some((msg) => !msg || typeof msg !== "object" || Array.isArray(msg))) {
     return json(res, 400, { error: { message: "messages must be an array of objects" } });
@@ -489,6 +519,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
         const profileName = result.profileName || "auto";
         console.log(`[${agent}/${profileName}] CAPPED`);
       }
+      if (sendFailure(res, result)) return;
       if (stream && anthropic) {
         const status = result.status >= 400 ? result.status : 502;
         res.writeHead(status, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -620,6 +651,11 @@ async function handleResponses(req, res, config) {
     return json(res, 400, { error: { message: "Request body must be a JSON object" } });
   }
 
+  const guarded = guardedReason(parsed);
+  if (guarded) return json(res, 400, { error: { type: "invalid_request_error", message: guardedMessage(guarded) } });
+  const stop = admitAgent(laneFor(req.headers, parsed), { body: parsed, settings: config.settings, res, paid: true });
+  if (stop) return sendStop(res, stop, "openai");
+
   let openaiBody;
   try {
     openaiBody = responsesRequestToChat(parsed);
@@ -672,6 +708,7 @@ async function handleResponses(req, res, config) {
         const profileName = result.profileName || "auto";
         console.log(`[${agent}/${profileName}] CAPPED`);
       }
+      if (sendFailure(res, result)) return;
       if (stream) {
         res.writeHead(result.status >= 400 ? result.status : 502, { "content-type": "text/event-stream", "cache-control": "no-cache" });
         res.end(responsesFailedSse(parsed.model || openaiBody.model, result.json?.error?.message || "upstream failure"));
@@ -766,7 +803,7 @@ export function createProxyServer(config) {
   const server = http.createServer(async (req, res) => {
     server.activeRequests = (server.activeRequests || 0) + 1;
     try {
-      await handleProxyRequest(req, res, config, keepWarm);
+      await withAgentContext(() => handleProxyRequest(req, res, config, keepWarm));
     } finally {
       server.activeRequests -= 1;
     }

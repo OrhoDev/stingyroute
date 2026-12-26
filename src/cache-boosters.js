@@ -4,6 +4,7 @@ import { DEFAULT_CACHE_BOOSTERS } from "./config.js";
 import { isOpenAIUrl, isOpenRouterUrl } from "./adapters/http.js";
 import { compareToolNames } from "./optimizer.js";
 import { jsonUnsafeToRewrite } from "./prefix-diet.js";
+import { laneSessionId } from "./agent-guard.js";
 
 const MIN_AUTO_CACHE_TOKENS = 1024;
 
@@ -179,8 +180,14 @@ function takesCacheControl(provider) {
   return isOpenRouterUrl(provider.baseUrl) && /(^|\/)claude|^anthropic\//i.test(String(provider.model || ""));
 }
 
+// What to send OpenRouter as `session_id`: the client's own when it sent one, else an id for this agent session.
+export function sessionPinFor(body, headers = {}) {
+  const client = body?.session_id || headers["x-session-id"];
+  return { client: typeof client === "string" ? client : "", agent: laneSessionId(headers, body) };
+}
+
 // Adds the per-provider fields to a routed request. Returns the body to send and the names of the boosters used.
-export function boostForProvider(body, provider, { key, autoCache, settings, responses }) {
+export function boostForProvider(body, provider, { key, autoCache, settings, responses, session }) {
   let next = body;
   const applied = [];
   const blocked = (field) => (provider.stripFields || []).includes(field) || provider.extraBody?.[field] !== undefined;
@@ -190,10 +197,13 @@ export function boostForProvider(body, provider, { key, autoCache, settings, res
     applied.push("anthropicAutoCache");
   }
   const openai = provider.dialect !== "anthropic" && provider.dialect !== "gemini";
-  if (openai && isOpenRouterUrl(provider.baseUrl) && !blocked("session_id") && !next.session_id
-    && pinned(key, "sessionPin", boosterSettings(settings).openrouterSessionPin)) {
-    next = { ...next, session_id: `sr-${key}` };
-    applied.push("openrouterSessionPin");
+  if (openai && isOpenRouterUrl(provider.baseUrl) && !blocked("session_id") && !next.session_id) {
+    // Format conversion drops the client's own id, so put it back rather than replace it.
+    if (session?.client) next = { ...next, session_id: session.client };
+    else if (pinned(key, "sessionPin", boosterSettings(settings).openrouterSessionPin)) {
+      next = { ...next, session_id: `sr-${session?.agent || key}` };
+      applied.push("openrouterSessionPin");
+    }
   }
   // `responses` is set for /v1/responses, whose conversion to chat drops the client's own prompt_cache_key.
   if (responses && provider.dialect === "openai" && isOpenAIUrl(provider.baseUrl) && !blocked("prompt_cache_key") && !next.prompt_cache_key) {

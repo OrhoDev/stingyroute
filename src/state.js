@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { stingyHome, ensureHome, atomicWriteJson } from "./config.js";
 import { redactLogText } from "./redact.js";
+import { chargeCurrentLane, noteLaneLoop, resetAgentGuard } from "./agent-guard.js";
 import { resetFleet } from "./fleet.js";
 import { resetLedger } from "./ledger.js";
 import { emptyOutput, outputStats, recordOutputTurn, resetOutputRows } from "./output-waste.js";
@@ -659,6 +660,7 @@ function addSavings(totals, savings) {
 function addSpend(state, entry, now) {
   const totals = state.totals;
   const cost = safeSpendUsd(entry.costUsd);
+  chargeCurrentLane(cost);
   totals.paidSpendUsd += cost;
   if (entry.costSource === "reported" || entry.costSource === "reconciled") {
     totals.reportedCostUsd = (totals.reportedCostUsd || 0) + cost;
@@ -964,7 +966,23 @@ export function recordCacheKeyRpm(state, cacheKey, rpm, now = Date.now()) {
   scheduleSave();
 }
 
+export function recordSafeguardRequest(state) {
+  state.totals.safeguardRequests = (state.totals.safeguardRequests || 0) + 1;
+  scheduleSave();
+}
+
+export function recordSafeguardResponse(state) {
+  state.totals.safeguardResponses = (state.totals.safeguardResponses || 0) + 1;
+  scheduleSave();
+}
+
+export function recordFallbackCheck(state) {
+  state.totals.fallbackCheckRequests = (state.totals.fallbackCheckRequests || 0) + 1;
+  scheduleSave();
+}
+
 export function recordLoopBlock(state) {
+  noteLaneLoop();
   state.totals.loopsBlocked = (state.totals.loopsBlocked || 0) + 1;
   scheduleSave();
 }
@@ -974,6 +992,7 @@ export function recordCompactionGuard(state, { compacted, detected, blocked }) {
   const totals = state.totals;
   if (compacted) totals.compactionEvents = (totals.compactionEvents || 0) + 1;
   if (detected) totals.compactionLivelocks = (totals.compactionLivelocks || 0) + 1;
+  if (blocked) noteLaneLoop();
   if (blocked) totals.compactionShortCircuits = (totals.compactionShortCircuits || 0) + 1;
   scheduleSave();
 }
@@ -1230,6 +1249,7 @@ export function resetMemoryForTests() {
   resetDiagnostics();
   resetCacheBoosterPins();
   resetAffinity();
+  resetAgentGuard();
   if (timer) {
     clearTimeout(timer);
     timer = null;

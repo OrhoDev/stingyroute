@@ -146,13 +146,47 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - The concurrent figure multiplies that one prefix by the rows seen in the last 5 minutes. Subagents with smaller prefixes make it an overestimate.
 - Prompt sections are found by markers such as `Contents of .../CLAUDE.md` and "The following skills are available". Unmatched text is counted as base prompt or other context.
 
+### Claude Code auto mode (`src/auto-mode.js`, `src/guarded-api.js`)
+
+- Protocol: [https://code.claude.com/docs/en/llm-gateway-protocol](https://code.claude.com/docs/en/llm-gateway-protocol). The `anthropic-beta` header and the `safeguards` body field travel as a pair; `safeguard_results` comes back in the final `message_delta` or at the top level.
+- A request with `safeguards`, or with `"fallback_check":1` in `metadata.user_id`, is never offloaded or translated. A fallback classifier request on the subscription is also not trimmed, given the ledger, or answered by a loop guard.
+- On API-key `/v1/messages` it goes byte for byte to `api.anthropic.com` with the key of an enabled `anthropic` provider, under the daily cap. It needs a `claude-` model name. Without such a provider or model it gets a 400 naming the field, as do `/v1/chat/completions`, `/v1/responses` and the Codex passthrough.
+- `/v1/messages` accepts 2 MB over the normal body limit for requests carrying `safeguards`.
+- `/api/stats` totals: `safeguardRequests`, `safeguardResponses`, `fallbackCheckRequests`.
+
+### Agent guard (`settings.agentGuard`, `src/agent-guard.js`)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `agentBudgetUsd` | `null` | Paid API spend allowed to one agent lane. `null` is off. |
+| `sessionBudgetUsd` | `null` | Paid API spend allowed to one session, all its agents together. |
+| `maxRequestsPerMinute` | `120` | More than this from one lane trips it. `0` is off. |
+| `maxConsecutiveErrors` | `25` | Failed tool results in a row (Anthropic format), or requests in a row rejected with 400, 413 or 422. `0` is off. |
+| `maxLoopBlocks` | `3` | Loop or compaction guard answers within 10 minutes before a hard stop. `0` is off. |
+| `cooldownMinutes` | `10` | How long a tripped lane stays stopped. |
+
+- A lane is `x-claude-code-session-id` plus `x-claude-code-agent-id`. For Codex it is the session and thread ids, or `prompt_cache_key`; a thread with `x-codex-parent-thread-id` counts toward its parent's session. Requests naming no session only meet the daily cap.
+- A stop is HTTP 429 with `x-should-retry: false`. Spent daily budgets and free-only refusals carry that header too. A budget merely held by a request in flight does not.
+- Spend caps cover API-key spend. Subscription turns cost nothing, so only the breakers apply to them, and a lane past its cap is no longer offloaded.
+- Fallback classifier requests skip the breakers but not the spend caps.
+- Held in memory (500 lanes, 200 sessions, 50 stops), so a restart clears it. `/api/stats` reports `agentGuard.stops`.
+- A final upstream 429 or 529 on the routed API keeps the provider's status, body, `retry-after` and `x-should-retry`.
+
+### Thinking, tool call and prose split (`src/output-waste.js`)
+
+- `output` in `/health` and `/api/stats` carries `thinkingTokens`, `toolCallTokens`, `proseTokens` and `overThinking` on `totals` (kept in `state.json`) and on the rows of `sessions` (session and agent lane), `bySession` and `models` (in memory, 50 each). `overThinkingTurns` lists the last 20 flagged turns.
+- Thinking is the provider's `output_tokens_details.thinking_tokens` or `reasoning_tokens` when sent. Tool calls and prose share the rest by character size, so they are estimates.
+- Without a count, a reply with thinking blocks or reasoning items counts the output not explained by visible text (about 4 characters per token) as thinking.
+- Over-thinking: at least 2,000 thinking tokens and 4 times the rest of the output.
+- Observation reads a copy of the response after it has been written to the client. Only sizes are kept.
+
 ### Cache boosters (`settings.cacheBoosters`, `src/cache-boosters.js`)
 
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `stabilizeToolOrder` | `true` | Routed requests: sorts `tools` by name. A `cache_control` marker keeps its position. |
 | `anthropicAutoCache` | `true` | API-key `/v1/messages`, not Claude Code, no `cache_control` anywhere, at least 1,024 estimated tokens: adds top-level `cache_control: {type:"ephemeral"}`. Sent to Anthropic-dialect providers and OpenRouter Claude models only. |
-| `openrouterSessionPin` | `true` | OpenRouter requests: adds `session_id` derived from the conversation. `provider.order` is never added. |
+| `openrouterSessionPin` | `true` | OpenRouter requests: adds `session_id` derived from the session and agent ids, or from the conversation when the client names no session. A client's `session_id` or `x-session-id` is sent instead, whatever this flag says. `provider.order` is never added. |
 | `promoteGpt62Instructions` | `true` | `gpt-6.2*`/`gpt-6.3*`: `instructions` goes first. Routed `/v1/responses` already sends it as the first system message. |
 | `promoteGpt62InstructionsPassthrough` | `false` | Opt-in for Codex passthrough (needs the flag above too): moves `instructions` into the first `developer` item of `input`. |
 | `injectPromptCacheKey` | `true` | API-key `/v1/responses` sent to `api.openai.com` providers: forwards the client's `prompt_cache_key`, or adds one derived from the conversation when it sent none. The flag controls only the added key. |
