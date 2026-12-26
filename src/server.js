@@ -685,7 +685,7 @@ async function handleResponses(req, res, config) {
   if (stop) return sendStop(res, stop, "openai");
   noteWake(req.headers, parsed, config.settings);
   const looping = checkVisualLoop(parsed, { headers: req.headers, settings: config.settings });
-  if (looping) return sendStop(res, looping, "openai", { headers: req.headers });
+  if (looping) return sendStop(res, looping, "openai");
   parsed = applyComputerUse(parsed, { headers: req.headers, settings: config.settings, blobDir: config.runtime.blobSpilloverDir });
 
   let openaiBody;
