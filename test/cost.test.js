@@ -166,11 +166,15 @@ describe("openrouter cost tracking", () => {
     await close(upstream.server);
   });
 
-  it("reconciles a missing-cost OpenRouter generation without double-counting", async () => {
+  it("reconciles a missing-cost OpenRouter generation without double-counting", async (t) => {
     let generationHits = 0;
-    const upstream = await startMock((req, res) => {
+    // The real cost is held back until the estimate has been checked, however slow this machine is.
+    let sendCost;
+    const estimateChecked = new Promise((resolve) => { sendCost = resolve; });
+    const upstream = await startMock(async (req, res) => {
       if (req.method === "GET" && String(req.url || "").includes("/generation")) {
         generationHits += 1;
+        await estimateChecked;
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ data: { id: "gen-123", total_cost: 0.0077, is_byok: false } }));
         return;
@@ -187,12 +191,18 @@ describe("openrouter cost tracking", () => {
     });
     setReconcileOptionsForTests({
       delayMs: 20,
-      timeoutMs: 1000,
+      timeoutMs: 30_000,
       apiBase: `http://127.0.0.1:${upstream.port}`,
       openRouterHost: "127.0.0.1",
     });
     const proxy = createProxyServer(makePaidConfig(upstream.port, { blobDir: path.join(home, "blobs") }));
     const port = await listen(proxy);
+    // Also runs after a failed check. Servers left open would keep the test process from exiting.
+    t.after(async () => {
+      sendCost();
+      await close(proxy);
+      await close(upstream.server);
+    });
     const res = await fetch(`http://127.0.0.1:${port}/v1/chat/completions`, {
       method: "POST",
       headers: { "content-type": "application/json" },
@@ -203,6 +213,7 @@ describe("openrouter cost tracking", () => {
     assert.equal(before.recent[0].costSource, "estimated");
     const estimated = before.recent[0].costUsd;
     assert.equal(estimated > 0, true);
+    sendCost();
     await waitForReconcileForTests(2000);
     const after = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
     assert.equal(generationHits >= 1, true);
@@ -210,8 +221,6 @@ describe("openrouter cost tracking", () => {
     assert.equal(after.recent[0].costUsd, 0.0077);
     assert.equal(Number(after.totals.paidSpendUsd.toFixed(6)), 0.0077);
     assert.equal(after.totals.paidSpendUsd === estimated + 0.0077, false);
-    await close(proxy);
-    await close(upstream.server);
   });
 
   it("caches OpenRouter credits for 60s, computes remainingUsd, and fails cleanly on 403", async () => {
