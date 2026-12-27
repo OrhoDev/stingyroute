@@ -11,7 +11,9 @@ import {
   ensureHome,
   hasControlChars,
   isLocalBaseUrl,
+  knownKeyDestinations,
   loadDotEnv,
+  originOf,
   parseEnv,
   providersCandidates,
   stingyHome,
@@ -463,7 +465,7 @@ export async function runAddWizard(options = {}) {
   const error = options.error || ((line) => console.error(line));
   const pingFn = options.pingFn || ping;
   const discoverFn = options.discoverFn || discoverModels;
-  const { providersPath, envPath } = options.providersPath
+  let { providersPath, envPath } = options.providersPath
     ? { providersPath: options.providersPath, envPath: options.envPath }
     : resolveConfigPaths(cwd, Boolean(options.local));
 
@@ -500,6 +502,15 @@ export async function runAddWizard(options = {}) {
     let apiKeyEnv = (await ask(`Env var name [${suggestedEnv}]: `)) || suggestedEnv;
     while (!ENV_NAME_RE.test(apiKeyEnv)) {
       apiKeyEnv = (await ask("Env var name must look like CEREBRAS_API_KEY: ")) || suggestedEnv;
+    }
+
+    if (options.local) {
+      const origin = originOf(baseUrl);
+      // The user just typed this host, so only the folder's other providers need checking.
+      const others = JSON.parse(fs.readFileSync(providersPath, "utf8")).providers.filter((item) => originOf(item.baseUrl) !== origin);
+      assertLocalKeysTrusted(others, providersPath, cwd, [apiKeyEnv]);
+      // A key in the folder's .env counts as trust in that folder, so put it there only for a host nothing else vouches for.
+      if (knownKeyDestinations().has(`${apiKeyEnv} ${origin}`)) envPath = path.join(stingyHome(), ".env");
     }
 
     const existingEnv = fs.existsSync(envPath) ? parseEnv(fs.readFileSync(envPath, "utf8")) : {};

@@ -146,7 +146,7 @@ node ./bin/stingyroute.js claude</code></pre>
       <p>Config lookup order:</p>
       <ul>
         <li><code>~/.stingyroute/providers.json</code> and <code>~/.stingyroute/.env</code> by default.</li>
-        <li>With <code>--local</code>, <code>./providers.json</code> and <code>./.env</code> are preferred, then the home files. A <code>./providers.json</code> may only send a key from your home <code>.env</code> or shell to a host that the shipped example or your home <code>providers.json</code> already uses for that key. For any other host, put the key in <code>./.env</code>.</li>
+        <li>With <code>--local</code>, <code>./providers.json</code> and <code>./.env</code> are preferred, then the home files. A <code>./providers.json</code> may only send a key from your home <code>.env</code> or shell to a host that the shipped example or your home <code>providers.json</code> already uses for that key. For any other host, put the key in <code>./.env</code>. That file may only set provider keys and StingyRoute's own options. Other variables, including <code>STINGYROUTE_HOME</code>, are ignored. A key set on the dashboard is saved in the home <code>.env</code>, and is refused if the folder would send it to an unknown host.</li>
       </ul>
       <p>A fresh <code>init</code> writes three profiles: <code>auto</code>, <code>free</code>, and <code>cheap-vision</code> (used by the vision tools). Direct model passthrough is on. An existing <code>providers.json</code> is never trimmed on upgrade. Answering yes to the overwrite prompt replaces it.</p>
       <p>Copy <code>providers.json.example</code> and <code>.env.example</code> if you prefer to edit by hand. <code>.env</code> is hidden and gitignored, so it will not show up beside <code>.env.example</code>. <code>stingyroute start</code> prints the env file it loaded. Never commit real keys.</p>
@@ -165,6 +165,7 @@ node ./bin/stingyroute.js claude</code></pre>
         <table>
           <thead><tr><th>Command</th><th>Purpose</th></tr></thead>
           <tbody>
+            <tr><td><code>stingyroute connect</code></td><td>Sets up free providers: turns on a running Ollama, signs in to OpenRouter in your browser, and guides you through Gemini and Groq keys. Keys are saved in <code>~/.stingyroute/.env</code>. A new setup with no keys starts in free-only mode</td></tr>
             <tr><td><code>stingyroute init</code></td><td>Interactive key wizard and home-directory config</td></tr>
             <tr><td><code>stingyroute setup &lt;runtime&gt;</code></td><td>Print the settings for <code>opencode</code>, <code>opencode-v1</code>, <code>gemini-cli</code>, <code>cline</code>, <code>openclaw</code>, <code>openhands</code>, <code>goose</code>, <code>pi</code>, <code>aider</code>, <code>freefall</code> or <code>browser-use</code></td></tr>
             <tr><td><code>stingyroute setup claude-sub [--local]</code></td><td>Turn on Claude subscription passthrough and print the client settings</td></tr>
@@ -213,8 +214,8 @@ stingyroute --local codex</code></pre>
         <table>
           <thead><tr><th></th><th>Subscription off (API keys)</th><th>Subscription on</th></tr></thead>
           <tbody>
-            <tr><td><code>claude</code></td><td>Sets <code>ANTHROPIC_AUTH_TOKEN</code> to <code>PROXY_API_KEY</code> and removes <code>ANTHROPIC_API_KEY</code>.</td><td>Keeps your Pro/Max login. Removes <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code>, and <code>ANTHROPIC_MODEL=auto</code>.</td></tr>
-            <tr><td><code>codex</code></td><td>Uses <code>STINGYROUTE_API_KEY</code>, set to <code>PROXY_API_KEY</code>.</td><td>Uses your ChatGPT login through <code>requires_openai_auth</code>.</td></tr>
+            <tr><td><code>claude</code></td><td>Sets <code>ANTHROPIC_AUTH_TOKEN</code> to <code>PROXY_API_KEY</code> and removes <code>ANTHROPIC_API_KEY</code>. If no provider serves <code>claude-*</code> models, the default model is <code>auto</code>.</td><td>Keeps your Pro/Max login. Removes <code>ANTHROPIC_API_KEY</code>, <code>ANTHROPIC_AUTH_TOKEN</code>, and <code>ANTHROPIC_MODEL=auto</code>.</td></tr>
+            <tr><td><code>codex</code></td><td>Uses <code>STINGYROUTE_API_KEY</code>, set to <code>PROXY_API_KEY</code>. If no provider serves <code>gpt-*</code> models, the default model is <code>auto</code>.</td><td>Uses your ChatGPT login through <code>requires_openai_auth</code>.</td></tr>
           </tbody>
         </table>
       </div>

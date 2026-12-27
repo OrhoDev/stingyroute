@@ -4,7 +4,8 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { loadConfig, stingyHome, ensureHome, zeroConfigNotice } from "./config.js";
+import { loadConfig, resolveApiKey, stingyHome, ensureHome, zeroConfigNotice } from "./config.js";
+import { effectiveRoutingMode, isForwardedModelFree, resolveRoute } from "./router.js";
 import { claudeSubEnabled } from "./passthrough-claude.js";
 import { codexSubEnabled } from "./passthrough-codex.js";
 import { findBinary } from "./find-binary.js";
@@ -98,8 +99,11 @@ export function buildSpawn(file, args, env = process.env, platform = process.pla
   };
 }
 
-// Returns the child-only environment and the arguments for the tool.
-export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSub = false, codexSub = false, platform = process.platform }) {
+// The main model, and what the opus, sonnet, haiku and fable aliases mean (background and subagent turns use those).
+const CLAUDE_MODEL_VARS = ["ANTHROPIC_MODEL", ...["OPUS", "SONNET", "HAIKU", "FABLE"].map((name) => `ANTHROPIC_DEFAULT_${name}_MODEL`)];
+
+// Returns the child-only environment and the arguments for the tool. `defaultModel` applies where the user chose none.
+export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSub = false, codexSub = false, defaultModel = "", platform = process.platform }) {
   const env = { ...baseEnv };
   const origin = `http://127.0.0.1:${port}`;
   // The proxy ignores the token when no key is set, but both CLIs need one to
@@ -113,6 +117,9 @@ export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSu
     // "auto" is a StingyRoute model name left over from API mode. Anthropic does not serve it.
     if (claudeSub && String(getEnv(env, "ANTHROPIC_MODEL", platform)).trim().toLowerCase() === "auto") {
       deleteEnv(env, "ANTHROPIC_MODEL", platform);
+    }
+    if (defaultModel && !claudeSub) {
+      for (const name of CLAUDE_MODEL_VARS) if (!getEnv(env, name, platform)) setEnv(env, name, defaultModel, platform);
     }
     setEnv(env, "CLAUDE_CODE_GATEWAY_HINT_HEADERS", "1", platform);
     deleteEnv(env, "ANTHROPIC_API_KEY", platform);
@@ -133,6 +140,7 @@ export function gatewayLaunch(tool, { baseEnv, args, port, proxyApiKey, claudeSu
     `model_providers.stingyroute.base_url=${origin}/v1`,
     ...auth,
     "model_providers.stingyroute.wire_api=responses",
+    ...(defaultModel && !codexSub ? [`model=${defaultModel}`] : []),
   ];
   return { env, args: [...overrides.flatMap((value) => ["-c", value]), ...args] };
 }
@@ -267,8 +275,19 @@ function runChild(command, args, options) {
   });
 }
 
-// The keys that can serve each CLI's own model names.
-const MODEL_KEYS = { claude: ["ANTHROPIC_API_KEY", "OPENROUTER_API_KEY"], codex: ["OPENAI_API_KEY", "OPENROUTER_API_KEY"] };
+// A model name of the kind each CLI asks for by default.
+const OWN_MODEL = { claude: "claude-sonnet-4-5", codex: "gpt-5" };
+
+// "auto" when there is a usable provider but none that serves the CLI's own model names, which would all return 404.
+export function fallbackModel(tool, config) {
+  const providers = config.providers.map((provider) => (resolveApiKey(provider) ? provider : { ...provider, enabled: false }));
+  if (!providers.some((provider) => provider.enabled !== false)) return "";
+  const usable = { ...config, providers };
+  const route = resolveRoute(usable, { model: OWN_MODEL[tool] });
+  if (route.error) return "auto";
+  if (route.routeType !== "passthrough" || effectiveRoutingMode(usable, route.profile) !== "free-only") return "";
+  return route.providers.some((provider) => isForwardedModelFree(provider, route.forwardModel, usable)) ? "" : "auto";
+}
 
 export async function runWrapper({ tool, args, local, port }) {
   // Snapshot first: loadConfig copies .env values, including provider keys, into process.env.
@@ -280,7 +299,10 @@ export async function runWrapper({ tool, args, local, port }) {
   }
   const config = loadConfig({ port, local });
   const { proxyApiKey } = config.runtime;
-  const launch = gatewayLaunch(tool, { baseEnv, args, port: config.runtime.port, proxyApiKey, claudeSub: claudeSubEnabled(config), codexSub: codexSubEnabled(config) });
+  const claudeSub = claudeSubEnabled(config);
+  const codexSub = codexSubEnabled(config);
+  const defaultModel = (tool === "claude" ? claudeSub : codexSub) ? "" : fallbackModel(tool, config);
+  const launch = gatewayLaunch(tool, { baseEnv, args, port: config.runtime.port, proxyApiKey, claudeSub, codexSub, defaultModel });
   const target = buildSpawn(binary, launch.args, launch.env);
 
   const zero = config.runtime.zeroConfig;
@@ -291,12 +313,8 @@ export async function runWrapper({ tool, args, local, port }) {
   const proxy = await ensureProxy({ port: config.runtime.port, proxyApiKey, local, env: baseEnv });
   if (proxy.started) {
     console.error(`StingyRoute started in the background on port ${config.runtime.port} (pid ${proxy.pid}, log ${proxy.logFile}).`);
-    if (zero?.keys.length) {
-      console.error(zeroConfigNotice(config));
-      if (!MODEL_KEYS[tool].some((name) => zero.keys.includes(name))) {
-        console.error(`Warning: ${tool}'s own model names need ${MODEL_KEYS[tool].join(" or ")}. Without one, choose a model your keys serve, such as "auto".`);
-      }
-    }
+    if (zero?.keys.length) console.error(zeroConfigNotice(config));
   }
+  if (defaultModel) console.error(`Your providers do not serve ${tool}'s own models, so its default model is "${defaultModel}" for this run.`);
   return runChild(target.command, target.args, { ...target.options, env: launch.env });
 }

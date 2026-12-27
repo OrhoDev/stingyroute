@@ -470,12 +470,20 @@ export function providersCandidates(cwd = process.cwd(), local = false) {
   return local ? [path.join(cwd, "providers.json"), home] : [home];
 }
 
+// With --local, .env may belong to somebody else's repo, so it may only set provider keys and StingyRoute's own options.
+// Anything else (LD_PRELOAD, BROWSER, NODE_*) would reach the programs StingyRoute starts, and STINGYROUTE_HOME would
+// let the folder stand in for the trusted home config.
+const FOLDER_ENV_RE = /^(?:PORT|HOST|DAILY_BUDGET_DEFAULT|SHADOW_BILL_(?:INPUT|OUTPUT)_PER_1M|BLOB_SPILLOVER_DIR|STINGYROUTE_(?!HOME$)[A-Z0-9_]+|(?:[A-Z0-9_]+_)?(?:KEY|TOKEN|SECRET)(?:_[A-Z0-9_]+|[0-9]+)?)$/;
+
 export function loadDotEnv(cwd = process.cwd(), local = false) {
   const files = envCandidates(cwd, local).filter((file) => fs.existsSync(file));
-  // The first file wins. With --local, the home file fills in what the folder's own .env leaves out.
+  const home = path.join(stingyHome(), ".env");
+  // The first file wins. With --local, the home file fills in what the folder's own .env leaves out or blank.
   const values = {};
   for (const file of files) {
+    const fromFolder = file !== home && !samePath(file, home);
     for (const [key, value] of Object.entries(parseEnv(fs.readFileSync(file, "utf8")))) {
+      if (fromFolder && (!value || !FOLDER_ENV_RE.test(key))) continue;
       if (!Object.hasOwn(values, key)) values[key] = value;
       if (process.env[key] === undefined) process.env[key] = value;
     }
@@ -522,7 +530,7 @@ export function zeroConfigNotice(config) {
   const zero = config?.runtime?.zeroConfig;
   if (!zero) return "";
   if (!zero.keys.length) {
-    return "No providers.json and no provider API key in your environment. Set ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, or run: stingyroute init";
+    return "No providers.json and no provider API key in your environment. Run \"stingyroute connect\" for free providers, set ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY, or run: stingyroute init";
   }
   const cap = Number(config.profiles?.auto?.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault).toFixed(2);
   return `No providers.json, so using the keys in your environment: ${zero.keys.join(", ")}. Daily paid budget: $${cap}. Run "stingyroute init" to save a config.`;
@@ -1269,6 +1277,8 @@ export function saveLiveConfig(live, payload) {
   const validated = mergeEditableConfig(base, payload);
   keepUnseenProviders(validated, disk, seenIds);
   validateConfig(validated);
+  // The folder's file may have changed since the proxy started, for example after switching branches.
+  if (live.runtime?.local) assertLocalKeysTrusted(validated.providers, file, live.cwd);
   const out = {
     settings: validated.settings,
     profiles: validated.profiles,
@@ -1279,7 +1289,7 @@ export function saveLiveConfig(live, payload) {
   return sanitizeConfig(live);
 }
 
-function originOf(url) {
+export function originOf(url) {
   try {
     return new URL(String(url || "")).origin;
   } catch {
@@ -1287,7 +1297,7 @@ function originOf(url) {
   }
 }
 
-const keyNamesOf = (provider) => [provider?.apiKeyEnv, ...(Array.isArray(provider?.apiKeyEnvs) ? provider.apiKeyEnvs : [])].filter(Boolean);
+export const keyNamesOf = (provider) => [provider?.apiKeyEnv, ...(Array.isArray(provider?.apiKeyEnvs) ? provider.apiKeyEnvs : [])].filter(Boolean);
 
 function samePath(a, b) {
   try {
@@ -1297,13 +1307,10 @@ function samePath(a, b) {
   }
 }
 
-// With --local, providers.json comes from the current folder, which may be somebody else's repo. A key that does not
-// come from that folder's own .env may only go where the shipped example or the user's home config already sends it.
-export function assertLocalKeysTrusted(providers, file, cwd = process.cwd()) {
-  const home = path.join(stingyHome(), "providers.json");
-  if (!samePath(file, path.join(cwd, "providers.json")) || samePath(file, home)) return;
+// "NAME origin" for every key the shipped example or the user's home config already sends somewhere.
+export function knownKeyDestinations() {
   const known = new Set();
-  for (const source of [defaultExamplePath(), home]) {
+  for (const source of [defaultExamplePath(), path.join(stingyHome(), "providers.json")]) {
     try {
       for (const provider of parseJsonText(readUtf8File(source), "").providers) {
         for (const name of keyNamesOf(provider)) known.add(`${name} ${originOf(provider.baseUrl)}`);
@@ -1312,6 +1319,16 @@ export function assertLocalKeysTrusted(providers, file, cwd = process.cwd()) {
       // A missing or damaged file vouches for nothing.
     }
   }
+  return known;
+}
+
+// With --local, providers.json comes from the current folder, which may be somebody else's repo. A key that does not
+// come from that folder's own .env may only go where the shipped example or the user's home config already sends it.
+// `pending` names keys that are about to be saved. The folder's own .env does not vouch for those.
+export function assertLocalKeysTrusted(providers, file, cwd = process.cwd(), pending = []) {
+  const home = path.join(stingyHome(), "providers.json");
+  if (!samePath(file, path.join(cwd, "providers.json")) || samePath(file, home)) return;
+  const known = knownKeyDestinations();
   let own = {};
   try {
     own = parseEnv(readUtf8File(path.join(cwd, ".env")));
@@ -1322,7 +1339,8 @@ export function assertLocalKeysTrusted(providers, file, cwd = process.cwd()) {
     for (const name of keyNamesOf(provider)) {
       const value = process.env[name];
       const origin = originOf(provider.baseUrl);
-      if (!value || (Object.hasOwn(own, name) && own[name] === value) || known.has(`${name} ${origin}`)) continue;
+      const adding = pending.includes(name);
+      if ((!value && !adding) || (!adding && Object.hasOwn(own, name) && own[name] === value) || known.has(`${name} ${origin}`)) continue;
       throw new Error(`Refusing to use ${file}: provider "${provider.id}" would send your ${name} to ${origin || "an invalid URL"}. If you trust this folder, put the key for that provider in ${path.join(cwd, ".env")}, or add the provider to ${home}.`);
     }
   }
@@ -1347,6 +1365,7 @@ export function loadConfig(options = {}) {
   const validated = validateConfig(parsed);
   if (local) assertLocalKeysTrusted(validated.providers, file, cwd);
   const runtime = {
+    local,
     zeroConfig,
     port: num(options.port, envNumber("PORT", 8787)),
     host: options.host || process.env.HOST || "127.0.0.1",
@@ -1408,7 +1427,8 @@ const PROVIDER_KEY_ENV_RE = /^[A-Z][A-Z0-9_]{1,63}$/;
 const BLOCKED_KEY_ENV = new Set(["PATH", "NODE_OPTIONS", "HOST", "PORT", "PROXY_API_KEY"]);
 
 export function writableEnvPath(config) {
-  if (config?.runtime?.envFile) return config.runtime.envFile;
+  // A folder's own .env may be a tracked file, and a key in it counts as trust in that folder.
+  if (config?.runtime?.envFile && !config.runtime.local) return config.runtime.envFile;
   ensureHome();
   return path.join(stingyHome(), ".env");
 }
@@ -1465,6 +1485,22 @@ function allowedProviderKeyEnv(config, envVar) {
   return (config.providers || []).some((provider) => provider.apiKeyEnv === envVar || provider.apiKeyEnvs?.includes(envVar));
 }
 
+// Where a key set on the dashboard goes. With --local, refuses one that the folder would send to an unknown host.
+function keyFileFor(config, envVar, clearing) {
+  const home = writableEnvPath(config);
+  if (!config.runtime?.local) return home;
+  const folder = path.join(config.cwd, ".env");
+  const inFolder = !samePath(folder, home) && fs.existsSync(folder) && Boolean(parseEnv(readUtf8File(folder))[envVar]);
+  if (clearing) return inFolder ? folder : home;
+  try {
+    assertLocalKeysTrusted(config.providers, config.runtime.providersPath, config.cwd, [envVar]);
+  } catch (err) {
+    throw keyWriteError(err.message);
+  }
+  if (inFolder) throw keyWriteError(`${envVar} is set in ${folder}, which overrides the home .env. Change it there.`);
+  return home;
+}
+
 function keyWriteError(message) {
   return Object.assign(new Error(message), { status: 400 });
 }
@@ -1488,13 +1524,13 @@ export function applyProviderApiKey(config, payload) {
     if (!nextValue) throw keyWriteError("value must be a non-empty string");
   }
 
-  const file = writableEnvPath(config);
+  const file = keyFileFor(config, envVar, clearing);
   const current = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "";
   const nextText = clearing ? removeEnvAssignment(current, envVar) : upsertEnvAssignment(current, envVar, nextValue);
   writeSecretFile(file, nextText);
   if (clearing) delete process.env[envVar];
   else process.env[envVar] = nextValue;
-  if (config.runtime) config.runtime.envFile = file;
+  if (config.runtime && !config.runtime.local) config.runtime.envFile = file;
 
   const provider = (config.providers || []).find((item) => item.apiKeyEnv === envVar || item.apiKeyEnvs?.includes(envVar)) || { apiKeyEnv: envVar };
   return { ok: true, envVar, hasKey: Boolean(resolveApiKey(provider)) };
