@@ -2,6 +2,7 @@ import { spawnSync } from "node:child_process";
 import { stdin, stdout, stderr } from "node:process";
 import { loadConfig, stingyHome } from "./config.js";
 import { optimizeText } from "./optimizer.js";
+import { findProgram } from "./find-binary.js";
 import path from "node:path";
 
 function loadClipConfig() {
@@ -13,7 +14,9 @@ function loadClipConfig() {
 }
 
 function runCapture(command, args, input) {
-  const result = spawnSync(command, args, {
+  const program = findProgram(command);
+  if (!program) throw new Error(`${command} was not found on PATH`);
+  const result = spawnSync(program, args, {
     encoding: "utf8",
     shell: false,
     input,
@@ -25,18 +28,14 @@ function runCapture(command, args, input) {
   return result.stdout || "";
 }
 
-function commandExists(command) {
-  const probe = process.platform === "win32" ? "where" : "which";
-  const result = spawnSync(probe, [command], { encoding: "utf8", shell: false, windowsHide: true });
-  return result.status === 0;
-}
+const commandExists = (command) => findProgram(command) !== null;
 
 const WIN_UTF8 = "[Console]::InputEncoding = [System.Text.Encoding]::UTF8; [Console]::OutputEncoding = [System.Text.Encoding]::UTF8";
 
 export function clipboardReadCommand() {
   if (process.platform === "win32") {
     return {
-      command: "powershell.exe",
+      command: "powershell",
       args: ["-NoProfile", "-NonInteractive", "-Command", `${WIN_UTF8}; $text = Get-Clipboard -Raw; if ($null -eq $text) { $text = '' }; [Console]::Out.Write($text)`],
     };
   }
@@ -50,7 +49,7 @@ export function clipboardReadCommand() {
 export function clipboardWriteCommand() {
   if (process.platform === "win32") {
     return {
-      command: "powershell.exe",
+      command: "powershell",
       args: ["-NoProfile", "-NonInteractive", "-Command", `${WIN_UTF8}; $text = [Console]::In.ReadToEnd(); if ([string]::IsNullOrEmpty($text)) { Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::Clear() } else { Set-Clipboard -Value $text }`],
       inputViaStdin: true,
     };

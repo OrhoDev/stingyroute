@@ -8,6 +8,7 @@ import { stdin, stdout, stderr } from "node:process";
 import { loadConfig, stingyHome } from "./config.js";
 import { detectClipKind, optimizeText, redactSecrets } from "./optimizer.js";
 import { writeBlob } from "./blobs.js";
+import { findProgram } from "./find-binary.js";
 import { BLOB_MODES, sliceBlob } from "./blob-slice.js";
 import { lookupCachedImage, storeCachedImage, sha256Hex } from "./image-cache.js";
 
@@ -480,7 +481,9 @@ function isNonTrivialLine(line) {
 }
 
 function gitOutput(args) {
-  const result = spawnSync("git", args, {
+  const git = findProgram("git");
+  if (!git) return "";
+  const result = spawnSync(git, args, {
     cwd: process.cwd(),
     shell: false,
     encoding: "utf8",
@@ -586,7 +589,9 @@ function loadReviewFile(filePath) {
 }
 
 function loadReviewGit(target) {
-  const result = spawnSync("git", ["diff", "--find-renames", "--find-copies", ...(target === "git-staged" ? ["--cached"] : [])], {
+  const git = findProgram("git");
+  if (!git) return { empty: true, message: "review_local: git is not available" };
+  const result = spawnSync(git, ["diff", "--find-renames", "--find-copies", ...(target === "git-staged" ? ["--cached"] : [])], {
     cwd: process.cwd(),
     shell: false,
     encoding: "utf8",

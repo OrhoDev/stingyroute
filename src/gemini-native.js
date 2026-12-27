@@ -69,12 +69,18 @@ function sendError(res, status, message, headers = {}) {
   res.end(payload);
 }
 
-// Redacts the strings of a request without touching signatures or inline data.
-function redactContents(value, name = "") {
-  if (typeof value === "string") return name === "data" || name === "thoughtSignature" ? value : redactSecrets(value);
-  if (Array.isArray(value)) return value.map((item) => redactContents(item, name));
+const OPAQUE_FIELDS = { inlineData: "data", inline_data: "data" };
+
+// Redacts the strings of a request without touching signatures or inline media. Tool arguments and results have
+// field names of their own, such as "data", so everything inside them is redacted.
+function redactContents(value, parent = "", inTool = false) {
+  if (typeof value === "string") return redactSecrets(value);
+  if (Array.isArray(value)) return value.map((item) => redactContents(item, parent, inTool));
   if (!value || typeof value !== "object") return value;
-  return Object.fromEntries(Object.entries(value).map(([key, child]) => [key, redactContents(child, key)]));
+  return Object.fromEntries(Object.entries(value).map(([key, child]) => {
+    const opaque = !inTool && typeof child === "string" && (key === "thoughtSignature" || key === "thought_signature" || OPAQUE_FIELDS[parent] === key);
+    return [key, opaque ? child : redactContents(child, key, inTool || key === "args" || key === "response")];
+  }));
 }
 
 function payloadFor(raw, body, provider, config) {

@@ -1,4 +1,5 @@
-import { spawn, spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
+import { findProgram } from "./find-binary.js";
 
 export function cloudflaredInstallHelp() {
   return [
@@ -11,13 +12,14 @@ export function cloudflaredInstallHelp() {
 }
 
 export function findCloudflared() {
-  const probe = spawnSync(process.platform === "win32" ? "where" : "which", ["cloudflared"], { encoding: "utf8", shell: false });
-  return probe.status === 0;
+  return findProgram("cloudflared") !== null;
 }
 
 export function startTunnel(port) {
   return new Promise((resolve, reject) => {
-    const child = spawn("cloudflared", ["tunnel", "--url", `http://127.0.0.1:${port}`], {
+    const cloudflared = findProgram("cloudflared");
+    if (!cloudflared) return reject(new Error("cloudflared was not found in PATH"));
+    const child = spawn(cloudflared, ["tunnel", "--url", `http://127.0.0.1:${port}`], {
       stdio: ["ignore", "pipe", "pipe"],
       shell: false,
     });
