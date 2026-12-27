@@ -38,6 +38,7 @@
     "docs/install.txt",
     "docs/llms.txt",
     "skills",
+    "hooks",
     ".claude-plugin"
   ],
   "keywords": [

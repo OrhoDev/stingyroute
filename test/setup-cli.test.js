@@ -55,12 +55,8 @@ const run = (args, extra = {}) => spawnSync(process.execPath, [BIN, ...args], { 
 const calls = () => (fs.existsSync(env.FAKE_OUT) ? fs.readFileSync(env.FAKE_OUT, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
 const offer = (tool, extra = {}, ask = null) => offerSubscription({ tool, binary: findBinary(tool, env), env: { ...env, ...extra }, local: false, config: loadConfig(), ask });
 
-const STEPS = [
-  ["plugin", "marketplace", "add", "OrhoDev/stingyroute"],
-  ["plugin", "marketplace", "update", "stingyroute"],
-  ["plugin", "install", "stingyroute@stingyroute"],
-  ["plugin", "update", "stingyroute@stingyroute"],
-];
+const pluginDir = () => path.join(env.STINGYROUTE_HOME, "claude-plugin");
+const steps = () => [["plugin", "marketplace", "add", pluginDir()], ["plugin", "install", "stingyroute@stingyroute"]];
 
 describe("setup claude", () => {
   it("uses Anthropic's npm package when only the desktop app is installed", () => {
@@ -68,18 +64,28 @@ describe("setup claude", () => {
     fs.renameSync(path.join(dir, "bin", `claude${ext}`), path.join(dir, "bin", `npx${ext}`));
     const result = run(["setup", "claude"], { npm_config_package: "stingyroute" });
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(calls(), STEPS.map((step) => ["-y", "@anthropic-ai/claude-code", ...step]));
+    assert.deepEqual(calls(), steps().map((step) => ["-y", "@anthropic-ai/claude-code", ...step]));
     assert.match(result.stdout, /reopen the Claude desktop app/);
     assert.doesNotMatch(result.stderr, /leaked/, "npx must not inherit --package from the npx that started this");
   });
 
-  it("installs the plugin through Claude Code and writes no StingyRoute config", () => {
+  it("installs a local copy through Claude Code, so no Git is needed, and writes no StingyRoute config", () => {
     const result = run(["setup", "claude"]);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(calls(), STEPS);
+    assert.deepEqual(calls(), steps());
     assert.match(result.stdout, /Restart Claude Code/);
     assert.doesNotMatch(result.stdout, /npm package/);
-    assert.deepEqual(fs.readdirSync(env.STINGYROUTE_HOME), []);
+    assert.deepEqual(fs.readdirSync(env.STINGYROUTE_HOME), ["claude-plugin"]);
+    // The copy has to work on its own: every file it names is there, and its hook runs.
+    const { hooks } = JSON.parse(fs.readFileSync(path.join(pluginDir(), "hooks", "hooks.json"), "utf8"));
+    const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir(), ".claude-plugin", "plugin.json"), "utf8"));
+    const inCopy = (arg) => arg.replace("${CLAUDE_PLUGIN_ROOT}", pluginDir());
+    assert.ok(fs.existsSync(inCopy(manifest.mcpServers.stingyroute.args[0])));
+    const hook = spawnSync(process.execPath, hooks.PreToolUse[0].hooks[0].args.map(inCopy), { env, input: "{}", encoding: "utf8" });
+    assert.equal(hook.status, 0, hook.stderr);
+    assert.equal(hook.stdout.trim(), "{}");
+    const pkg = JSON.parse(read("package.json"));
+    for (const name of [".claude-plugin", "hooks", "skills", "src", "providers.json.example", "LICENSE"]) assert.ok(pkg.files.includes(name), `${name} is in the npm package`);
   });
 
   it("does not add a second copy of hooks that are already in settings.json", () => {
@@ -190,7 +196,7 @@ describe("Claude Code plugin files", () => {
     assert.ok(output.stdout.length < input.length / 2);
     // The marker points at read_blob, so the plugin has to bring the MCP server that provides it.
     assert.match(output.stdout, /read_blob/);
-    assert.ok(plugin.mcpServers.stingyroute.args.includes("mcp"));
+    assert.match(plugin.mcpServers.stingyroute.args[0], /mcp-entry\.js$/);
   });
 });
 

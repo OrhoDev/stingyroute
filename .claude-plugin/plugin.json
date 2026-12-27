@@ -24,8 +24,7 @@
     "stingyroute": {
       "command": "node",
       "args": [
-        "${CLAUDE_PLUGIN_ROOT}/bin/stingyroute.js",
-        "mcp"
+        "${CLAUDE_PLUGIN_ROOT}/src/mcp-entry.js"
       ]
     }
   }

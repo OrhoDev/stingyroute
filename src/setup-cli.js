@@ -4,10 +4,12 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import { ensureHome, stingyHome } from "./config.js";
 import { findBinary } from "./find-binary.js";
 import { buildSpawn } from "./wrapper.js";
 
-export const PLUGIN_SOURCE = "OrhoDev/stingyroute";
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PLUGIN_FILES = [".claude-plugin", "hooks", "skills", "src", "package.json", "providers.json.example", "LICENSE"];
 const PLUGIN_ID = "stingyroute@stingyroute";
 
 // How to spell a command so that it works when pasted: npx leaves nothing called "stingyroute" on PATH.
@@ -27,6 +29,14 @@ export function hasManualHooks(env = process.env) {
   } catch {
     return false;
   }
+}
+
+// Claude Code loads the plugin from this folder. A copy, because npx clears its own folder and a GitHub install needs Git.
+function copyPlugin() {
+  ensureHome();
+  const target = path.join(stingyHome(), "claude-plugin");
+  for (const name of PLUGIN_FILES) fs.cpSync(path.join(ROOT, name), path.join(target, name), { recursive: true, force: true });
+  return target;
 }
 
 // The `claude` command, or Anthropic's own npm package when only the desktop app is installed. Both write the user
@@ -50,13 +60,7 @@ export function setupClaude({ env = process.env, log = console.log } = {}) {
   if (claude.prefix.length) log('The "claude" command is not on PATH, so this uses Anthropic\'s npm package to set up the desktop app. The first download can take a minute.');
   // Started through npx itself, this inherits its --package or --call, and the inner npx would then run the wrong thing.
   const childEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !/^npm_config_(package|call)$/i.test(name)));
-  const steps = [
-    ["plugin", "marketplace", "add", PLUGIN_SOURCE],
-    // The next two matter only when this is run again: they fetch a newer version.
-    ["plugin", "marketplace", "update", "stingyroute"],
-    ["plugin", "install", PLUGIN_ID],
-    ["plugin", "update", PLUGIN_ID],
-  ];
+  const steps = [["plugin", "marketplace", "add", copyPlugin()], ["plugin", "install", PLUGIN_ID]];
   for (const args of steps) {
     // From the home folder, so that npx cannot pick up a package or .npmrc from the project in the current one.
     const result = runTool(claude.file, [...claude.prefix, ...args], childEnv, { cwd: os.homedir(), stdio: ["ignore", "inherit", "inherit"], timeout: 300_000 });
@@ -71,7 +75,8 @@ export function setupClaude({ env = process.env, log = console.log } = {}) {
   log("StingyRoute now shortens long command output and stops repeated tool calls. Claude Code still talks straight to");
   log(`Anthropic, and StingyRoute never sees your login. See what it saved with: ${SELF} stats`);
   log(`Provider routing, spend caps and the cache dashboard need the proxy, which works with API keys: ${SELF} claude`);
-  log(`Update: run this again. Claude Code does not update it by itself unless you turn that on under /plugin > Marketplaces.`);
+  log('Check it: ask Claude to "run echo same three times in a row". StingyRoute should block the third one.');
+  log("Update: run this again.");
   log(`Undo: ${claude.prefix.length ? "npx -y @anthropic-ai/claude-code" : "claude"} plugin uninstall ${PLUGIN_ID}`);
   return true;
 }

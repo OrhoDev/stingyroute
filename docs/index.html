@@ -3,19 +3,19 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>StingyRoute: local spend control and prompt-cache debugging for coding, computer-use and browser agents</title>
-  <meta name="description" content="StingyRoute: local spend control, prompt-cache debugging, and computer-use optimization for coding agents and browser agents. Built so it never breaks your prompt cache or Claude Code auto mode. Bring your own API keys. Zero npm dependencies, Node.js 20+." />
+  <title>StingyRoute: stop your AI agents from burning money</title>
+  <meta name="description" content="A free local proxy for AI agents that use API keys. Daily spend caps, loop stops, prompt caching and a dashboard that shows where the money went. Zero npm dependencies, Node.js 20+." />
   <link rel="canonical" href="https://orhodev.github.io/stingyroute/" />
   <link rel="alternate" type="text/plain" href="llms.txt" title="LLMs guide">
   <meta name="robots" content="index, follow" />
-  <meta property="og:title" content="StingyRoute" />
-  <meta property="og:description" content="Local spend control, prompt-cache debugging, and computer-use optimization for coding agents and browser agents. Built so it never breaks your prompt cache or Claude Code auto mode." />
+  <meta property="og:title" content="StingyRoute: stop your AI agents from burning money" />
+  <meta property="og:description" content="A free local proxy for AI agents that use API keys. Daily spend caps, loop stops, prompt caching and a dashboard that shows where the money went." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://orhodev.github.io/stingyroute/" />
   <meta property="og:site_name" content="StingyRoute" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="StingyRoute" />
-  <meta name="twitter:description" content="Local spend control, prompt-cache debugging, and computer-use optimization for coding agents and browser agents. Built so it never breaks your prompt cache or Claude Code auto mode." />
+  <meta name="twitter:description" content="A free local proxy for AI agents that use API keys. Daily spend caps, loop stops, prompt caching and a dashboard that shows where the money went." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32' fill='none'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='%23111419' stroke='%238b949e' stroke-width='1.3'/%3E%3Cpath d='M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6' stroke='%238b949e' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <meta name="theme-color" content="#111419" />
   <script type="application/ld+json">
@@ -100,19 +100,16 @@
     .cmds { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
     .cmds .cmd { margin: 0; min-width: 0; }
     .cmds pre { padding: 8px 64px 8px 10px; font-size: 12px; }
+    .lead { font-size: 26px; line-height: 1.25; }
+    .sub { margin-top: 10px; }
+    li b { font-weight: 600; }
+    .cmds.one { grid-template-columns: 1fr; }
     .cmds > div { min-width: 0; }
     .cmds span { display: block; margin-top: 4px; color: var(--text-muted); font-size: 13px; }
     .prompt { margin-top: 8px; }
     .prompt pre { white-space: pre-wrap; overflow-wrap: anywhere; }
     .prompt button { top: 8px; transform: none; background: var(--surface); }
     @media (max-width: 520px) { .cmds { grid-template-columns: 1fr; } }
-    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 32px; padding-top: 20px; }
-    .stats div { min-width: 0; }
-    .stats b { display: block; font-size: 22px; font-weight: 400; letter-spacing: -0.01em; }
-    .stats b a { text-decoration-color: var(--border); }
-    .stats b a:hover { text-decoration-color: var(--text); }
-    .stats span { display: block; margin-top: 2px; color: var(--text-muted); font-size: 13px; }
-    @media (max-width: 520px) { .stats { grid-template-columns: 1fr; gap: 14px; } }
   </style>
 </head>
 <body>
@@ -132,29 +129,31 @@
       </nav>
     </header>
 
-    <p>StingyRoute is a local proxy for coding, browser, and computer-use agents. It routes to free tiers first, trims noisy tool output without busting your prompt cache, kills runaway loops, and enforces hard daily spend caps. Use your own API keys, or a Claude or ChatGPT subscription.</p>
+    <p class="lead">Stop your AI agents from burning money.</p>
+    <p class="sub">StingyRoute is a free local proxy between your agents and the APIs you pay for. When an agent overspends or gets stuck, it gets cut off.</p>
 
-    <h2>Let your agent set it up: paste this into Claude Code, Codex or any coding agent</h2>
-    <div class="cmd prompt">
-      <pre>Set up StingyRoute on this computer. Read https://raw.githubusercontent.com/OrhoDev/stingyroute/main/docs/install.txt and follow its steps. Ask me whether I use a Claude subscription, a ChatGPT plan or API keys. Ask before you install anything else, never ask me to paste keys into this chat, and tell me how to check that it works.</pre>
-      <button type="button" aria-label="Copy the setup prompt for your agent">Copy</button>
-    </div>
+    <ul>
+      <li><b>Daily spend cap.</b> $0.50 until you change it. Past the cap, requests stop or continue on free models.</li>
+      <li><b>Loop stop.</b> After three identical tool calls in a row, the next request is not sent or billed. The agent is told to change approach or stop.</li>
+      <li><b>Cheaper long runs.</b> It adds prompt caching for Claude API agents that don't set it up. That cut input cost by <a href="./docs.html#benchmark">74% in a simulated agent fleet</a>. Agents that already cache well save little by default.</li>
+      <li><b>A local dashboard</b> that shows where the money went. No account, no telemetry.</li>
+    </ul>
 
-    <h2>Or run it yourself (needs <a href="https://nodejs.org/">Node.js 20+</a>)</h2>
+    <h2>Agents that use API keys (needs <a href="https://nodejs.org/">Node.js 20+</a>)</h2>
     <div class="cmds">
       <div>
         <div class="cmd">
-          <pre>npx stingyroute setup claude</pre>
-          <button type="button" aria-label="Copy npx stingyroute setup claude">Copy</button>
+          <pre>npx stingyroute start</pre>
+          <button type="button" aria-label="Copy npx stingyroute start">Copy</button>
         </div>
-        <span>Claude subscription, terminal or desktop app's Code tab.</span>
+        <span>Then point your agent at <code>http://127.0.0.1:8787</code>. <a href="./docs.html#client-setup">Settings for 15 agents</a></span>
       </div>
       <div>
         <div class="cmd">
-          <pre>npx stingyroute codex</pre>
-          <button type="button" aria-label="Copy npx stingyroute codex">Copy</button>
+          <pre>npx stingyroute connect</pre>
+          <button type="button" aria-label="Copy npx stingyroute connect">Copy</button>
         </div>
-        <span>ChatGPT plan, or an API key.</span>
+        <span>No key yet? Set up free providers.</span>
       </div>
       <div>
         <div class="cmd">
@@ -165,18 +164,30 @@
       </div>
       <div>
         <div class="cmd">
-          <pre>npx stingyroute connect</pre>
-          <button type="button" aria-label="Copy npx stingyroute connect">Copy</button>
+          <pre>npx stingyroute codex</pre>
+          <button type="button" aria-label="Copy npx stingyroute codex">Copy</button>
         </div>
-        <span>No key yet? Set up free providers.</span>
+        <span>Codex with an API key or a ChatGPT plan.</span>
       </div>
     </div>
 
-    <div class="stats">
-      <div><b><a href="./docs.html#benchmark">42%</a></b><span>lower input cost in bench replay</span></div>
-      <div><b>8</b><span>providers, free-first failover</span></div>
-      <div><b>15</b><span>coding &amp; computer-use agents</span></div>
+    <h2>Or let your coding agent set it up: paste this into it. In the Claude desktop app, open the Code tab first.</h2>
+    <div class="cmd prompt">
+      <pre>Set up StingyRoute on this computer. Read https://raw.githubusercontent.com/OrhoDev/stingyroute/main/docs/install.txt and follow its steps. Ask me whether I use API keys, a Claude subscription or a ChatGPT plan. Ask before you install anything else, never ask me to paste keys into this chat, and tell me how to check that it works.</pre>
+      <button type="button" aria-label="Copy the setup prompt for your agent">Copy</button>
     </div>
+
+    <h2>On a Claude subscription?</h2>
+    <div class="cmds one">
+      <div>
+        <div class="cmd">
+          <pre>npx stingyroute setup claude</pre>
+          <button type="button" aria-label="Copy npx stingyroute setup claude">Copy</button>
+        </div>
+        <span>Adds loop stops and shortens long command output in Claude Code and the desktop app's Code tab. Your price stays the same, and your usage limits may last a little longer. It does nothing in regular Chat.</span>
+      </div>
+    </div>
+
     <footer style="margin-top:2rem;font-size:.875rem;opacity:.7;text-align:center">Made by <a href="https://hrustemovic.com" rel="author" style="color:inherit">Orhan Hrustemović</a></footer>
   </main>
   <script>

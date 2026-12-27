@@ -20,8 +20,9 @@ If it is missing or older, ask the user before installing it:
   Linux:    https://nodejs.org/en/download   (distribution packages are often too old)
 Open a new terminal afterwards and check again.
 
-Step 2. Ask the user: "Which do you use: Claude Code with a Claude subscription,
-Codex with a ChatGPT plan, or API keys?" Then follow A, B or C.
+Step 2. Ask the user: "Which do you use: API keys, Claude Code with a Claude
+subscription, or Codex with a ChatGPT plan?" For API keys follow C, for Claude A,
+for ChatGPT B. If the user only uses regular Chat, say StingyRoute does not help there.
 
 A. Claude Code with a Claude subscription (Pro, Max, Ultra, Team or Enterprise)
   npx -y stingyroute setup claude
@@ -31,6 +32,10 @@ Ask the user to restart Claude Code, or to quit and reopen the desktop app, and
 then use it as before. After installing Node.js the restart is needed too.
 Check it: "claude plugin list" shows stingyroute as enabled. In the desktop app,
 look under Plugins in the sidebar of the Code tab.
+The real test: after the restart, the user asks Claude to "run echo same three times
+in a row". The third call should say BLOCKED by StingyRoute.
+Tell the user what to expect: nothing looks different, the price does not change,
+and usage limits may last a little longer. Git is not needed.
 To update it later, run the same command again.
 This adds a Claude Code plugin that shortens tool output over about 12,000
 characters, keeping the start and the end, and stops repeated tool calls. Claude
@@ -53,6 +58,11 @@ terminal, because both ask for keys:
   npx stingyroute init      (keys the user already has)
 Then the user runs:
   npx stingyroute claude    (or: npx stingyroute codex)
+For any other agent the user runs "npx stingyroute start" and leaves it running, and
+the agent's base URL becomes http://127.0.0.1:8787 (Anthropic style) or
+http://127.0.0.1:8787/v1 (OpenAI style). Print exact settings with
+"npx stingyroute setup <runtime>", listed in section 4.
+Tell the user about the $0.50 daily paid cap and that the dashboard can change it.
 Check it: npx stingyroute doctor   (sends a tiny request to every enabled provider)
 
 The rest of this file is reference.
