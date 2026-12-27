@@ -1,6 +1,6 @@
 {
   "name": "stingyroute",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Agent skill that helps coding agents install, configure, and use StingyRoute, a local proxy for spend control, prompt-cache debugging, and computer-use optimization with your own API keys, plus hooks and an MCP server.",
   "author": {
     "name": "OrhoDev",
