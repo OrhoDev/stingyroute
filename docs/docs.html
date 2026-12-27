@@ -169,7 +169,7 @@ node ./bin/stingyroute.js claude</code></pre>
             <tr><td><code>stingyroute connect</code></td><td>Sets up free providers: turns on a running Ollama, signs in to OpenRouter in your browser, and guides you through Gemini and Groq keys. Keys are saved in <code>~/.stingyroute/.env</code>. A new setup with no keys starts in free-only mode</td></tr>
             <tr><td><code>stingyroute init</code></td><td>Interactive key wizard and home-directory config</td></tr>
             <tr><td><code>stingyroute setup &lt;runtime&gt;</code></td><td>Print the settings for <code>opencode</code>, <code>opencode-v1</code>, <code>gemini-cli</code>, <code>cline</code>, <code>openclaw</code>, <code>openhands</code>, <code>goose</code>, <code>pi</code>, <code>aider</code>, <code>freefall</code> or <code>browser-use</code></td></tr>
-            <tr><td><code>stingyroute setup claude</code></td><td>For a Claude subscription: install the Claude Code plugin (tool output trimming and loop stops). Claude Code keeps its own login and connection</td></tr>
+            <tr><td><code>stingyroute setup claude</code></td><td>For a Claude subscription: install or update the Claude Code plugin (tool output trimming and loop stops) for the terminal and the desktop app's Code tab. Claude Code keeps its own login and connection</td></tr>
             <tr><td><code>stingyroute setup claude-sub [--local]</code></td><td>Turn on Claude subscription passthrough and print the client settings</td></tr>
             <tr><td><code>stingyroute setup codex [--local]</code></td><td>For a ChatGPT plan: turn on subscription passthrough, so <code>stingyroute codex</code> uses your own ChatGPT login. <code>codex-sub</code> is the same command</td></tr>
             <tr><td><code>stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]</code></td><td>Run the proxy</td></tr>
@@ -325,7 +325,7 @@ curl http://127.0.0.1:8787/p/coding/v1/chat/completions -d '{"model":"claude-opu
             <tr><td>Codex CLI</td><td>API keys: custom provider with <code>wire_api = "responses"</code>, function tools only. Plus/Pro plan: <a href="#subscriptions">optional local passthrough (advanced)</a></td></tr>
             <tr><td>Cursor / Grok Build</td><td><code>stingyroute start --tunnel</code>, because these editors reject localhost addresses</td></tr>
             <tr><td>OpenBot Desktop</td><td><code>http://127.0.0.1:8787/v1</code> directly. OpenBot Cloud needs <code>--tunnel</code>.</td></tr>
-            <tr><td>Claude Desktop, GitHub Copilot, Antigravity CLI, Gemini CLI</td><td>Hooks and/or the local MCP server (see <a href="#hooks-mcp-clip">Hooks, MCP, and clip</a>)</td></tr>
+            <tr><td>Claude desktop app, GitHub Copilot, Antigravity CLI, Gemini CLI</td><td>Hooks and/or the local MCP server (see <a href="#hooks-mcp-clip">Hooks, MCP, and clip</a>)</td></tr>
           </tbody>
         </table>
       </div>
@@ -527,7 +527,8 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
           <thead><tr><th>Surface</th><th>What works</th></tr></thead>
           <tbody>
             <tr><td>Claude Code</td><td><code>PostToolUse</code> output rewrite and <code>PreToolUse</code> loop deny</td></tr>
-            <tr><td>Claude Desktop</td><td>MCP tools only</td></tr>
+            <tr><td>Claude desktop app, Code tab</td><td>Same as Claude Code, for local sessions. Install it with <code>stingyroute setup claude</code>. Plugins do not load in WSL sessions, and cloud sessions do not see ones installed on your computer</td></tr>
+            <tr><td>Claude desktop app, Chat and Cowork</td><td>MCP tools only</td></tr>
             <tr><td>GitHub Copilot AI Credits</td><td>camelCase <code>modifiedResult</code> rewrite and loop deny</td></tr>
             <tr><td>Cursor / Grok Build</td><td>MCP output rewrite only; built-in Shell and Read stay observe-only</td></tr>
             <tr><td>Codex CLI</td><td><code>PreToolUse</code> loop deny only; Codex rejects <code>updatedToolOutput</code></td></tr>

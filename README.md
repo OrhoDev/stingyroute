@@ -41,7 +41,7 @@ You need [Node.js 20 or newer](https://nodejs.org/).
 npx stingyroute setup claude
 ```
 
-This adds a Claude Code plugin that shortens command output over about 12,000 characters, keeping the start and the end, and stops repeated tool calls. Restart Claude Code and use `claude` as usual. Claude Code keeps its own login and still talks straight to Anthropic. You can also install it from inside Claude Code: `/plugin install stingyroute --marketplace OrhoDev/stingyroute`. Routing, spend caps and the cache dashboard need the proxy and API keys.
+This adds a Claude Code plugin that shortens command output over about 12,000 characters, keeping the start and the end, and stops repeated tool calls. It covers the terminal and the desktop app's Code tab. Restart Claude Code and use it as usual, and run the same command again to update. Claude Code keeps its own login and still talks straight to Anthropic. You can also install it from inside Claude Code: `/plugin install stingyroute --marketplace OrhoDev/stingyroute`. Routing, spend caps and the cache dashboard need the proxy and API keys.
 
 **ChatGPT plan:** run `npx stingyroute codex`. It asks once, then runs Codex through the local proxy with your own ChatGPT login.
 

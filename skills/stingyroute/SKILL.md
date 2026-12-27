@@ -69,7 +69,7 @@ node ./bin/stingyroute.js mcp --print-config
 - The hook output starts with the target config file path and a note. Follow that path.
 - Merge the printed snippet into the existing config. Keep the user's other hooks and MCP servers, and never overwrite the whole file.
 - Use an absolute path to the binary for GUI apps such as Claude Desktop.
-- Claude Desktop and OpenCode use MCP only. Codex, Antigravity, and Gemini CLI get loop-breaker hooks, best paired with MCP.
+- The Claude desktop app's Code tab uses the same plugin as Claude Code (`setup claude`). Its Chat and Cowork, and OpenCode, use MCP only. Codex, Antigravity, and Gemini CLI get loop-breaker hooks, best paired with MCP.
 
 ## 4. StingyRoute MCP tools
 

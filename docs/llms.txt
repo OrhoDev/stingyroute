@@ -54,7 +54,8 @@ Send a real model name as the `model`, or use `auto` (free-first, then paid fall
 - Spend summary from the running proxy: `node ./bin/stingyroute.js receipt`
 - Gemini CLI: native `/v1beta` routes at `http://127.0.0.1:8787`
 - Cursor / Grok Build: needs `stingyroute start --tunnel`, because these editors reject localhost addresses
-- Claude Desktop, GitHub Copilot, Antigravity CLI, Gemini CLI: hooks and/or the local MCP server (`stingyroute hook`, `stingyroute mcp`). Hooks never rewrite Bash commands.
+- Claude desktop app: the Code tab uses the same plugin as Claude Code in local sessions. Chat and Cowork can use the MCP server only.
+- GitHub Copilot, Antigravity CLI, Gemini CLI: hooks and/or the local MCP server (`stingyroute hook`, `stingyroute mcp`). Hooks never rewrite Bash commands.
 
 ## Providers
 

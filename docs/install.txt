@@ -25,8 +25,13 @@ Codex with a ChatGPT plan, or API keys?" Then follow A, B or C.
 
 A. Claude Code with a Claude subscription (Pro, Max, Ultra, Team or Enterprise)
   npx -y stingyroute setup claude
-Ask the user to restart Claude Code and keep using "claude" as before.
-Check it: "claude plugin list" shows stingyroute as enabled.
+This also works with only the Claude desktop app installed. It covers the terminal
+and local sessions in the desktop app's Code tab, not Chat, Cowork, cloud or WSL.
+Ask the user to restart Claude Code, or to quit and reopen the desktop app, and
+then use it as before. After installing Node.js the restart is needed too.
+Check it: "claude plugin list" shows stingyroute as enabled. In the desktop app,
+look under Plugins in the sidebar of the Code tab.
+To update it later, run the same command again.
 This adds a Claude Code plugin that shortens tool output over about 12,000
 characters, keeping the start and the end, and stops repeated tool calls. Claude
 Code keeps its own login and still talks straight to Anthropic.
@@ -182,7 +187,8 @@ node ./bin/stingyroute.js mcp --print-config
 
 What works per tool:
 - Claude Code: PostToolUse output rewrite and PreToolUse loop deny
-- Claude Desktop: MCP tools only
+- Claude desktop app: the Code tab works like Claude Code in local sessions
+  (npx stingyroute setup claude). Chat and Cowork: MCP tools only
 - GitHub Copilot: modifiedResult rewrite and loop deny
 - Cursor / Grok Build: MCP output rewrite only
 - Codex CLI: PreToolUse loop deny only

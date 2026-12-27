@@ -19,6 +19,7 @@ const read = (...parts) => fs.readFileSync(path.join(ROOT, ...parts), "utf8");
 const FAKE = `const fs = require("fs");
 fs.appendFileSync(process.env.FAKE_OUT, JSON.stringify(process.argv.slice(2)) + "\\n");
 if (process.env.FAKE_SAY) console.error(process.env.FAKE_SAY);
+if (process.env.npm_config_package) console.error("leaked");
 process.exit(Number(process.env.FAKE_EXIT || 0));
 `;
 
@@ -54,12 +55,30 @@ const run = (args, extra = {}) => spawnSync(process.execPath, [BIN, ...args], { 
 const calls = () => (fs.existsSync(env.FAKE_OUT) ? fs.readFileSync(env.FAKE_OUT, "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
 const offer = (tool, extra = {}, ask = null) => offerSubscription({ tool, binary: findBinary(tool, env), env: { ...env, ...extra }, local: false, config: loadConfig(), ask });
 
+const STEPS = [
+  ["plugin", "marketplace", "add", "OrhoDev/stingyroute"],
+  ["plugin", "marketplace", "update", "stingyroute"],
+  ["plugin", "install", "stingyroute@stingyroute"],
+  ["plugin", "update", "stingyroute@stingyroute"],
+];
+
 describe("setup claude", () => {
+  it("uses Anthropic's npm package when only the desktop app is installed", () => {
+    const ext = process.platform === "win32" ? ".cmd" : "";
+    fs.renameSync(path.join(dir, "bin", `claude${ext}`), path.join(dir, "bin", `npx${ext}`));
+    const result = run(["setup", "claude"], { npm_config_package: "stingyroute" });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(calls(), STEPS.map((step) => ["-y", "@anthropic-ai/claude-code", ...step]));
+    assert.match(result.stdout, /reopen the Claude desktop app/);
+    assert.doesNotMatch(result.stderr, /leaked/, "npx must not inherit --package from the npx that started this");
+  });
+
   it("installs the plugin through Claude Code and writes no StingyRoute config", () => {
     const result = run(["setup", "claude"]);
     assert.equal(result.status, 0, result.stderr);
-    assert.deepEqual(calls(), [["plugin", "marketplace", "add", "OrhoDev/stingyroute"], ["plugin", "install", "stingyroute@stingyroute"]]);
+    assert.deepEqual(calls(), STEPS);
     assert.match(result.stdout, /Restart Claude Code/);
+    assert.doesNotMatch(result.stdout, /npm package/);
     assert.deepEqual(fs.readdirSync(env.STINGYROUTE_HOME), []);
   });
 
@@ -82,7 +101,7 @@ describe("setup claude", () => {
     assert.equal(calls().length, 1);
     const missing = run(["setup", "claude"], { PATH: path.join(dir, "home") });
     assert.equal(missing.status, 1);
-    assert.match(missing.stderr, /not found on PATH/);
+    assert.match(missing.stderr, /Neither "claude" nor "npx" was found/);
   });
 });
 
