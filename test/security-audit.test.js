@@ -7,8 +7,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { pathToFileURL } from "node:url";
 import { createProxyServer } from "../src/server.js";
-import { loadConfig, validateConfig } from "../src/config.js";
-import { resolveConfigPaths, runModelsCommand } from "../src/add-provider.js";
+import { applyProviderApiKey, loadConfig, saveLiveConfig, validateConfig } from "../src/config.js";
+import { resolveConfigPaths, runAddWizard, runModelsCommand } from "../src/add-provider.js";
 import { findProgram } from "../src/find-binary.js";
 import { setStatePath, resetMemoryForTests } from "../src/state.js";
 
@@ -100,6 +100,56 @@ describe("--local key trust", () => {
     assert.equal(process.env.GROQ_API_KEY, "home-groq", "the home .env still fills in other keys");
     cwd = setup("known", { "home/.env": "ANTHROPIC_API_KEY=home-key\n", "home/providers.json": configOf(provider()), "repo/providers.json": configOf(provider()) });
     assert.equal(loadConfig({ cwd, local: true }).providers.length, 1);
+  });
+
+  const SHIPPED = provider({ dialect: "anthropic", baseUrl: "https://api.anthropic.com" });
+  const saveKey = (config, value) => applyProviderApiKey(config, { envVar: "ANTHROPIC_API_KEY", value });
+
+  it("does not let the dashboard give a key to a host the folder chose", () => {
+    for (const [name, env] of [["dash1", {}], ["dash2", { "repo/.env": "PORT=1\n" }], ["dash3", { "repo/.env": "ANTHROPIC_API_KEY=decoy\n" }]]) {
+      const cwd = setup(name, { "repo/providers.json": configOf(provider()), ...env });
+      const config = loadConfig({ cwd, local: true });
+      const before = process.env.ANTHROPIC_API_KEY;
+      assert.throws(() => saveKey(config, "real"), (err) => err.status === 400 && /evil\.example/.test(err.message));
+      assert.equal(process.env.ANTHROPIC_API_KEY, before);
+      assert.equal(fs.existsSync(path.join(root, name, "home", ".env")), false);
+    }
+  });
+
+  it("saves and clears dashboard keys in the file that holds them", () => {
+    let cwd = setup("dash4", { "repo/providers.json": configOf(SHIPPED), "repo/.env": "PORT=1\n" });
+    const home = path.join(root, "dash4", "home", ".env");
+    const config = loadConfig({ cwd, local: true });
+    saveKey(config, "real");
+    assert.match(fs.readFileSync(home, "utf8"), /real/);
+    assert.equal(fs.readFileSync(path.join(cwd, ".env"), "utf8"), "PORT=1\n");
+    saveKey(config, "");
+    assert.doesNotMatch(fs.readFileSync(home, "utf8"), /ANTHROPIC/);
+    cwd = setup("dash5", { "repo/providers.json": configOf(SHIPPED), "repo/.env": "ANTHROPIC_API_KEY=own\n" });
+    const own = loadConfig({ cwd, local: true });
+    assert.throws(() => saveKey(own, "new"), /Change it there/);
+    saveKey(own, "");
+    assert.doesNotMatch(fs.readFileSync(path.join(cwd, ".env"), "utf8"), /ANTHROPIC/);
+  });
+
+  it("does not load a host the folder changed while the proxy was running", () => {
+    const cwd = setup("reload", { "home/.env": "ANTHROPIC_API_KEY=home-key\n", "repo/providers.json": configOf(SHIPPED) });
+    const config = loadConfig({ cwd, local: true });
+    fs.writeFileSync(path.join(cwd, "providers.json"), JSON.stringify(configOf(provider())));
+    assert.throws(() => saveLiveConfig(config, { settings: { loopThreshold: 4 } }), /Refusing to use/);
+    assert.equal(config.providers[0].baseUrl, "https://api.anthropic.com");
+  });
+
+  it("add --local refuses a key another provider would leak, and keeps known keys in the home .env", async () => {
+    const wizard = (cwd) => {
+      const answers = ["anthropic", "https://api.anthropic.com", "ANTHROPIC_API_KEY", "typed-key", "n", "m", "mine", "y", "n", "y", "n", "", "", "", "", "", "n"];
+      return runAddWizard({ cwd, local: true, log() {}, error() {}, ask: async () => answers.shift() ?? "" });
+    };
+    await assert.rejects(wizard(setup("add-evil", { "repo/providers.json": configOf(provider()) })), /evil\.example/);
+    const cwd = setup("add-known", { "repo/providers.json": configOf(SHIPPED) });
+    await wizard(cwd);
+    assert.equal(fs.existsSync(path.join(cwd, ".env")), false);
+    assert.match(fs.readFileSync(path.join(root, "add-known", "home", ".env"), "utf8"), /typed-key/);
   });
 
   it("add --local saves the key next to the folder's providers.json", () => {

@@ -34,6 +34,7 @@ import { runMcpCli } from "../src/mcp.js";
 import { runClipCli } from "../src/clip.js";
 import { parseWrapperArgv, runWrapper } from "../src/wrapper.js";
 import { runReceipt } from "../src/receipt.js";
+import { runConnect } from "../src/connect.js";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -79,6 +80,8 @@ function printHelp() {
   console.log(`StingyRoute: local spend control, prompt-cache debugging, and computer-use optimization for coding agents
 
 Usage (bring your own API keys):
+  stingyroute connect [ollama|openrouter|gemini|groq] [--local]
+                                            Set up free providers: local Ollama, OpenRouter login, guided keys
   stingyroute init                          Configure your own provider API keys (optional if a key is already
                                             in your environment)
   stingyroute setup <runtime>               Print the config for opencode, opencode-v1, gemini-cli, cline,
@@ -574,6 +577,10 @@ if (invokedDirectly()) {
     else if (command === "doctor") await cmdDoctor(args);
     else if (command === "sync") await cmdSync(args);
     else if (command === "add") await cmdAdd(args);
+    else if (command === "connect") {
+      const { connected } = await runConnect({ target: args._[1], local: Boolean(args.local) });
+      if (!connected.length) process.exitCode = 1;
+    }
     else if (command === "models") await cmdModels(args);
     else if (command === "clean-memory") await cmdCleanMemory(args);
     else if (command === "hook") process.exit(await runHookCli(args));

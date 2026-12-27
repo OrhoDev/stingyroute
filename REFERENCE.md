@@ -124,10 +124,18 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - `pace` covers the Claude 5h and 7d windows from the last `anthropic-ratelimit-unified-*` headers. It is empty after a restart until Claude answers a turn.
 - `settings.subscriptionPassthrough.autoOffloadAtUtilization` (above 0, at most 1; default `null`, off) offloads the turns named by `offloadHints.classes` and `agentTypes` once 5h utilization reaches it, even with `offloadHints.enabled` false. Turns with deferred tools (Claude Code tool search) are never offloaded. It needs `CLAUDE_CODE_GATEWAY_HINT_HEADERS=1`. The offload target may be a paid provider if your waterfall has one.
 
+### Connect and `--local` files
+
+- `stingyroute connect [ollama|openrouter|gemini|groq] [--local]` enables free providers. Keys are always saved in `~/.stingyroute/.env`, also with `--local`. It exits with 1 when nothing was connected.
+- A paid provider that is enabled but has no key is turned off when `connect` saves the key it would use.
+- Over SSH, or on Linux without a display, the OpenRouter login shows a code to paste instead of using a local callback.
+- With `--local`, the folder's `.env` may only set `PORT`, `HOST`, `DAILY_BUDGET_DEFAULT`, `SHADOW_BILL_*`, `BLOB_SPILLOVER_DIR`, `STINGYROUTE_*` (not `STINGYROUTE_HOME`) and names with `KEY`, `TOKEN` or `SECRET` as a word, such as `GROQ_API_KEY`. Other names and blank values are ignored.
+
 ### Wrapper commands and the compaction guard
 
 - `stingyroute [--port N] [--local] claude|codex [args...]` probes `/health`, starts the proxy in the background when nothing answers (log: `~/.stingyroute/proxy.log`), and runs the CLI from PATH. No client config file is written. The proxy keeps running after the CLI exits. A port held by something else is an error.
 - `stingyroute claude` sets `ANTHROPIC_BASE_URL` and `CLAUDE_CODE_GATEWAY_HINT_HEADERS` for the child. With `claude-sub` on it removes `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` and `ANTHROPIC_MODEL=auto`; otherwise it removes `ANTHROPIC_API_KEY` and sets the auth token to `PROXY_API_KEY`.
+- When no configured provider serves the CLI's own model names, the wrapper makes `auto` the default model for that run and says so: `ANTHROPIC_MODEL` and `ANTHROPIC_DEFAULT_*_MODEL` for Claude Code where unset, `-c model=auto` for Codex.
 - `stingyroute codex` selects a `stingyroute` provider with `-c` overrides. With `codex-sub` on it uses `requires_openai_auth`; otherwise `env_key=STINGYROUTE_API_KEY`. An `env_key` or `model = "auto"` left in `~/.codex/config.toml` still applies, so remove them for subscription use.
 - The compaction guard fires when the same file read returns the same content `settings.compactionRereadThreshold` times (default 3, 0 disables) within the last `compactionRereadWindow` reads (default 40) after a compaction.
 - `settings.compactionGuard`: `observe` (default) only counts, `hint` also answers the turn locally without calling upstream, `off` disables. Counters are `compaction*` in `/health` totals. History is held in memory and resets on restart.

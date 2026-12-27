@@ -37,6 +37,8 @@ npx stingyroute claude    # start the proxy if needed and run Claude Code throug
 npx stingyroute codex     # or run Codex through it
 ```
 
+No keys yet? Run `npx stingyroute connect`. It turns on a running Ollama, signs you in to OpenRouter in the browser, and walks you through free Gemini and Groq keys. With no other keys set up, it starts in `free-only` mode, so StingyRoute never uses a paid provider. Google and Groq do bill keys from accounts with billing turned on, so use a key without billing to stay free. Free cloud tiers have daily limits and may log or train on your prompts. Groq's free tier alone is too small for most coding agents.
+
 Or clone the repo and run it from there:
 
 ```bash
