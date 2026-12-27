@@ -6,6 +6,7 @@
   <title>StingyRoute: local spend control and prompt-cache debugging for coding, computer-use and browser agents</title>
   <meta name="description" content="StingyRoute: local spend control, prompt-cache debugging, and computer-use optimization for coding agents and browser agents. Built so it never breaks your prompt cache or Claude Code auto mode. Bring your own API keys. Zero npm dependencies, Node.js 20+." />
   <link rel="canonical" href="https://orhodev.github.io/stingyroute/" />
+  <link rel="alternate" type="text/plain" href="llms.txt" title="LLMs guide">
   <meta name="robots" content="index, follow" />
   <meta property="og:title" content="StingyRoute" />
   <meta property="og:description" content="Local spend control, prompt-cache debugging, and computer-use optimization for coding agents and browser agents. Built so it never breaks your prompt cache or Claude Code auto mode." />
@@ -50,12 +51,12 @@
     body { font: 15px/1.45 system-ui, sans-serif; }
     main { max-width: 760px; margin: 0 auto; padding: 28px 28px 40px; }
     header {
-      display: flex; align-items: baseline; justify-content: space-between; gap: 16px;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 16px;
     }
     .brand { display: flex; align-items: center; gap: 10px; color: inherit; text-decoration: none; }
     .brand svg { width: 30px; height: 30px; display: block; flex: 0 0 auto; }
     h1 { margin: 0; font-size: 22px; font-weight: 400; }
-    nav { display: flex; gap: 16px; }
+    nav { display: flex; flex-wrap: wrap; gap: 12px 16px; }
     nav a { color: var(--text-muted); text-decoration: none; }
     nav a:hover { color: var(--text); }
     p { margin: 28px 0 0; }
@@ -148,6 +149,7 @@
       <div><b>8</b><span>providers, free-first failover</span></div>
       <div><b>15</b><span>coding &amp; computer-use agents</span></div>
     </div>
+    <footer style="margin-top:2rem;font-size:.875rem;opacity:.7;text-align:center">Made by <a href="https://hrustemovic.com" rel="author" style="color:inherit">Orhan Hrustemović</a></footer>
   </main>
   <script>
     (function () {

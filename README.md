@@ -81,6 +81,8 @@ Full documentation, benchmarks, security details, and advanced options live in t
 - Full documentation: [docs/docs.html](docs/docs.html)
 - Architecture and provider reference: [REFERENCE.md](REFERENCE.md)
 
+Made by [Orhan Hrustemović](https://hrustemovic.com).
+
 ## License
 
 MIT. See [LICENSE](LICENSE). Your API keys stay local on your machine, and you are responsible for complying with your providers' terms.
