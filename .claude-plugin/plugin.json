@@ -1,7 +1,7 @@
 {
   "name": "stingyroute",
   "version": "1.1.0",
-  "description": "Agent skill that helps coding agents install, configure, and use StingyRoute, a local proxy for spend control, prompt-cache debugging, and computer-use optimization with your own API keys, plus hooks and an MCP server.",
+  "description": "Trims bulky tool output and stops repeated tool calls in Claude Code, on a Claude subscription or an API key, without touching your login. Includes an MCP server and a skill for setting up the StingyRoute proxy.",
   "author": {
     "name": "OrhoDev",
     "url": "https://github.com/OrhoDev"
@@ -19,5 +19,14 @@
     "mcp",
     "hooks"
   ],
-  "skills": "./skills/"
+  "skills": "./skills/",
+  "mcpServers": {
+    "stingyroute": {
+      "command": "node",
+      "args": [
+        "${CLAUDE_PLUGIN_ROOT}/bin/stingyroute.js",
+        "mcp"
+      ]
+    }
+  }
 }

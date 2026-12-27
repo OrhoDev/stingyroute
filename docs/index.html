@@ -100,6 +100,11 @@
     .cmds { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 12px; }
     .cmds .cmd { margin: 0; min-width: 0; }
     .cmds pre { padding: 8px 64px 8px 10px; font-size: 12px; }
+    .cmds > div { min-width: 0; }
+    .cmds span { display: block; margin-top: 4px; color: var(--text-muted); font-size: 13px; }
+    .prompt { margin-top: 8px; }
+    .prompt pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+    .prompt button { top: 8px; transform: none; background: var(--surface); }
     @media (max-width: 520px) { .cmds { grid-template-columns: 1fr; } }
     .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 32px; padding-top: 20px; }
     .stats div { min-width: 0; }
@@ -127,20 +132,43 @@
       </nav>
     </header>
 
-    <p>StingyRoute is a local proxy for coding, browser, and computer-use agents. It routes to free tiers first, trims noisy tool output without busting your prompt cache, kills runaway loops, and enforces hard daily spend caps. Bring your own API keys.</p>
+    <p>StingyRoute is a local proxy for coding, browser, and computer-use agents. It routes to free tiers first, trims noisy tool output without busting your prompt cache, kills runaway loops, and enforces hard daily spend caps. Use your own API keys, or a Claude or ChatGPT subscription.</p>
 
-    <div class="cmd">
-      <pre>npx stingyroute start</pre>
-      <button type="button" aria-label="Copy npx stingyroute start">Copy</button>
+    <h2>Let your agent set it up: paste this into Claude Code, Codex or any coding agent</h2>
+    <div class="cmd prompt">
+      <pre>Set up StingyRoute on this computer. Read https://raw.githubusercontent.com/OrhoDev/stingyroute/main/docs/install.txt and follow its steps. Ask me whether I use a Claude subscription, a ChatGPT plan or API keys. Ask before you install anything else, never ask me to paste keys into this chat, and tell me how to check that it works.</pre>
+      <button type="button" aria-label="Copy the setup prompt for your agent">Copy</button>
     </div>
+
+    <h2>Or run it yourself (needs <a href="https://nodejs.org/">Node.js 20+</a>)</h2>
     <div class="cmds">
-      <div class="cmd">
-        <pre>npx stingyroute claude</pre>
-        <button type="button" aria-label="Copy npx stingyroute claude">Copy</button>
+      <div>
+        <div class="cmd">
+          <pre>npx stingyroute setup claude</pre>
+          <button type="button" aria-label="Copy npx stingyroute setup claude">Copy</button>
+        </div>
+        <span>Claude subscription. Then use <code>claude</code> as usual.</span>
       </div>
-      <div class="cmd">
-        <pre>npx stingyroute codex</pre>
-        <button type="button" aria-label="Copy npx stingyroute codex">Copy</button>
+      <div>
+        <div class="cmd">
+          <pre>npx stingyroute codex</pre>
+          <button type="button" aria-label="Copy npx stingyroute codex">Copy</button>
+        </div>
+        <span>ChatGPT plan, or an API key.</span>
+      </div>
+      <div>
+        <div class="cmd">
+          <pre>npx stingyroute claude</pre>
+          <button type="button" aria-label="Copy npx stingyroute claude">Copy</button>
+        </div>
+        <span>Claude Code with an API key.</span>
+      </div>
+      <div>
+        <div class="cmd">
+          <pre>npx stingyroute connect</pre>
+          <button type="button" aria-label="Copy npx stingyroute connect">Copy</button>
+        </div>
+        <span>No key yet? Set up free providers.</span>
       </div>
     </div>
 

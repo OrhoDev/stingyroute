@@ -6,6 +6,14 @@ export function sliceText(text, max) {
   return text.slice(0, end);
 }
 
+// Cuts the middle out of command output. Test failures and build errors usually come last, so the end gets most of the room.
+export function cutMiddle(text, max, marker) {
+  const head = sliceText(text, Math.floor(max / 3));
+  let start = text.length - (max - head.length);
+  if (/[\uDC00-\uDFFF]/.test(text.charAt(start)) && /[\uD800-\uDBFF]/.test(text.charAt(start - 1))) start += 1;
+  return `${head}\n${marker}\n${text.slice(start)}`;
+}
+
 const METADATA_KEYS = new Set(["$schema", "$comment", "$id", "title", "examples"]);
 const SCHEMA_MAP_KEYS = new Set(["properties", "patternProperties", "$defs", "definitions", "dependentSchemas"]);
 const SCHEMA_VALUE_KEYS = new Set(["default", "const", "enum", "examples"]);

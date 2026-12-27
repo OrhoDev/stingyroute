@@ -429,6 +429,8 @@ function claudeOutput(payload, config) {
   if (reread) return reread;
   const stats = { rawChars: 0, savedChars: 0, redacted: false };
   const cleaned = slimValue(raw, toolName, config, stats, commandOf(payload.tool_input));
+  // Claude Code already saved this output to a file and sends only a short preview, so trimming saves nothing.
+  if (raw.persistedOutputPath) stats.savedChars = 0;
   if (!meaningful(stats.rawChars, stats.savedChars, stats.redacted)) return {};
   return {
     hookSpecificOutput: {

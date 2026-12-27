@@ -131,6 +131,7 @@
     <section id="quick-start">
       <h2>Quick start with your own API keys and CLI commands</h2>
       <pre><code>npx stingyroute claude   # or: codex, or: start</code></pre>
+      <p>On a Claude subscription, run <code>npx stingyroute setup claude</code> instead. It installs a Claude Code plugin that shortens command output over about 12,000 characters, keeping the start and the end, and stops repeated tool calls. Claude Code already moves very large output (over about 30,000 characters) to a file, so the plugin adds nothing there. Claude Code keeps its own login and talks straight to Anthropic. On a ChatGPT plan, <code>npx stingyroute codex</code> asks once and then uses your own ChatGPT login.</p>
       <p>Or clone the repo and run it from there:</p>
       <pre><code>git clone https://github.com/OrhoDev/stingyroute.git
 cd stingyroute
@@ -168,8 +169,9 @@ node ./bin/stingyroute.js claude</code></pre>
             <tr><td><code>stingyroute connect</code></td><td>Sets up free providers: turns on a running Ollama, signs in to OpenRouter in your browser, and guides you through Gemini and Groq keys. Keys are saved in <code>~/.stingyroute/.env</code>. A new setup with no keys starts in free-only mode</td></tr>
             <tr><td><code>stingyroute init</code></td><td>Interactive key wizard and home-directory config</td></tr>
             <tr><td><code>stingyroute setup &lt;runtime&gt;</code></td><td>Print the settings for <code>opencode</code>, <code>opencode-v1</code>, <code>gemini-cli</code>, <code>cline</code>, <code>openclaw</code>, <code>openhands</code>, <code>goose</code>, <code>pi</code>, <code>aider</code>, <code>freefall</code> or <code>browser-use</code></td></tr>
+            <tr><td><code>stingyroute setup claude</code></td><td>For a Claude subscription: install the Claude Code plugin (tool output trimming and loop stops). Claude Code keeps its own login and connection</td></tr>
             <tr><td><code>stingyroute setup claude-sub [--local]</code></td><td>Turn on Claude subscription passthrough and print the client settings</td></tr>
-            <tr><td><code>stingyroute setup codex-sub [--local]</code></td><td>Turn on ChatGPT subscription passthrough and print the Codex config</td></tr>
+            <tr><td><code>stingyroute setup codex [--local]</code></td><td>For a ChatGPT plan: turn on subscription passthrough, so <code>stingyroute codex</code> uses your own ChatGPT login. <code>codex-sub</code> is the same command</td></tr>
             <tr><td><code>stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]</code></td><td>Run the proxy</td></tr>
             <tr><td><code>stingyroute [--port 8787] [--local] claude|codex [args...]</code></td><td><a href="#wrappers">Start the proxy if needed and run the CLI through it</a></td></tr>
             <tr><td><code>stingyroute stats</code></td><td>ASCII spend, cache, and free-tier summary</td></tr>
