@@ -364,9 +364,17 @@ function budgetCaps(state, config) {
   return caps;
 }
 
+// A POST from a web page other than our own dashboard, including one on another localhost port. Clients that are not
+// browsers send neither header. Browsers too old for Sec-Fetch-Site still send Origin.
 function crossSiteWrite(req) {
   const site = req.headers["sec-fetch-site"];
-  return Boolean(site) && site !== "same-origin" && site !== "none";
+  if (site) return site !== "same-origin" && site !== "none";
+  if (!req.headers.origin) return false;
+  try {
+    return new URL(req.headers.origin).host !== String(req.headers.host || "").toLowerCase();
+  } catch {
+    return true;
+  }
 }
 
 function modelsPayload(config) {
@@ -916,6 +924,8 @@ async function handleProxyRequest(req, res, config, keepWarm) {
       if (!originAllowed(req.headers.origin, config)) {
         return json(res, 403, { error: { message: "Forbidden origin" } });
       }
+      // Model requests spend money, so this covers every POST and not only the config routes.
+      if (req.method === "POST" && crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
       let url;
       try {
         url = new URL(req.url || "/", "http://127.0.0.1");
@@ -994,7 +1004,6 @@ async function handleProxyRequest(req, res, config, keepWarm) {
         }
         if (req.method === "GET") return json(res, 200, sanitizeConfig(config));
         if (req.method === "POST") {
-          if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
           const contentType = String(req.headers["content-type"] || "");
           if (!/^application\/json\b/i.test(contentType)) {
             return json(res, 400, { error: { message: "Content-Type must be application/json" } });
@@ -1030,7 +1039,6 @@ async function handleProxyRequest(req, res, config, keepWarm) {
           return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
         }
         if (req.method !== "POST") return json(res, 405, { error: { message: "Method not allowed" } });
-        if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
         const contentType = String(req.headers["content-type"] || "");
         if (!/^application\/json\b/i.test(contentType)) {
           return json(res, 400, { error: { message: "Content-Type must be application/json" } });
@@ -1065,7 +1073,6 @@ async function handleProxyRequest(req, res, config, keepWarm) {
       if (req.method === "POST" && (pathname === "/dashboard/cooldowns/reset" || pathname === "/api/reset-cooldowns")) {
         const blocked = configWriteBlocked(req, config);
         if (blocked) return json(res, 403, { error: { message: blocked } });
-        if (crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
         if (config.runtime.proxyApiKey && !keysMatch(extractKey(req), config.runtime.proxyApiKey)) {
           return json(res, 401, { error: { message: "Invalid or missing PROXY_API_KEY" } });
         }

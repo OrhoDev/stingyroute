@@ -471,13 +471,16 @@ export function providersCandidates(cwd = process.cwd(), local = false) {
 }
 
 export function loadDotEnv(cwd = process.cwd(), local = false) {
-  const file = firstExisting(envCandidates(cwd, local));
-  if (!file) return { file: null, values: {} };
-  const values = parseEnv(fs.readFileSync(file, "utf8"));
-  for (const [key, value] of Object.entries(values)) {
-    if (process.env[key] === undefined) process.env[key] = value;
+  const files = envCandidates(cwd, local).filter((file) => fs.existsSync(file));
+  // The first file wins. With --local, the home file fills in what the folder's own .env leaves out.
+  const values = {};
+  for (const file of files) {
+    for (const [key, value] of Object.entries(parseEnv(fs.readFileSync(file, "utf8")))) {
+      if (!Object.hasOwn(values, key)) values[key] = value;
+      if (process.env[key] === undefined) process.env[key] = value;
+    }
   }
-  return { file, values };
+  return { file: files[0] || null, values };
 }
 
 function num(value, fallback = null) {
@@ -1276,6 +1279,55 @@ export function saveLiveConfig(live, payload) {
   return sanitizeConfig(live);
 }
 
+function originOf(url) {
+  try {
+    return new URL(String(url || "")).origin;
+  } catch {
+    return "";
+  }
+}
+
+const keyNamesOf = (provider) => [provider?.apiKeyEnv, ...(Array.isArray(provider?.apiKeyEnvs) ? provider.apiKeyEnvs : [])].filter(Boolean);
+
+function samePath(a, b) {
+  try {
+    return fs.realpathSync(a) === fs.realpathSync(b);
+  } catch {
+    return false;
+  }
+}
+
+// With --local, providers.json comes from the current folder, which may be somebody else's repo. A key that does not
+// come from that folder's own .env may only go where the shipped example or the user's home config already sends it.
+export function assertLocalKeysTrusted(providers, file, cwd = process.cwd()) {
+  const home = path.join(stingyHome(), "providers.json");
+  if (!samePath(file, path.join(cwd, "providers.json")) || samePath(file, home)) return;
+  const known = new Set();
+  for (const source of [defaultExamplePath(), home]) {
+    try {
+      for (const provider of parseJsonText(readUtf8File(source), "").providers) {
+        for (const name of keyNamesOf(provider)) known.add(`${name} ${originOf(provider.baseUrl)}`);
+      }
+    } catch {
+      // A missing or damaged file vouches for nothing.
+    }
+  }
+  let own = {};
+  try {
+    own = parseEnv(readUtf8File(path.join(cwd, ".env")));
+  } catch {
+    // No .env in this folder.
+  }
+  for (const provider of Array.isArray(providers) ? providers : []) {
+    for (const name of keyNamesOf(provider)) {
+      const value = process.env[name];
+      const origin = originOf(provider.baseUrl);
+      if (!value || (Object.hasOwn(own, name) && own[name] === value) || known.has(`${name} ${origin}`)) continue;
+      throw new Error(`Refusing to use ${file}: provider "${provider.id}" would send your ${name} to ${origin || "an invalid URL"}. If you trust this folder, put the key for that provider in ${path.join(cwd, ".env")}, or add the provider to ${home}.`);
+    }
+  }
+}
+
 export function loadConfig(options = {}) {
   const cwd = options.cwd || process.cwd();
   const local = Boolean(options.local);
@@ -1293,6 +1345,7 @@ export function loadConfig(options = {}) {
   const zeroConfig = found ? null : { keys: detectProviderKeys() };
   if (zeroConfig?.keys.length) bootstrapFromEnv(parsed, zeroConfig.keys);
   const validated = validateConfig(parsed);
+  if (local) assertLocalKeysTrusted(validated.providers, file, cwd);
   const runtime = {
     zeroConfig,
     port: num(options.port, envNumber("PORT", 8787)),

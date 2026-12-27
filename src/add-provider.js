@@ -3,12 +3,12 @@ import path from "node:path";
 import readline from "node:readline/promises";
 import { stdin as input, stdout as output } from "node:process";
 import {
+  assertLocalKeysTrusted,
   atomicWriteJson,
   bootstrapFromEnv,
   defaultExamplePath,
   detectProviderKeys,
   ensureHome,
-  envCandidates,
   hasControlChars,
   isLocalBaseUrl,
   loadDotEnv,
@@ -289,7 +289,8 @@ export function resolveConfigPaths(cwd = process.cwd(), local = false) {
       else fs.copyFileSync(defaultExamplePath(), providersPath);
     }
   }
-  const envPath = firstExisting(envCandidates(cwd, local)) || path.join(path.dirname(providersPath), ".env");
+  // A key for a folder's own providers.json belongs in that folder's .env. See assertLocalKeysTrusted.
+  const envPath = path.join(path.dirname(providersPath), ".env");
   return { providersPath, envPath };
 }
 
@@ -667,6 +668,7 @@ export async function runModelsCommand({
     const raw = JSON.parse(fs.readFileSync(providersPath, "utf8"));
     const provider = (raw.providers || []).find((item) => item.id === target);
     if (!provider) throw new Error(`Unknown provider id: ${target}`);
+    if (local) assertLocalKeysTrusted([provider], providersPath, cwd);
     baseUrl = provider.baseUrl;
     resolvedDialect = dialect || provider.dialect || "openai";
     apiKey = (provider.apiKeyEnv && process.env[provider.apiKeyEnv]) || "";

@@ -146,7 +146,7 @@ node ./bin/stingyroute.js claude</code></pre>
       <p>Config lookup order:</p>
       <ul>
         <li><code>~/.stingyroute/providers.json</code> and <code>~/.stingyroute/.env</code> by default.</li>
-        <li>With <code>--local</code>, <code>./providers.json</code> and <code>./.env</code> are preferred, then the home files.</li>
+        <li>With <code>--local</code>, <code>./providers.json</code> and <code>./.env</code> are preferred, then the home files. A <code>./providers.json</code> may only send a key from your home <code>.env</code> or shell to a host that the shipped example or your home <code>providers.json</code> already uses for that key. For any other host, put the key in <code>./.env</code>.</li>
       </ul>
       <p>A fresh <code>init</code> writes three profiles: <code>auto</code>, <code>free</code>, and <code>cheap-vision</code> (used by the vision tools). Direct model passthrough is on. An existing <code>providers.json</code> is never trimmed on upgrade. Answering yes to the overwrite prompt replaces it.</p>
       <p>Copy <code>providers.json.example</code> and <code>.env.example</code> if you prefer to edit by hand. <code>.env</code> is hidden and gitignored, so it will not show up beside <code>.env.example</code>. <code>stingyroute start</code> prints the env file it loaded. Never commit real keys.</p>
@@ -556,6 +556,7 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
         <li>Binds to <code>127.0.0.1</code> unless you override <code>--host</code>.</li>
         <li>When <code>--tunnel</code> is off and the bind address is loopback, <code>Host</code> must be loopback (<code>127.0.0.1</code>, <code>localhost</code>, <code>[::1]</code>, or <code>::ffff:127.0.0.1</code>) or the proxy returns HTTP 403.</li>
         <li>A non-loopback <code>--host</code> requires <code>PROXY_API_KEY</code>.</li>
+        <li>A browser <code>POST</code> is only accepted from the proxy's own dashboard. Pages on other localhost ports get HTTP 403.</li>
         <li>Browser <code>Origin</code> values other than localhost / <code>127.0.0.1</code> / <code>[::1]</code> get HTTP 403 on all routes. In tunnel mode, a browser Origin whose host matches the configured tunnel host (<code>config.runtime.tunnelHost</code>) is also allowed.</li>
         <li><code>--tunnel</code> requires <code>PROXY_API_KEY</code> and protects <code>/</code>, <code>/health</code>, <code>/api/balances</code>, <code>/v1/*</code>, and <code>/messages</code>.</li>
         <li>Request bodies larger than 15 MB return HTTP 413.</li>

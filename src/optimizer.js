@@ -728,6 +728,14 @@ export function applyLeadTransforms(input, provider, settings, profile, runtime 
     cuts.secrets += Math.max(0, countMatches(cleaned, /\[REDACTED_SECRET\]/g) - countMatches(body.system, /\[REDACTED_SECRET\]/g));
     body.system = cleaned;
   }
+  // Tool definitions can carry secrets too, in descriptions, defaults and examples.
+  for (const field of redact ? ["tools", "functions", "response_format"] : []) {
+    if (!body[field] || typeof body[field] !== "object") continue;
+    const cleaned = redactDeep(body[field]);
+    const marks = (value) => countMatches(JSON.stringify(value), /\[REDACTED_SECRET\]/g);
+    cuts.secrets += Math.max(0, marks(cleaned) - marks(body[field]));
+    body[field] = cleaned;
+  }
   if (Array.isArray(body.messages)) {
     body.messages = body.messages.map((msg) => {
       if (!redact) return msg;

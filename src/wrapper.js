@@ -7,6 +7,9 @@ import { fileURLToPath } from "node:url";
 import { loadConfig, stingyHome, ensureHome, zeroConfigNotice } from "./config.js";
 import { claudeSubEnabled } from "./passthrough-claude.js";
 import { codexSubEnabled } from "./passthrough-codex.js";
+import { findBinary } from "./find-binary.js";
+
+export { findBinary };
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "stingyroute.js");
 const TOOLS = new Set(["claude", "codex"]);
@@ -50,33 +53,6 @@ function deleteEnv(env, name, platform) {
 function setEnv(env, name, value, platform) {
   deleteEnv(env, name, platform);
   env[name] = value;
-}
-
-function isRunnable(file, platform) {
-  try {
-    if (!fs.statSync(file).isFile()) return false;
-    if (platform !== "win32") fs.accessSync(file, fs.constants.X_OK);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-export function findBinary(name, env = process.env, platform = process.platform) {
-  const windows = platform === "win32";
-  const dirs = String(getEnv(env, "PATH", platform) || "").split(windows ? ";" : ":");
-  const extensions = windows
-    ? String(getEnv(env, "PATHEXT", platform) || ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)
-    : [""];
-  for (const raw of dirs) {
-    const dir = raw.replace(/^"(.*)"$/, "$1");
-    if (!dir) continue;
-    for (const ext of extensions) {
-      const file = path.resolve(dir, `${name}${ext.toLowerCase()}`);
-      if (isRunnable(file, platform)) return file;
-    }
-  }
-  return null;
 }
 
 // npm installs CLIs on Windows as .cmd shims. Running the shim target directly
