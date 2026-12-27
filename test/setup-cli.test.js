@@ -3,7 +3,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { PROVIDER_KEY_NAMES, loadConfig } from "../src/config.js";
 import { codexUsesChatgpt, hasManualHooks } from "../src/setup-cli.js";
@@ -112,6 +113,40 @@ describe("first run with no keys", () => {
   });
 });
 
+describe("Codex with a proxy that is already running", () => {
+  it("never falls back to a proxy token without saying so", async () => {
+    const port = await new Promise((resolve) => {
+      const probe = net.createServer().listen(0, "127.0.0.1", () => {
+        const { port: free } = probe.address();
+        probe.close(() => resolve(free));
+      });
+    });
+    const proxy = spawn(process.execPath, [BIN, "start", "--port", String(port)], { env, cwd: dir, stdio: "ignore" });
+    const closed = new Promise((resolve) => proxy.on("close", resolve));
+    try {
+      for (let i = 0; i < 100 && (await fetch(`http://127.0.0.1:${port}/health`).then((res) => res.ok, () => false)) === false; i += 1) await new Promise((r) => setTimeout(r, 100));
+      const codex = () => run(["--port", String(port), "codex"], { FAKE_SAY: "Logged in using ChatGPT" });
+      assert.match(codex().stderr, /setup codex/);
+      assert.equal(run(["setup", "codex"]).status, 0);
+      const stale = codex();
+      assert.equal(stale.status, 1);
+      assert.match(stale.stderr, /older setting for your ChatGPT subscription/);
+      assert.ok(calls().every((args) => args[0] === "login"), "Codex itself was not started");
+    } finally {
+      proxy.kill();
+      await closed;
+    }
+  });
+
+  it("does not start Claude Code when Codex passthrough is the only thing set up", () => {
+    run(["setup", "codex"]);
+    const port = "1";
+    assert.match(run(["--port", port, "claude"]).stderr, /setup claude[\s\S]*No provider in providers\.json/);
+    assert.match(run(["--port", port, "claude"], { ANTHROPIC_API_KEY: "sk-ant-test" }).stderr, /ANTHROPIC_API_KEY is set, but/);
+    assert.deepEqual(calls(), []);
+  });
+});
+
 describe("Claude Code plugin files", () => {
   const plugin = JSON.parse(read(".claude-plugin", "plugin.json"));
 
@@ -154,6 +189,14 @@ describe("long command output", () => {
     assert.match(text, /^building part 0 [\s\S]*\[truncated; blob:[0-9a-f]{16};[\s\S]*expected 1 to equal 2$/);
   });
 
+  it("leaves file contents and subagent reports whole", () => {
+    const tool = (tool_name, tool_response) => handleHookEvent({ target: "claude", event: "post-tool", persistMetrics: false, payload: { session_id: "s", tool_name, tool_input: {}, tool_response } }).stdout;
+    const file = { type: "text", file: { filePath: "/.env", content: `API_KEY=sk-${"x".repeat(40)}`, numLines: 1, startLine: 1, totalLines: 1 } };
+    assert.deepEqual(tool("Read", file), {});
+    assert.deepEqual(tool("Agent", { status: "completed", content: [{ type: "text", text: stdout }] }), {});
+    assert.match(JSON.stringify(tool("WebFetch", { result: stdout })), /expected 1 to equal 2/);
+  });
+
   it("claims nothing for output that Claude Code has already moved to a file", () => {
     assert.deepEqual(post({ persistedOutputPath: "/tmp/full.txt", persistedOutputSize: 150000 }).stdout, {});
   });
@@ -170,6 +213,30 @@ describe("long command output", () => {
       assert.match(result, /truncated; full raw output saved/);
       assert.doesNotMatch(result, /\\ud[89a-f]/i);
     }
+  });
+});
+
+describe("loop stopper", () => {
+  it("counts each subagent on its own", () => {
+    const open = (agent_id) => handleHookEvent({ target: "claude", event: "pre-tool", persistMetrics: false, payload: { session_id: "sub", agent_id, tool_name: "Read", tool_input: { file_path: "/a" } } }).stdout;
+    for (const id of ["1", "2", "3", "4"]) assert.deepEqual(open(id), {});
+    open("1");
+    assert.equal(open("1").hookSpecificOutput.permissionDecision, "deny");
+  });
+
+  const call = (session_id, tool_name, tool_input, tool_response) => {
+    const send = (event) => handleHookEvent({ target: "claude", event, persistMetrics: false, payload: { session_id, tool_name, tool_input, tool_response } }).stdout;
+    const denied = send("pre-tool").hookSpecificOutput?.permissionDecision === "deny";
+    if (!denied) send("post-tool");
+    return denied;
+  };
+  const times = (n, fn) => Array.from({ length: n }, (_, i) => fn(i));
+
+  it("stops the same call with the same result, but not waiting or progress", () => {
+    assert.deepEqual(times(4, () => call("a", "Bash", { command: "make" }, { stdout: "error" })), [false, false, true, true]);
+    assert.ok(!times(8, (i) => call("b", "Bash", { command: "npm test" }, { stdout: `${i} left` })).includes(true));
+    assert.ok(!times(8, () => call("c", "TaskOutput", { task_id: "1" }, { status: "running" })).includes(true));
+    assert.ok(!times(8, () => call("d", "Bash", { command: "gh run view 5" }, { stdout: "in progress" })).includes(true));
   });
 });
 

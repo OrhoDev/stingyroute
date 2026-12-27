@@ -8,10 +8,7 @@
             "type": "command",
             "command": "node",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/bin/stingyroute.js",
-              "hook",
-              "--target",
-              "claude",
+              "${CLAUDE_PLUGIN_ROOT}/src/hook-entry.js",
               "post-tool"
             ]
           }
@@ -26,10 +23,7 @@
             "type": "command",
             "command": "node",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/bin/stingyroute.js",
-              "hook",
-              "--target",
-              "claude",
+              "${CLAUDE_PLUGIN_ROOT}/src/hook-entry.js",
               "pre-tool"
             ]
           }
@@ -43,10 +37,7 @@
             "type": "command",
             "command": "node",
             "args": [
-              "${CLAUDE_PLUGIN_ROOT}/bin/stingyroute.js",
-              "hook",
-              "--target",
-              "claude",
+              "${CLAUDE_PLUGIN_ROOT}/src/hook-entry.js",
               "pre-compact"
             ]
           }

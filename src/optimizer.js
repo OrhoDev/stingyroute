@@ -377,7 +377,7 @@ export function optimizeText(text, options = {}) {
     const marker = blobId
       ? `[truncated; blob:${blobId}; use read_blob to inspect]`
       : "[truncated]";
-    next = contentKind === "log" ? cutMiddle(next, maxChars, marker) : `${sliceText(next, maxChars)}\n${marker}`;
+    next = contentKind === "file" ? `${sliceText(next, maxChars)}\n${marker}` : cutMiddle(next, maxChars, marker);
   }
   return {
     text: next,

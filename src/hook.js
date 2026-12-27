@@ -8,7 +8,6 @@ import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText
 import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
-import { digestSource, forgetDigests, makeDigest, noteEdit } from "./digest.js";
 
 const TARGETS = new Set(["claude", "copilot", "cursor", "codex", "antigravity", "gemini-cli"]);
 const LOOP_TTL_MS = 5 * 60 * 1000;
@@ -232,6 +231,30 @@ export function identifyHookCall(target, payload = {}) {
   return { name, input: args.value };
 }
 
+// Waiting on something is not a loop, although every call looks the same.
+const WAIT_TOOL = /^(TaskOutput|BashOutput|AgentOutputTool|Monitor|Sleep)$/;
+const WAIT_COMMAND = /(^|[;&|]\s*)(sleep|Start-Sleep|wait|gh (run|pr checks))\b/i;
+
+function isWaiting(name, input) {
+  return WAIT_TOOL.test(name) || WAIT_COMMAND.test(commandOf(input));
+}
+
+// A repeated call that gives a new result is making progress, so its streak starts again.
+function noteLoopResult(payload) {
+  const call = identifyHookCall("claude", payload);
+  if (!call) return;
+  const hash = loopHash(call.name, call.input);
+  const result = crypto.createHash("sha256").update(JSON.stringify(payload.tool_response ?? payload.tool_output ?? null)).digest("hex").slice(0, 16);
+  const scope = loopScope(payload);
+  updateStore("hook-loops.json", (entries) => {
+    const last = entries.findLast((entry) => String(entry.scope || "") === scope);
+    if (last?.hash !== hash) return entries;
+    if (last.count > 1 && last.previous && last.previous !== result) last.count = 1;
+    last.result = result;
+    return entries;
+  });
+}
+
 function loopHash(toolName, toolInput) {
   return crypto.createHash("sha256").update(`${toolName}\n${canonicalInput(toolInput)}`).digest("hex");
 }
@@ -246,7 +269,7 @@ function firstScopeId(...values) {
 
 export function loopScope(payload = {}) {
   const body = payload && typeof payload === "object" ? payload : {};
-  return firstScopeId(
+  const scope = firstScopeId(
     body.session_id,
     body.sessionId,
     body.conversation_id,
@@ -255,6 +278,8 @@ export function loopScope(payload = {}) {
     body.thread_id,
     body.cwd,
   );
+  // Subagents share the session id, and several of them may open the same file at once.
+  return body.agent_id ? `${scope}\n${body.agent_id}` : scope;
 }
 
 export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.now(), scope = "") {
@@ -273,7 +298,7 @@ export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.no
     const last = entries.findLast((entry) => String(entry.scope || "") === scope);
     let count = 1;
     if (last && last.hash === hash) count = Number(last.count || 0) + 1;
-    entries.push({ hash, count, at: now, scope });
+    entries.push({ hash, count, at: now, scope, ...(count > 1 && last.result ? { previous: last.result } : {}) });
     atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
     return { blocked: count >= threshold, count };
   });
@@ -294,7 +319,8 @@ function optimizeString(text, toolName, config, command = "") {
     contentKind: classifyContentKind(toolName),
     compression: "aggressive",
     redact: true,
-    singleToolMaxChars: filtered?.keepAll ? 0 : config.settings?.singleToolMaxChars ?? 12000,
+    // A subagent's report is already a summary, and its conclusion is what the caller asked for.
+    singleToolMaxChars: filtered?.keepAll || /^(Agent|Task)$/.test(toolName) ? 0 : config.settings?.singleToolMaxChars ?? 12000,
     blobDir,
   });
   if (!filtered) return optimized;
@@ -427,6 +453,8 @@ function claudeOutput(payload, config) {
   if (raw == null) return {};
   const reread = rereadOutput(payload, config);
   if (reread) return reread;
+  // File contents stay exact. A placeholder in place of a key could be written back over the real one.
+  if (/^(Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit)$/.test(toolName)) return {};
   const stats = { rawChars: 0, savedChars: 0, redacted: false };
   const cleaned = slimValue(raw, toolName, config, stats, commandOf(payload.tool_input));
   // Claude Code already saved this output to a file and sends only a short preview, so trimming saves nothing.
@@ -528,6 +556,7 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
       if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
       return { stdout: {}, exitCode: 0 };
     }
+    if (isWaiting(identified.name, identified.input)) return { stdout: {}, exitCode: 0 };
     const loop = recordHookLoop(identified.name, identified.input, config.settings || DEFAULT_SETTINGS, Date.now(), loopScope(payload));
     if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
     if (!loop.blocked) return { stdout: {}, exitCode: 0 };
@@ -546,7 +575,10 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
     return { stdout: {}, exitCode: 0 };
   }
   let result = {};
-  if (target === "claude") result = claudeOutput(payload, config);
+  if (target === "claude") {
+    noteLoopResult(payload);
+    result = claudeOutput(payload, config);
+  }
   else if (target === "copilot") result = copilotOutput(payload, config);
   else if (target === "cursor") result = cursorOutput(payload, config);
   const stats = result._stats;
@@ -564,6 +596,7 @@ export async function handleHookEventWithDigests(args) {
   const { target, event, payload, config = loadHookConfig(), persistMetrics = true, fetchImpl } = args;
   const settings = config.settings?.cheapDigests;
   if (target !== "claude" || settings?.enabled !== true) return handleHookEvent({ ...args, config });
+  const { digestSource, forgetDigests, makeDigest, noteEdit } = await import("./digest.js");
   const result = handleHookEvent({ target, event, payload, config, persistMetrics: false });
   let saved = result.stats?.savedChars || 0;
   try {
