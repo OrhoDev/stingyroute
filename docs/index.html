@@ -100,6 +100,13 @@
     .cmds .cmd { margin: 0; min-width: 0; }
     .cmds pre { padding: 8px 64px 8px 10px; font-size: 12px; }
     @media (max-width: 520px) { .cmds { grid-template-columns: 1fr; } }
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; margin-top: 32px; padding-top: 20px; border-top: 1px solid var(--border); }
+    .stats div { min-width: 0; }
+    .stats b { display: block; font-size: 22px; font-weight: 400; letter-spacing: -0.01em; }
+    .stats b a { text-decoration-color: var(--border); }
+    .stats b a:hover { text-decoration-color: var(--text); }
+    .stats span { display: block; margin-top: 2px; color: var(--text-muted); font-size: 13px; }
+    @media (max-width: 520px) { .stats { grid-template-columns: 1fr; gap: 14px; } }
   </style>
 </head>
 <body>
@@ -119,7 +126,7 @@
       </nav>
     </header>
 
-    <p>StingyRoute is a local proxy between your agent and the model providers you already pay for. Bring your own API keys. It caps spend, stops runaway agents, and shows where your tokens and cache misses go on a local dashboard.</p>
+    <p>StingyRoute is a local proxy for coding, browser, and computer-use agents. It routes to free tiers first, trims noisy tool output without busting your prompt cache, kills runaway loops, and enforces hard daily spend caps. Bring your own API keys.</p>
 
     <div class="cmd">
       <pre>npx stingyroute start</pre>
@@ -134,6 +141,12 @@
         <pre>npx stingyroute codex</pre>
         <button type="button" aria-label="Copy npx stingyroute codex">Copy</button>
       </div>
+    </div>
+
+    <div class="stats">
+      <div><b><a href="./docs.html#benchmark">42%</a></b><span>lower input cost in bench replay</span></div>
+      <div><b>8</b><span>providers, free-first failover</span></div>
+      <div><b>13</b><span>coding &amp; computer-use agents</span></div>
     </div>
   </main>
   <script>
