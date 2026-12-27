@@ -32,16 +32,17 @@ StingyRoute handles that locally without getting in the way of your agent. It ro
 If a provider key is already in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY`), there is nothing to configure:
 
 ```bash
-git clone https://github.com/OrhoDev/stingyroute.git
-cd stingyroute
-node ./bin/stingyroute.js claude    # start the proxy if needed and run Claude Code through it
-node ./bin/stingyroute.js start     # or just run the proxy and dashboard
+npx stingyroute start     # run the proxy and dashboard
+npx stingyroute claude    # start the proxy if needed and run Claude Code through it
+npx stingyroute codex     # or run Codex through it
 ```
 
-You can also run it in one line without cloning:
+Or clone the repo and run it from there:
 
 ```bash
-npx github:OrhoDev/stingyroute claude
+git clone https://github.com/OrhoDev/stingyroute.git
+cd stingyroute
+node ./bin/stingyroute.js start
 ```
 
 With no `providers.json`, StingyRoute builds its config in memory from your environment keys and starts with a `$0.50` daily paid budget. Run `node ./bin/stingyroute.js init` to save a config, add providers, or switch between `free-first`, `free-only`, and `paid-only` routing.

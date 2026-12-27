@@ -15,8 +15,19 @@ Requirements
 - At least one provider API key of your own (for example Anthropic, OpenAI,
   OpenRouter, or Gemini)
 
-1. Get the code
----------------
+1. Get started
+--------------
+Run it straight from npm, without cloning:
+
+npx stingyroute start     (runs the proxy and dashboard)
+npx stingyroute claude    (starts the proxy if needed and runs Claude Code through it)
+npx stingyroute codex     (same for Codex)
+
+With npx, use "npx stingyroute <command>" wherever this guide says
+"node ./bin/stingyroute.js <command>".
+
+Or clone the repo and run it from there:
+
 git clone https://github.com/OrhoDev/stingyroute.git
 cd stingyroute
 
@@ -27,8 +38,7 @@ GEMINI_API_KEY is already set and there is no providers.json, skip this step.
 "claude", "codex" and "start" build the config in memory from those variables
 and never print the keys. The default daily paid budget is $0.50. Claude Code's
 model names need an Anthropic or OpenRouter key, and Codex's need an OpenAI or
-OpenRouter key. Once StingyRoute is published to npm, "npx stingyroute claude"
-works without cloning. It is not published yet.
+OpenRouter key.
 
 To save a config, add other providers or pick a routing mode:
 

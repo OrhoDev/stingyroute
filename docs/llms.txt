@@ -10,13 +10,20 @@
 ## Quick start (your own API keys)
 
 ```bash
+npx stingyroute start
+npx stingyroute claude    # or: npx stingyroute codex
+```
+
+Or clone the repo and run it from there:
+
+```bash
 git clone https://github.com/OrhoDev/stingyroute.git
 cd stingyroute
 node ./bin/stingyroute.js init
 node ./bin/stingyroute.js start
 ```
 
-With `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY` already set, `init` is optional: `start`, `claude` and `codex` build the config from the environment. Once published to npm, `npx stingyroute claude` works without cloning.
+With `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY` already set, `init` is optional: `start`, `claude` and `codex` build the config from the environment. With npx, any command works without cloning, for example `npx stingyroute doctor`.
 
 `init` asks for your provider keys and which mode you want. It writes `~/.stingyroute/.env` and `~/.stingyroute/providers.json`.
 
