@@ -5,9 +5,8 @@
 <h1 align="center">StingyRoute</h1>
 
 <p align="center">
-  <b>Stop your AI agents from burning money.</b><br />
-  A local proxy with daily spend caps, loop stops and prompt caching for autonomous, computer-use, and coding agents.<br />
-  Works with your own API keys, or a Claude or ChatGPT subscription.
+  StingyRoute keeps your AI agents in check. See what they are about to change, stop them when they get stuck, and limit what they spend.<br />
+  It is free, open source and runs on your own computer.
 </p>
 
 <p align="center">
