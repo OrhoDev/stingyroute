@@ -8,7 +8,8 @@ import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText
 import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
-import { countToolCall, finishSubagent, subagentLimit } from "./subagent-limits.js";
+import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
+import { updateNotice } from "./update-check.js";
 
 const TARGETS = new Set(["claude", "copilot", "cursor", "codex", "antigravity", "gemini-cli"]);
 const LOOP_TTL_MS = 5 * 60 * 1000;
@@ -24,12 +25,39 @@ export function hookHomeFile(name) {
   return path.join(stingyHome(), name);
 }
 
+const KEPT_FILE = "hook-settings.json";
+
+function keptSettings() {
+  try {
+    const { settings } = readHookJsonFile(hookHomeFile(KEPT_FILE), {});
+    return settings && typeof settings === "object" ? settings : null;
+  } catch {
+    return null;
+  }
+}
+
+// Saves the settings (never keys or providers) of a config file that loads, when they have changed.
+function keepSettings(config) {
+  try {
+    if (config.runtime.zeroConfig) return;
+    const settings = JSON.parse(JSON.stringify(config.settings));
+    if (JSON.stringify(settings) !== JSON.stringify(keptSettings())) atomicWriteJson(hookHomeFile(KEPT_FILE), { settings });
+  } catch {
+    // The config itself loaded, so this call has what it needs.
+  }
+}
+
 export function loadHookConfig() {
   try {
-    return loadConfig();
-  } catch {
+    const config = loadConfig();
+    keepSettings(config);
+    return config;
+  } catch (err) {
+    // One typo must not switch every limit off, so the last settings that worked stay in force.
+    const kept = keptSettings();
     return {
-      settings: { ...DEFAULT_SETTINGS },
+      problem: `StingyRoute cannot use its settings: ${redactSecrets(String(err.message)).slice(0, 300).replace(/\.$/, "")}. ${kept ? "Until this is fixed, the last settings that worked stay in force." : "Until this is fixed, the built-in defaults apply, and your own limits do not."}`,
+      settings: { ...DEFAULT_SETTINGS, ...kept, cheapDigests: { ...DEFAULT_SETTINGS.cheapDigests, enabled: false } },
       runtime: {
         port: 8787,
         blobSpilloverDir: path.join(stingyHome(), "blobs"),
@@ -85,6 +113,19 @@ function readHookJsonFile(file, fallback) {
     throw new Error(`${file} is damaged. Fix the JSON or move the file aside, then start again.`);
   }
   return parsed;
+}
+
+// Counts and streaks can be made again, so a damaged file is set aside and the guard goes on with an empty one.
+// Kept throwing, it would switch the guard off at every call.
+function readTracking(file) {
+  try {
+    const parsed = readHookJsonFile(file, { entries: [] });
+    if (Array.isArray(parsed.entries)) return parsed;
+  } catch (err) {
+    if (!/is damaged/.test(err.message)) throw err;
+  }
+  fs.renameSync(file, `${file}.damaged`);
+  return { entries: [] };
 }
 
 function withHookLock(lockFile, fn) {
@@ -288,7 +329,7 @@ export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.no
   ensureHome();
   const file = hookHomeFile("hook-loops.json");
   return withHookLock(hookHomeFile("hook-loops.json.lock"), () => {
-    const parsed = readHookJsonFile(file, { entries: [] });
+    const parsed = readTracking(file);
     const entries = (Array.isArray(parsed.entries) ? parsed.entries : []).filter((entry) => now - Number(entry.at || 0) <= LOOP_TTL_MS);
     const hash = loopHash(toolName, toolInput);
     const threshold = settings.loopThreshold ?? 3;
@@ -351,7 +392,7 @@ function updateRereads(fn) {
   ensureHome();
   const file = hookHomeFile("hook-reads.json");
   return withHookLock(`${file}.lock`, () => {
-    const parsed = readHookJsonFile(file, { entries: [] });
+    const parsed = readTracking(file);
     const { entries, reference = null } = fn(Array.isArray(parsed.entries) ? parsed.entries : []);
     atomicWriteJson(file, { entries });
     return reference;
@@ -363,9 +404,85 @@ function updateStore(name, fn) {
   ensureHome();
   const file = hookHomeFile(name);
   withHookLock(`${file}.lock`, () => {
-    const parsed = readHookJsonFile(file, { entries: [] });
+    const parsed = readTracking(file);
     atomicWriteJson(file, { entries: fn(Array.isArray(parsed.entries) ? parsed.entries : []) });
   });
+}
+
+// A limit that cannot be counted right now must not stop the loop check after it.
+function tryUpdate(name, fn) {
+  try {
+    updateStore(name, fn);
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+  }
+}
+
+function denySubagentStart(payload, tool, settings) {
+  const limits = settings?.subagentLimits;
+  if (limits?.maxPerSession == null || !/^(Agent|Task)$/.test(tool)) return "";
+  let deny = "";
+  tryUpdate(SUBAGENT_FILE, (entries) => {
+    const counted = countSubagentStart(entries, { session: String(payload.session_id || ""), limits, now: Date.now() });
+    deny = counted.deny;
+    return counted.entries;
+  });
+  return deny;
+}
+
+// Tells the caller about subagents that were ended, once.
+function takeEndedNote(payload) {
+  const about = { session: String(payload.session_id || ""), main: !payload.agent_id, result: payload.tool_response?.agentId };
+  let entries;
+  try {
+    entries = readHookJsonFile(hookHomeFile(SUBAGENT_FILE), {}).entries;
+  } catch {
+    return "";
+  }
+  if (!Array.isArray(entries) || !untoldEnds(entries, about).length) return "";
+  let note = "";
+  tryUpdate(SUBAGENT_FILE, (current) => {
+    const ended = untoldEnds(current, about);
+    if (ended.length) note = endedNote(ended);
+    return current.map((entry) => (ended.includes(entry) ? { ...entry, untold: undefined } : entry));
+  });
+  return note;
+}
+
+// The user sees a broken config at most every 30 minutes, and not at each tool call.
+function problemDue() {
+  let due = false;
+  tryUpdate("hook-notices.json", (entries) => {
+    due = !entries.some((entry) => Date.now() - Number(entry.at || 0) < 30 * 60 * 1000);
+    return due ? [{ at: Date.now() }] : entries;
+  });
+  return due;
+}
+
+// What Claude Code gets on top of the normal answer: notes for the agent and messages for the user.
+function addNotes({ event, payload, config }, result) {
+  const messages = [];
+  if (config.problem && (event === "session-start" || event === "pre-tool") && problemDue()) messages.push(config.problem);
+  if (event === "session-start") messages.push(updateNotice({ settings: config.settings, daily: true }));
+  const systemMessage = messages.filter(Boolean).join("\n");
+  const note = event === "pre-tool" || event === "post-tool" ? takeEndedNote(payload) : "";
+  if (!systemMessage && !note) return result;
+  const stdout = { ...result.stdout, ...(systemMessage ? { systemMessage } : {}) };
+  if (note) {
+    const own = stdout.hookSpecificOutput;
+    stdout.hookSpecificOutput = { hookEventName: event === "pre-tool" ? "PreToolUse" : "PostToolUse", ...own, additionalContext: [own?.additionalContext, note].filter(Boolean).join("\n") };
+  }
+  return { ...result, stdout };
+}
+
+export async function answerHook({ target, event, payload, config = loadHookConfig() }) {
+  const result = await handleHookEventWithDigests({ target, event, payload, config });
+  if (target !== "claude") return result;
+  try {
+    return addNotes({ event, payload, config }, result);
+  } catch {
+    return result;
+  }
 }
 
 // Counts a Claude Code subagent's tool call against its limit. The main agent has no agent_id and is never limited.
@@ -373,7 +490,7 @@ function countSubagentCall(payload, tool, settings) {
   const limits = settings?.subagentLimits;
   if (!payload.agent_id || subagentLimit(limits, payload.agent_type, "maxToolCalls") === null) return null;
   let verdict = null;
-  updateStore(SUBAGENT_FILE, (entries) => {
+  tryUpdate(SUBAGENT_FILE, (entries) => {
     const counted = countToolCall(entries, {
       scope: loopScope(payload), session: String(payload.session_id || ""), agent: String(payload.agent_id), type: String(payload.agent_type || ""), tool, limits, now: Date.now(),
     });
@@ -388,7 +505,7 @@ export function subagentStops() {
   try {
     const { entries } = readHookJsonFile(hookHomeFile(SUBAGENT_FILE), { entries: [] });
     return (Array.isArray(entries) ? entries : []).filter((entry) => entry?.hitAt && Date.now() - entry.hitAt <= 24 * 60 * 60 * 1000).sort((a, b) => b.hitAt - a.hitAt).slice(0, 50)
-      .map(({ session, agent, type, max, hitAt }) => ({ session, agent, type, max, at: new Date(hitAt).toISOString() }));
+      .map(({ kind = "calls", session, agent, type, max, hitAt }) => ({ kind, session, agent, type, max, at: new Date(hitAt).toISOString() }));
   } catch {
     return [];
   }
@@ -592,7 +709,10 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
     if (isWaiting(identified.name, identified.input)) return { stdout: allowed, exitCode: 0 };
     const loop = recordHookLoop(identified.name, identified.input, config.settings || DEFAULT_SETTINGS, Date.now(), loopScope(payload));
     if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
-    if (!loop.blocked) return { stdout: allowed, exitCode: 0 };
+    if (!loop.blocked) {
+      const refused = target === "claude" ? denySubagentStart(payload, identified.name, config.settings) : "";
+      return { stdout: refused ? denyPayload(target, refused) : allowed, exitCode: 0 };
+    }
     const denied = denyPayload(target, loopReason(loop.count));
     if (target === "gemini-cli") return denied;
     return { stdout: denied, exitCode: 0 };
@@ -782,7 +902,7 @@ export async function runHookCli(args) {
     if (!TARGETS.has(target)) throw new Error("missing --target");
     const raw = await readStdin();
     const payload = JSON.parse(stripBom(raw) || "{}");
-    const result = await handleHookEventWithDigests({ target, event, payload });
+    const result = await answerHook({ target, event, payload });
     if (result.stderr) process.stderr.write(`${result.stderr}\n`);
     if (result.stdout !== "") process.stdout.write(`${JSON.stringify(result.stdout)}\n`);
     return result.exitCode || 0;

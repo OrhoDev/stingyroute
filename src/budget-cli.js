@@ -18,6 +18,8 @@ export const BUDGET_USAGE = `Usage:
   ${SELF} budget --subagent-calls <number|off>
                                        Most tool calls for each Claude Code subagent (subscriptions too)
                                        For one type: --subagents Explore=0.25, --subagent-calls Explore=30
+  ${SELF} budget --max-subagents <number|off>
+                                       Most subagents one Claude Code session may start in 24 hours
   ${SELF} budget --test-alert          Send a test message to STINGYROUTE_ALERT_WEBHOOK`;
 
 const usd = (value) => `$${Number(value || 0).toFixed(2)}`;
@@ -38,29 +40,31 @@ function subagentField(text, field, read) {
   return type ? { types: { [type]: edit } } : edit;
 }
 
-function callCount(text) {
-  if (!/^[1-9]\d{0,4}$/.test(text)) throw new Error(`"${text}" is not a number of tool calls, such as 60\n\n${BUDGET_USAGE}`);
+function callCount(text, what = "tool calls, such as 60") {
+  if (!/^[1-9]\d{0,4}$/.test(text)) throw new Error(`"${text}" is not a number of ${what}\n\n${BUDGET_USAGE}`);
   return Number(text);
 }
 
 // The change to settings.subagentLimits that --subagents and --subagent-calls ask for, or null.
 export function subagentEdit(args) {
-  if (args.subagents === undefined && args.subagentCalls === undefined) return null;
+  if (args.subagents === undefined && args.subagentCalls === undefined && args.maxSubagents === undefined) return null;
   if (args._[1] || args.total !== undefined) throw new Error(`Set subagent limits in a command of their own\n\n${BUDGET_USAGE}`);
   const spend = args.subagents === undefined ? {} : subagentField(args.subagents, "maxUsd", dollars);
   const calls = args.subagentCalls === undefined ? {} : subagentField(args.subagentCalls, "maxToolCalls", callCount);
   const types = { ...spend.types };
   for (const [type, entry] of Object.entries(calls.types || {})) types[type] = { ...types[type], ...entry };
-  return { ...spend, ...calls, types };
+  const most = args.maxSubagents === undefined ? {} : { maxPerSession: args.maxSubagents === "off" ? null : callCount(args.maxSubagents, "subagents, such as 20") };
+  return { ...spend, ...calls, ...most, types };
 }
 
 function printSubagents(limits) {
   const rows = [["each subagent", limits], ...Object.entries(limits?.types || {})].filter(([, row]) => row?.maxUsd != null || row?.maxToolCalls != null);
-  if (!rows.length) return;
+  if (!rows.length && limits?.maxPerSession == null) return;
   console.log("\nSubagent limits");
   for (const [name, row] of rows) {
     console.log(`  ${name.padEnd(26)} ${[row.maxUsd == null ? "" : `${usd(row.maxUsd)} with API keys`, row.maxToolCalls == null ? "" : `${row.maxToolCalls} tool calls in Claude Code`].filter(Boolean).join(", ")}`);
   }
+  if (limits.maxPerSession != null) console.log(`  ${"each session".padEnd(26)} ${limits.maxPerSession} subagents in 24 hours, in Claude Code`);
 }
 
 // The edit one command makes, given the settings it applies to.
@@ -130,7 +134,7 @@ export async function runBudgetCli(args) {
     else saveLiveConfig(config, { settings: { subagentLimits: limits } });
     console.log("Saved. It applies from the next tool call or request.");
     printSubagents(merged);
-    if (args.subagentCalls !== undefined && !/off$/.test(args.subagentCalls)) console.log(`\nThe tool call limit needs the Claude Code plugin of this version. To install or update it: ${SELF} setup`);
+    if ([args.subagentCalls, args.maxSubagents].some((value) => value !== undefined && !/off$/.test(value))) console.log(`\nThis limit needs the Claude Code plugin of this version. To install or update it: ${SELF} setup`);
     return;
   }
   const edit = budgetEdit(args, settings.agentBudgets);

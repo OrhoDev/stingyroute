@@ -9,6 +9,10 @@ image-cache.json
 hook-state.json
 hook-loops.json
 hook-subagents.json
+hook-settings.json
+hook-notices.json
+update-check.json
+*.damaged
 openrouter-models.json
 state.lock
 state.lock.*

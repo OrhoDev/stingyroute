@@ -57,6 +57,21 @@
           }
         ]
       }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "startup|resume",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/src/hook-entry.js",
+              "session-start"
+            ]
+          }
+        ]
+      }
     ]
   }
 }

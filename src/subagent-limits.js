@@ -1,6 +1,6 @@
 // Limits for each subagent (settings.subagentLimits). The proxy enforces dollars, for API keys. Claude Code's hooks enforce
 // tool calls, which also works on a subscription. No imports, because config.js and the hooks load this.
-export const DEFAULT_SUBAGENT_LIMITS = Object.freeze({ maxUsd: null, maxToolCalls: null, types: Object.freeze({}) });
+export const DEFAULT_SUBAGENT_LIMITS = Object.freeze({ maxUsd: null, maxToolCalls: null, maxPerSession: null, types: Object.freeze({}) });
 
 const TYPE_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 const MAX_TYPES = 100;
@@ -32,7 +32,9 @@ export function normalizeSubagentLimits(value) {
     if (limits.maxUsd !== null || limits.maxToolCalls !== null) out[name] = limits;
   }
   if (Object.keys(out).length > MAX_TYPES) throw new Error(`${label} holds at most ${MAX_TYPES} types`);
-  return { ...checkLimits(value || {}, label), types: out };
+  const maxPerSession = value?.maxPerSession ?? null;
+  if (maxPerSession !== null && !(Number.isInteger(maxPerSession) && maxPerSession >= 1 && maxPerSession <= 1000)) throw new Error(`${label}.maxPerSession must be a whole number from 1 to 1000, or null`);
+  return { ...checkLimits(value || {}, label), maxPerSession, types: out };
 }
 
 // Settings with an edit applied: each type named in the edit is merged, whatever its capitals, and the others stay.
@@ -85,7 +87,7 @@ export function countToolCall(entries, { scope, session, agent, type, tool, limi
     entry.hitAt = now;
     entry.max = max;
     const stop = entry.refused > REFUSALS_BEFORE_STOP;
-    if (stop) entry.endedAt = now;
+    if (stop) Object.assign(entry, { endedAt: now, untold: true });
     verdict = {
       deny: `StingyRoute: this subagent has reached its limit of ${max} tool ${max === 1 ? "call" : "calls"}. Do not call any more tools. Answer now with what you found, what you finished and what is still open.`,
       stop,
@@ -97,6 +99,31 @@ export function countToolCall(entries, { scope, session, agent, type, tool, limi
     if (max >= 10 && left === Math.ceil(max / 5)) verdict = { warn: `StingyRoute: this subagent has ${left} of its ${max} tool calls left. Finish what matters most, leave no edit half done, and then report.` };
   }
   return { entries: [...kept, entry].slice(-KEEP_MAX), verdict };
+}
+
+// Counts a new subagent for its session. Returns { entries, deny }, with "" when it may start.
+export function countSubagentStart(entries, { session, limits, now }) {
+  const max = limits?.maxPerSession ?? null;
+  if (max === null) return { entries, deny: "" };
+  const scope = `${session}\nstarts`;
+  const old = entries.find((entry) => entry.scope === scope);
+  const kept = entries.filter((entry) => entry.scope !== scope && now - Number(entry.at || 0) <= KEEP_MS);
+  const starts = (Array.isArray(old?.starts) ? old.starts : []).filter((at) => now - at <= KEEP_MS);
+  const full = starts.length >= max;
+  const entry = { scope, kind: "session", session, agent: "", type: "", starts: full ? starts : [...starts, now], at: now, ...(full ? { hitAt: now, max } : old?.hitAt ? { hitAt: old.hitAt, max: old.max } : {}) };
+  return {
+    entries: [...kept, entry].slice(-KEEP_MAX),
+    deny: full ? `StingyRoute: this session has started ${max} ${max === 1 ? "subagent" : "subagents"} in the last 24 hours, which is its limit. Do the rest yourself without a new subagent. Only the user should raise the limit.` : "",
+  };
+}
+
+// Subagents that were ended and whose caller has not been told yet. The main agent hears about all of them, and any
+// other agent only about the one whose result it just got.
+export const untoldEnds = (entries, { session, main, result }) => entries.filter((entry) => entry.untold && entry.session === session && (main || (result && entry.agent === result)));
+
+export function endedNote(ended) {
+  const names = ended.map((entry) => `${entry.type || "subagent"} ${entry.agent.slice(0, 12)} (limit ${entry.max})`).join(", ");
+  return `StingyRoute ended ${ended.length === 1 ? "a subagent" : "subagents"} that reached the tool call limit and went on calling tools: ${names}. An ended subagent returns no report. Do not start the same work again in a new subagent. Do what is still needed yourself in small steps, and tell the user that the limit was reached. Only the user should raise it.`;
 }
 
 // A finished subagent starts from zero if it is resumed. One that hit its limit stays listed for the dashboard.

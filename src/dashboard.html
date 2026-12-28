@@ -403,16 +403,17 @@
         <summary><h2>Subagent limits</h2><span class="fold-line" id="subagentLine">No limits set</span></summary>
         <div class="body">
           <div class="scroll"><table class="feed">
-            <thead><tr><th>Subagents</th><th class="num">Most spend each</th><th class="num">Most tool calls each</th><th></th></tr></thead>
+            <thead><tr><th>Subagents</th><th class="num">Most spend each</th><th class="num">Most tool calls each</th><th class="num">Most in a session, 24 hours</th><th></th></tr></thead>
             <tbody id="subagentRows"></tbody>
           </table></div>
           <form id="subagentForm">
             <input id="subagentType" placeholder="Type, or empty for all" aria-label="Subagent type, or empty for all" maxlength="80">
             <input id="subagentUsd" type="number" min="0" step="0.01" placeholder="$ each" aria-label="Dollars for each subagent">
             <input id="subagentCalls" type="number" min="1" max="100000" step="1" placeholder="Tool calls each" aria-label="Tool calls for each subagent">
+            <input id="subagentMax" type="number" min="1" max="1000" step="1" placeholder="Subagents a day" aria-label="Subagents one session may start in 24 hours">
             <button type="submit" id="subagentSave">Set limits</button>
           </form>
-          <p class="fold-line" id="subagentNote" role="status">An empty box leaves that limit as it is. Dollars apply with API keys. Tool calls apply to Claude Code with the StingyRoute plugin, on a subscription too.</p>
+          <p class="fold-line" id="subagentNote" role="status">An empty box leaves that limit as it is. Dollars apply with API keys. The other two apply to Claude Code with the StingyRoute plugin, on a subscription too.</p>
           <div class="scroll"><table class="feed">
             <thead><tr><th>Stopped at</th><th>Session</th><th>Subagent</th><th>Limit reached</th></tr></thead>
             <tbody id="subagentStops"></tbody>
@@ -1508,23 +1509,23 @@
     }
     function renderSubagents(data) {
       const { limits, stops = [] } = data.subagentLimits || {};
-      const rows = [["All types", limits || {}], ...Object.entries((limits || {}).types || {})].filter(([, row]) => row.maxUsd != null || row.maxToolCalls != null);
+      const rows = [["All types", limits || {}], ...Object.entries((limits || {}).types || {})].filter(([, row]) => row.maxUsd != null || row.maxToolCalls != null || row.maxPerSession != null);
       const spent = ((data.agentGuard || {}).stops || []).filter((row) => row.kind === "subagent_budget");
       const reached = [
-        ...stops.map((row) => ({ ...row, limit: plural(row.max, "tool call") })),
+        ...stops.map((row) => ({ ...row, limit: plural(row.max, row.kind === "session" ? "subagent" : "tool call") })),
         ...spent.map((row) => ({ ...row, type: "", limit: "Spend" }))
       ].sort((a, b) => new Date(b.at) - new Date(a.at));
-      document.getElementById("subagentLine").textContent = [rows.length ? plural(rows.length, "limit") + " set" : "No limits set", reached.length ? plural(reached.length, "subagent") + " stopped" : ""].filter(Boolean).join(" · ");
+      document.getElementById("subagentLine").textContent = [rows.length ? plural(rows.length, "limit") + " set" : "No limits set", reached.length ? plural(reached.length, "stop") : ""].filter(Boolean).join(" · ");
       fillRows("subagentRows", rows.map(([name, row]) => [
-        [name], [row.maxUsd == null ? "-" : "$" + row.maxUsd.toFixed(2)], [row.maxToolCalls == null ? "-" : tokens(row.maxToolCalls)]
-      ]), "No limits set. Subagents can use as much as they want", 4);
+        [name], [row.maxUsd == null ? "-" : "$" + row.maxUsd.toFixed(2)], [row.maxToolCalls == null ? "-" : tokens(row.maxToolCalls)], [row.maxPerSession == null ? "-" : tokens(row.maxPerSession)]
+      ]), "No limits set. Subagents can use as much as they want", 5);
       // The rows are redrawn every few seconds, so the focused button is found again by its place.
       const focused = subagentButtons.indexOf(document.activeElement);
       subagentButtons = rows.map(([name], at) => {
         const button = el("button", { type: "button" }, "Remove");
         button.setAttribute("aria-label", "Remove limits for " + name);
         button.disabled = Boolean(data.tunnel);
-        const none = { maxUsd: null, maxToolCalls: null };
+        const none = { maxUsd: null, maxToolCalls: null, maxPerSession: null };
         button.onclick = () => saveSubagents(at === 0 && name === "All types" ? none : { types: { [name]: null } }, "Removed limits for " + name + ".");
         const cell = document.createElement("td");
         cell.append(button);
@@ -1535,19 +1536,23 @@
       fillRows("subagentStops", reached.map((row) => [
         [new Date(row.at).toLocaleTimeString()], [String(row.session).slice(0, 8)], [[row.type, String(row.agent).slice(0, 12)].filter(Boolean).join(" ")], [row.limit]
       ]), "No subagent has reached a limit", 4);
-      for (const id of ["subagentType", "subagentUsd", "subagentCalls", "subagentSave"]) document.getElementById(id).disabled = Boolean(data.tunnel);
+      for (const id of ["subagentType", "subagentUsd", "subagentCalls", "subagentMax", "subagentSave"]) document.getElementById(id).disabled = Boolean(data.tunnel);
     }
     document.getElementById("subagentForm").onsubmit = async (event) => {
       event.preventDefault();
       const form = event.target;
       const type = document.getElementById("subagentType").value.trim();
       const entry = {};
-      for (const [id, field] of [["subagentUsd", "maxUsd"], ["subagentCalls", "maxToolCalls"]]) {
+      for (const [id, field] of [["subagentUsd", "maxUsd"], ["subagentCalls", "maxToolCalls"], ["subagentMax", "maxPerSession"]]) {
         const text = document.getElementById(id).value.trim();
         if (text !== "") entry[field] = Number(text);
       }
       if (!Object.keys(entry).length) {
         document.getElementById("subagentNote").textContent = "Fill in dollars, tool calls or both.";
+        return;
+      }
+      if (type && entry.maxPerSession !== undefined) {
+        document.getElementById("subagentNote").textContent = "Subagents a day counts all types together, so leave the type empty.";
         return;
       }
       if (await saveSubagents(type ? { types: { [type]: entry } } : entry, "Saved limits for " + (type ? type + " subagents." : "all subagents."))) form.reset();

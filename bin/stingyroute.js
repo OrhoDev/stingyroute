@@ -39,6 +39,7 @@ import { runConnect } from "../src/connect.js";
 import { SELF, setupClaude } from "../src/setup-cli.js";
 import { easySetup } from "../src/easy-setup.js";
 import { exitWhenWritten } from "../src/exit.js";
+import { checkForUpdate, updateNotice } from "../src/update-check.js";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -56,6 +57,8 @@ function parseArgs(argv) {
     else if (token.startsWith("--subagents=")) args.subagents = token.slice(12);
     else if (token === "--subagent-calls") args.subagentCalls = argv[++i] ?? "";
     else if (token.startsWith("--subagent-calls=")) args.subagentCalls = token.slice(17);
+    else if (token === "--max-subagents") args.maxSubagents = argv[++i] ?? "";
+    else if (token.startsWith("--max-subagents=")) args.maxSubagents = token.slice(16);
     else if (token === "--test-alert") args.testAlert = true;
     else if (token === "--search") args.search = argv[++i];
     else if (token.startsWith("--search=")) args.search = token.slice(9);
@@ -112,7 +115,8 @@ Usage (bring your own API keys):
   stingyroute budget [<agent> <dollars>]    Show today's spend, or give one agent its own daily limit.
                                             Also: +<dollars>, pause, resume, off, --total <dollars>, --test-alert
   stingyroute budget --subagent-calls 60    Stop each Claude Code subagent after 60 tool calls (subscriptions too).
-                                            --subagents 0.50 limits its spend with API keys
+                                            --subagents 0.50 limits its spend with API keys,
+                                            --max-subagents 20 how many one session may start
   stingyroute stats
   stingyroute [--port 8787] receipt         Screenshot-friendly spend receipt from the running proxy
   stingyroute [--port 8787] doctor
@@ -411,6 +415,8 @@ async function cmdStart(args) {
     console.log(zeroConfigNotice(config));
     if (!config.runtime.zeroConfig.keys.length) console.log(`On a Claude or ChatGPT subscription? Run: ${SELF} setup`);
   }
+  // Only for a person at a terminal.
+  if (output.isTTY) checkForUpdate({ settings: config.settings }).then(() => { const notice = updateNotice({ settings: config.settings }); if (notice) console.log(notice); });
   let tunnel = null;
   if (args.tunnel) {
     tunnel = await startTunnel(config.runtime.port);

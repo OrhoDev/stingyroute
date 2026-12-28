@@ -51,7 +51,7 @@ describe("fix rescan cli", () => {
       JSON.stringify({
         settings: { singleToolMaxChars: 12000, loopThreshold: 3, loopAllowlist: ["wait"] },
         profiles: { auto: { waterfall: ["mock"] } },
-        providers: [{ id: "mock", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "mock" }],
+        providers: [{ id: "mock", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "mock", isFree: true }],
       }),
     );
     config = {
