@@ -420,6 +420,7 @@ async function cmdStart(args) {
   process.on("exit", releaseStateLock);
   let server;
   try {
+    config.runtime.limitLog = true;
     server = await listenProxy(config);
   } catch (err) {
     if (err.code !== "EADDRINUSE") throw err;

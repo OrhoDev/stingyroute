@@ -98,7 +98,7 @@ All time
 ## What it covers
 
 - **A budget for each agent.** `npx stingyroute budget researcher 2` gives one agent $2 a day at `http://127.0.0.1:8787/a/researcher`. Pause it, add $1 or see what is left on the dashboard, and get Slack, Discord or webhook alerts at 80%.
-- **See where a Claude plan goes.** `npx stingyroute usage` shows how much went on re-reading long conversations, breaks, models and tools, from the files on your computer. The plugin also tells you when a conversation has become long, because every reply reads all of it again.
+- **See where a Claude plan goes.** `npx stingyroute usage` shows how much went on re-reading long conversations, breaks, models and tools, from the files on your computer. It also shows whether your limits still last as long as they did, or fill up faster for the same work. The plugin also tells you when a conversation has become long, because every reply reads all of it again.
 - **Limits for each subagent.** `npx stingyroute budget --subagent-calls 60` stops a Claude Code subagent after 60 tool calls, on a subscription too, and asks it to report what it has. With API keys, `--subagents 0.50` limits what each one may spend. `--max-subagents 20` limits how many one session may start. All are off until you set them.
 - **Spend control and loop stops.** A shared daily cap for all other agents, free-first waterfalls with automatic failover, and loop breakers for repeated tool calls, compaction livelocks, and identical computer-use screens.
 - **Computer-use visibility.** Tracks screenshot counts, repeats, estimated image tokens, snapshot sizes, and warns on oversized or mid-session resized screenshots without modifying them.
