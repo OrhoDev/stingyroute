@@ -38,6 +38,7 @@ import { runReceipt } from "../src/receipt.js";
 import { runConnect } from "../src/connect.js";
 import { SELF, setupClaude } from "../src/setup-cli.js";
 import { easySetup } from "../src/easy-setup.js";
+import { exitWhenWritten } from "../src/exit.js";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -594,7 +595,7 @@ if (invokedDirectly()) {
   const wrapper = parseWrapperArgv(process.argv.slice(2));
   if (wrapper) {
     try {
-      process.exit(await runWrapper(wrapper));
+      await exitWhenWritten(await runWrapper(wrapper));
     } catch (err) {
       console.error(err.message || err);
       process.exit(err.exitCode || 1);
@@ -611,7 +612,7 @@ if (invokedDirectly()) {
     else if (command === "start") await cmdStart(args);
     else if (command === "stats") cmdStats(args);
     else if (command === "budget") await (await import("../src/budget-cli.js")).runBudgetCli(args);
-    else if (command === "receipt") process.exit(await runReceipt(args));
+    else if (command === "receipt") await exitWhenWritten(await runReceipt(args));
     else if (command === "doctor") await cmdDoctor(args);
     else if (command === "sync") await cmdSync(args);
     else if (command === "add") await cmdAdd(args);
@@ -621,9 +622,9 @@ if (invokedDirectly()) {
     }
     else if (command === "models") await cmdModels(args);
     else if (command === "clean-memory") await cmdCleanMemory(args);
-    else if (command === "hook") process.exit(await runHookCli(args));
-    else if (command === "mcp") process.exit(await runMcpCli(args));
-    else if (command === "clip") process.exit(await runClipCli(args));
+    else if (command === "hook") await exitWhenWritten(await runHookCli(args));
+    else if (command === "mcp") await exitWhenWritten(await runMcpCli(args));
+    else if (command === "clip") await exitWhenWritten(await runClipCli(args));
     else printHelp();
   } catch (err) {
     console.error(err.message || err);

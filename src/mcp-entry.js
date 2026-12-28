@@ -1,4 +1,5 @@
 // The MCP server the Claude Code plugin runs.
+import { exitWhenWritten } from "./exit.js";
 import { runMcpCli } from "./mcp.js";
 
-process.exit(await runMcpCli({ _: ["mcp"] }));
+await exitWhenWritten(await runMcpCli({ _: ["mcp"] }));
