@@ -187,6 +187,15 @@ describe("explain first in the plugin", () => {
     assert.equal(asked.length, count);
   });
 
+  it("tells Claude at the start of a session where the user approves changes", async () => {
+    const start = async (explainFirst, extra = {}) => (await answerHook({ target: "claude", event: "session-start", payload: { session_id: "s", cwd: CWD, source: "startup", ...extra }, config: { settings: { ...DEFAULT_SETTINGS, explainFirst } } })).stdout.hookSpecificOutput;
+    const told = await start(true);
+    assert.equal(told.hookEventName, "SessionStart");
+    assert.match(told.additionalContext, /before any skill or workflow/);
+    assert.equal(await start(false), undefined);
+    assert.equal(await start(true, { permission_mode: "plan" }), undefined);
+  });
+
   it("does nothing while it is off", async () => {
     assert.equal(await hook("pre-tool", "Write", { file_path: path.join(CWD, "x.js"), content: "" }, false), undefined);
     assert.ok(!fs.existsSync(path.join(dir, "hook-explain.json")));

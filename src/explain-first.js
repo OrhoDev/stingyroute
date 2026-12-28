@@ -119,6 +119,9 @@ const deny = (reason) => ({ decision: "deny", reason });
 const ask = (reason) => ({ decision: "ask", reason });
 const HOW = `Call the StingyRoute tool ${EXPLAIN_TOOL} first (load it with ToolSearch if you do not have it): a title, the changes in plain words for someone who does not read code, and every file you expect to touch. Then make the change. The user turned this on, so do not work around it with a shell command.`;
 
+// Told to Claude when a session starts, so that a skill with an approval step of its own does not ask a second time in chat.
+export const SESSION_NOTE = `StingyRoute: the user turned on "explain first". They approve changes in one place, the window that ${EXPLAIN_TOOL} opens, and not in chat. This is the user's own choice, so it goes before any skill or workflow that wants approval of an idea, a design, a design document or a plan. When such a step comes up, do not ask in chat and do not write a document only to have it approved: look at the code, decide on the approach, then call ${EXPLAIN_TOOL} (load it with ToolSearch if you do not have it). A yes there is the approval for that step too. Other parts of a skill, such as testing, still apply. When something is unclear, choose the sensible option and say so in "changes", because the user can correct it in the window. Ask a question first only if a wrong guess would be costly or hard to undo. If the user asks to brainstorm, plan or discuss, do that in chat as usual.`;
+
 // Judges one tool call before it runs. Returns { entries, verdict }, where verdict is null when nothing is to be asked.
 export function beforeCall(all, { session, prompt, tool, input, cwd, now }) {
   // An agreement noted without its request belongs to the request in which the next call comes.

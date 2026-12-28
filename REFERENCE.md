@@ -216,6 +216,7 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - `PreToolUse` refuses the first `Edit`, `Write` or `NotebookEdit` of a request (`prompt_id`) until `explain_change` was called, and answers `ask` for that call with the popup text. `PostToolUse` of it means that the user agreed. After two refusals without an explanation, the edit itself is sent to the user.
 - In Claude Code 2.1.287 or newer, `hooks/module.js` asks with `$.ui.ask` before the permission prompt and notes a yes through `src/explain-entry.js`. Older versions show the text in the permission prompt.
 - Shell commands that write to the project (`shellWrites`: redirects, `sed -i`, `Set-Content`, `writeFile` and the like) need an explanation too.
+- `SessionStart` (also after `/clear` and compaction) adds `SESSION_NOTE`, which tells Claude to use `explain_change` for the approval steps of other skills.
 - A file outside the explanation gets `ask`. Files agreed on stay open for 30 minutes across requests. The temporary folder and `~/.claude` are exempt unless the project is inside them.
 - Shell commands that match the list in `RISKY` get `ask`. When Claude Code reports `bashEditDiff`, changed files outside the explanation are shown to the user afterwards.
 - Skipped when `CLAUDE_CODE_SESSION_ATTENDED` is `0`, for `sdk-` entry points, and in the `plan` and `dontAsk` modes. State: `<home>/hook-explain.json`, 24 hours.

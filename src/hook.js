@@ -9,7 +9,7 @@ import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
 import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
-import { EXPLAIN_TOOL, afterCall, beforeCall, canAsk } from "./explain-first.js";
+import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, beforeCall, canAsk } from "./explain-first.js";
 import { updateNotice } from "./update-check.js";
 import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
 
@@ -481,12 +481,13 @@ function addNotes({ event, payload, config }, result) {
   if (event === "session-start") messages.push(updateNotice({ settings: config.settings, daily: true }), config.settings?.longChatWarning > 0 ? resumeNotice(payload) : "");
   if (event === "stop") messages.push(longChatNotice(payload, config.settings));
   const systemMessage = messages.filter(Boolean).join("\n");
-  const note = event === "pre-tool" || event === "post-tool" ? takeEndedNote(payload) : "";
+  const starts = event === "session-start" && config.settings?.explainFirst === true && canAsk(payload);
+  const note = starts ? SESSION_NOTE : event === "pre-tool" || event === "post-tool" ? takeEndedNote(payload) : "";
   if (!systemMessage && !note) return result;
   const stdout = { ...result.stdout, ...(systemMessage ? { systemMessage } : {}) };
   if (note) {
     const own = stdout.hookSpecificOutput;
-    stdout.hookSpecificOutput = { hookEventName: event === "pre-tool" ? "PreToolUse" : "PostToolUse", ...own, additionalContext: [own?.additionalContext, note].filter(Boolean).join("\n") };
+    stdout.hookSpecificOutput = { hookEventName: { "pre-tool": "PreToolUse", "post-tool": "PostToolUse", "session-start": "SessionStart" }[event], ...own, additionalContext: [own?.additionalContext, note].filter(Boolean).join("\n") };
   }
   return { ...result, stdout };
 }
