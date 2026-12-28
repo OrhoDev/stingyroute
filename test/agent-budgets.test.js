@@ -236,8 +236,8 @@ describe("agent budgets", () => {
       console.error = originalError;
     }
     const shown = JSON.stringify([await health(), await (await fetch(`http://127.0.0.1:${port}/api/config`)).json(), errors]);
-    // As a whole number: the same digits can turn up inside a timestamp or a fraction. A failure shows what was found.
-    assert.deepEqual(shown.match(new RegExp(`.{0,60}(?<![\\d.])${hook.address().port}(?!\\d).{0,20}`)), null);
+    // As a whole number: the same digits can turn up inside a timestamp, a fraction or a session id. A failure shows what was found.
+    assert.deepEqual(shown.match(new RegExp(`.{0,60}(?<![\\w.])${hook.address().port}(?!\\w).{0,20}`)), null);
   });
 
   it("only posts to https, or to this computer", () => {
