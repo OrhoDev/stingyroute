@@ -266,6 +266,13 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - Over-thinking: at least 2,000 thinking tokens and 4 times the rest of the output.
 - Observation reads a copy of the response after it has been written to the client. Only sizes are kept.
 
+### Claude by name (`src/native-claude.js`)
+
+- Applies to `/v1/messages` with an API key when the agent names a Claude model and it is served by a provider with the `anthropic` dialect, or by a paid OpenRouter provider. OpenRouter gets such requests on `/api/v1/messages`.
+- The proxy sets only `model`, a lower `max_tokens` from `maxOutputTokens` or `laneCaps`, the provider's `extraBody`, and cache markers for agents that send none. `anthropic-beta` is forwarded without `oauth-` values.
+- The reply is returned as received. With `stream`, everything up to the first tool call is passed on at once. The rest waits for the loop check. After the first event has gone out, a broken stream ends with an `error` event and no other provider is tried.
+- The request is rebuilt instead for profiles (`auto`), and with `stripFields`, `lineDedup`, `sessionLedgerInject`, an output style, `passthroughCompression: "aggressive"`, `visionOffload` or `cacheSafeMode: "off"`. Thinking, `output_config` and cache markers survive that. PDFs and server tools do not.
+
 ### Cache boosters (`settings.cacheBoosters`, `src/cache-boosters.js`)
 
 | Flag | Default | Effect |

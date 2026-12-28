@@ -41,9 +41,9 @@ const turn = (extra = {}) => ({
   ...extra,
 });
 
-async function start({ dialect = "anthropic", profile = {}, provider = {} } = {}) {
+async function start({ dialect = "anthropic", profile = {}, provider = {}, settings = {} } = {}) {
   proxy = createProxyServer({
-    settings: { ...DEFAULT_SETTINGS, subscriptionPassthrough: { ...DEFAULT_SETTINGS.subscriptionPassthrough, claude: true } },
+    settings: { ...DEFAULT_SETTINGS, ...settings, subscriptionPassthrough: { ...DEFAULT_SETTINGS.subscriptionPassthrough, claude: true } },
     profiles: { auto: { compression: "off", outputStyle: "off", dailyBudgetUsd: 5, waterfall: ["p"], ...profile } },
     providers: [{
       id: "p", dialect, baseUrl: `http://127.0.0.1:${upstreamPort}/v1`, apiKeyEnv: "TOOL_SEARCH_MOCK_KEY", model: "claude-sonnet-5-6", isFree: false,
@@ -117,11 +117,11 @@ describe("tool search", () => {
     assert.deepEqual(result.content, [{ type: "tool_reference", tool_name: "mcp__gh__issue" }]);
     assert.deepEqual(result.cache_control, ephemeral);
     // The login capability must not travel with an API key.
-    assert.equal(got.headers["anthropic-beta"], "advanced-tool-use-2025-11-20");
+    assert.equal(got.headers["anthropic-beta"], "claude-code-20250219,advanced-tool-use-2025-11-20");
   });
 
-  it("adds to a beta header set on the provider, and sends none without tool search", async () => {
-    const url = await start({ provider: { extraHeaders: { "Anthropic-Beta": "own-beta" } } });
+  it("adds to a beta header set on the provider, and to a rebuilt request only for tool search", async () => {
+    const url = await start({ profile: { compression: "aggressive" }, settings: { passthroughCompression: "aggressive" }, provider: { extraHeaders: { "Anthropic-Beta": "own-beta" } } });
     assert.equal((await send(url, JSON.stringify(turn()))).headers["anthropic-beta"], "own-beta,advanced-tool-use-2025-11-20");
     const plain = turn({ tools: [{ name: "Read", input_schema: { type: "object" } }], messages: [{ role: "user", content: "hi" }] });
     assert.equal((await send(url, JSON.stringify(plain))).headers["anthropic-beta"], "own-beta");

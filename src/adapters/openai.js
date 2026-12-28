@@ -258,6 +258,7 @@ export function prepareOpenAIBody(body, provider, profile) {
   }
   next.model = safeProvider.model;
   delete next.thinking;
+  delete next.output_config;
   if (Array.isArray(next.messages)) {
     next.messages = next.messages.map((msg) => {
       if (!msg || (msg.is_error == null && msg.thinking_blocks == null)) return msg;

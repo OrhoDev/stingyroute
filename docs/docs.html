@@ -598,7 +598,8 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
       <h3>Security</h3>
       <p>StingyRoute is localhost-first. The default bind is <code>127.0.0.1</code>. Treat a tunnel or a non-loopback <code>--host</code> as exposing a local proxy to a wider network, and require <code>PROXY_API_KEY</code> in those cases.</p>
       <p>API keys live in a plaintext <code>.env</code> file under the OS user account. On POSIX, <code>init</code> writes that file with mode 0600. Protection is the operating system's user ACLs, not an encrypted vault. Secret redaction on logging free tiers is a regex scrub of obvious key patterns, not full DLP.</p>
-      <p>On the routed API path, streaming responses are buffered until the upstream finishes, then sent to the client. Subscription passthrough streams tokens as they arrive.</p>
+      <p><b>Claude by name:</b> when an agent asks for a Claude model by name on <code>/v1/messages</code>, its request goes out as the agent wrote it, to Anthropic or OpenRouter, and Claude's reply comes back unchanged. Text streams as it arrives, and tool calls follow once the loop check has seen the whole reply. Budgets, loop stops and cost tracking still apply. An agent that does no caching gets a cache marker added.</p>
+      <p>Other routed API replies are buffered until the upstream finishes, then sent to the client. Subscription passthrough streams tokens as they arrive.</p>
       <p>Defaults:</p>
       <ul>
         <li>Binds to <code>127.0.0.1</code> unless you override <code>--host</code>.</li>
