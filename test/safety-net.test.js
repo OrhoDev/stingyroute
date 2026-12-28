@@ -114,6 +114,25 @@ describe("was it tried out", () => {
     assert.equal(await stop({ prompt_id: "p2" }), "");
     assert.equal(await stop({ background_tasks: [{ id: "1" }] }), "");
   });
+  it("notices what a command changed when Claude Code does not say so", async () => {
+    const run = (command, change = () => {}) => { pre("Bash", { command }); change(); post("Bash", { command }, { stdout: "", stderr: "" }); };
+    const write = (name, text = String(Math.random())) => () => fs.writeFileSync(file(name), text);
+    run("ls");
+    assert.equal(await stop(), "");
+    run("npm run gen", write("generated.js"));
+    assert.match(await stop(), /1 file changed\. NOT TESTED[\s\S]*Undo that/);
+    run("npm test");
+    assert.match(await stop(), /1 file changed\. Tried out after the last change: tests/);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    run("npm run gen", write("src/app.js", "two"));
+    assert.match(await stop(), /2 files changed\. NOT TESTED/, "a change after the tests was not tested");
+  });
+  it("does not let a script vouch for the change it made", async () => {
+    pre("Bash", { command: "node gen.js" });
+    fs.rmSync(file("src/app.js"));
+    post("Bash", { command: "node gen.js" }, { stdout: "" });
+    assert.match(await stop(), /1 file changed\. NOT TESTED/);
+  });
   it("does not take other commands for a check", async () => {
     for (const command of ["ls test", "npm install", "git commit -m 'npm test'", "cat jest.config.js", "npm i -D vitest", "python - <<'EOF'\nprint(1)\nEOF", "node -e 'x'", "npm run build-docs", "grep -r pytest .", "node --version", "echo done"]) assert.equal(checkOf("Bash", { command }), null, command);
     for (const command of ["npm t", "npx vitest run", "python -m pytest -q", "npx tsc --noEmit", "cd a && node app.js", "CI=1 npm run test -- --run", "./node_modules/.bin/jest", "node --test", "npm run build 2>&1 | tail", "bash -c \"npm test\"", "curl -s http://localhost:3000"]) assert.ok(checkOf("Bash", { command }), command);

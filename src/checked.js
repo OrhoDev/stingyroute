@@ -1,5 +1,6 @@
 // What was run after the last change of a request, so that the user sees whether a change was tried out. It uses what
 // ran, not what the agent says about it.
+import path from "node:path";
 import { commandParts } from "./explain-first.js";
 
 const FILE_TOOLS = new Set(["Edit", "MultiEdit", "Write", "NotebookEdit"]);
@@ -48,9 +49,23 @@ export function noteCall(entries, { session, prompt, tool, input, response, fail
     if (changed.length || unnamed) next = { ...next, files: [...new Set([...next.files, ...changed])].slice(0, 500), unnamed: next.unnamed || unnamed, check: null };
   }
   const check = checkOf(tool, input);
-  if (check) next = { ...next, check: { kind: check.kind, what: check.what.replace(/\s+/g, " ").trim().slice(0, 60), ok: !failed && !FAILED.test(outputOf(response)) } };
+  if (check) next = { ...next, check: { kind: check.kind, what: check.what.replace(/\s+/g, " ").trim().slice(0, 60), ok: !failed && !FAILED.test(outputOf(response)), at: now } };
   if (next === old) return entries;
   return [...entries.filter((entry) => entry !== old && now - entry.at <= KEEP_MS), { ...next, at: now }].slice(-KEEP);
+}
+
+// Adds what the safety copy shows, for changes that no call named. A file changed after the last check was not checked.
+export function withChanged(entries, { session, prompt }, changed, base = "") {
+  const code = changed.filter(({ name }) => !NO_CODE.test(name));
+  if (!code.length) return entries;
+  const entry = entries.find((item) => item.session === session && item.prompt === prompt) || { session, prompt, files: [], unnamed: false, check: null };
+  const key = (file) => (process.platform === "win32" ? path.resolve(base, file).toLowerCase() : path.resolve(base, file));
+  const known = new Set(entry.files.map(key));
+  const added = code.filter(({ name }) => !known.has(key(name)));
+  // A script that made the change is no proof that the change works.
+  const itself = !known.size && entry.check?.kind === "a run of the code";
+  const check = entry.check && added.length && (itself || added.some(({ at }) => at > entry.check.at)) ? null : entry.check;
+  return [...entries.filter((item) => item !== entry), { ...entry, files: [...entry.files, ...added.map(({ name }) => name)], check }];
 }
 
 const one = (text) => String(text).replace(/[\p{Cc}\p{Cf}]+/gu, " ");

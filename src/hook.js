@@ -10,11 +10,11 @@ import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
 import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
-import { checkedMessage, noteCall } from "./checked.js";
+import { checkedMessage, noteCall, withChanged } from "./checked.js";
 import { findProgram } from "./find-binary.js";
 import { exposedSecret, forAgent, forUser, isEnvFile, secretIn } from "./secret-guard.js";
 import { changedBy, noteNow, nowCards } from "./now.js";
-import { copyBefore, hasCopy } from "./undo.js";
+import { changedSince, copyBefore, hasCopy } from "./undo.js";
 import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, askingNote, beforeCall, canAsk, canChange, holdBack, isUsers, patchFiles, refOf, shellWrites } from "./explain-first.js";
 import { updateNotice } from "./update-check.js";
 import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
@@ -855,8 +855,14 @@ function noteChecked(payload, failed) {
 function checkedNotice(payload) {
   // Work in the background is not over yet, and nobody reads this in a background run.
   if (payload.agent_id || payload.background_tasks?.length || !canAsk(payload)) return "";
-  const entries = readTracking(hookHomeFile(CHECKED_FILE)).entries;
-  const message = checkedMessage(Array.isArray(entries) ? entries : [], requestOf(payload));
+  const saved = readTracking(hookHomeFile(CHECKED_FILE)).entries;
+  let entries = Array.isArray(saved) ? saved : [];
+  try {
+    if (projectOf(payload)) entries = withChanged(entries, requestOf(payload), changedSince(projectOf(payload), requestOf(payload)), projectOf(payload));
+  } catch {
+    // Too large to look through in time: what the calls named still counts.
+  }
+  const message = checkedMessage(entries, requestOf(payload));
   return message && projectOf(payload) && hasCopy(projectOf(payload), requestOf(payload)) ? `${message} To go back, say: "Undo that."` : message;
 }
 

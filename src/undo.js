@@ -261,6 +261,25 @@ export function findProject(cwd) {
   }
 }
 export const hasCopy = (root, { session, prompt }) => readIndex(storeOf(path.resolve(root))).copies.some((copy) => copy.session === session && copy.prompt === prompt);
+// What is different from the copy made before this request: { name, at }, where `at` is 0 for a file that is gone.
+// Claude Code does not always say what a command changed. Only files touched since the copy are read, so it stays quick.
+export function changedSince(root, { session, prompt }) {
+  const folder = path.resolve(root);
+  const store = storeOf(folder);
+  const copy = readIndex(store).copies.find((item) => item.session === session && item.prompt === prompt);
+  const before = copy && readJson(copyFile(store, copy.id), null);
+  if (!before) return [];
+  const { files, skipped } = listFiles(folder, { ...LIMITS, ms: 2000 });
+  const left = new Set([...before.skipped, ...skipped]);
+  const same = (name, stat) => {
+    const [hash, size] = before.files[name];
+    return stat.size === size && (stat.mtimeMs < copy.at - 2000 || hashOf(fs.readFileSync(path.join(folder, name))) === hash);
+  };
+  return [
+    ...[...files].filter(([name, stat]) => !left.has(name) && !(before.files[name] && same(name, stat))).map(([name, stat]) => ({ name, at: stat.mtimeMs })),
+    ...Object.keys(before.files).filter((name) => !files.has(name) && !left.has(name)).map((name) => ({ name, at: 0 })),
+  ];
+}
 export const listCopies = (root) => readIndex(storeOf(root)).copies.slice().reverse();
 
 // What is in the project now. A file is read once, however many copies it is compared with.

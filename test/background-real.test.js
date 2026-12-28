@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "stingyroute.js");
-const PORT = "18996";
+const PORT = "18961";
 
 describe("starting with a real computer", { skip: process.env.GITHUB_ACTIONS !== "true" || process.env.RUNNER_ENVIRONMENT !== "github-hosted" }, () => {
   it("runs in the background, comes back with the system's own start command, and turns off", async (t) => {
