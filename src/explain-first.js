@@ -78,6 +78,30 @@ export function riskOf(command) {
   return found[1];
 }
 
+const UNQUOTED = /^["']|["']$/g;
+
+// Whether a shell command writes to the project. It only has to notice the usual ways, because Claude Code also lists
+// what a command changed after it ran.
+export function shellWrites(command, cwd) {
+  const text = String(command || "");
+  // What a program is given as text is not shell, apart from the file it is sent to.
+  const targets = [];
+  const bare = text
+    .replace(/(<<-?\s*(["']?)(\w+)\2[^\n]*\n)[\s\S]*?\n\s*\3(?=\s|$)/g, "$1")
+    .replace(/(>\s*|\btee\s+(?:-a\s+)?)("[^"\n]+"|'[^'\n]+')/g, (_, __, target) => { targets.push(target); return " "; })
+    .replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, " ");
+  for (const [, target] of bare.matchAll(/(?:^|[^<>&=-])>{1,2}\|?\s*([^\s;&|<>()]+)/g)) targets.push(target);
+  for (const [, target] of bare.matchAll(/\btee\s+(?:-a\s+)?([^\s;&|<>()-][^\s;&|<>()]*)/g)) targets.push(target);
+  const ours = (target) => {
+    const name = target.replace(UNQUOTED, "");
+    return !/^(?:\/dev\/|nul$|\$null$|\/tmp\/|\$TMP|\$env:TEMP)/i.test(name) && !isPrivate(fullPath(name, cwd), cwd);
+  };
+  if (targets.some(ours)) return true;
+  if (/\bsed\s+(?:-\S+\s+)*(?:-\w*i|--in-place)|\bperl\s+-\w*i|\b(?:Set-Content|Add-Content|Out-File|New-Item|Move-Item|Copy-Item|Remove-Item|Rename-Item)\b|\bgit\s+(?:apply|am|mv|rm)\b|(?:^|[;&|]\s*)patch\s/i.test(bare)) return true;
+  if (/(?:^|[;&|\n]\s*)(?:mv|cp|rm|touch)\s/.test(bare)) return !/^\s*rm\s+(?:-\w+\s+)*[^|;&<>\n]+$/.test(text) || !text.trim().split(/\s+/).slice(1).every((part) => part.startsWith("-") || BUILD_FOLDERS.test(part));
+  return /\b(?:writeFile|appendFile|createWriteStream|write_text|write_bytes)|\bopen\([^)\n]*,\s*["'][wax]/.test(text);
+}
+
 function popup(input, cwd) {
   const files = texts(input.files);
   const lines = [`Claude wants to: ${plain(input.title, 120)}`, "", ...texts(input.changes).slice(0, 5).map((item) => `  - ${plain(item)}`)];
@@ -93,18 +117,28 @@ const ask = (reason) => ({ decision: "ask", reason });
 const HOW = `Call the StingyRoute tool ${EXPLAIN_TOOL} first (load it with ToolSearch if you do not have it): a title, the changes in plain words for someone who does not read code, and every file you expect to touch. Then make the change. The user turned this on, so do not work around it with a shell command.`;
 
 // Judges one tool call before it runs. Returns { entries, verdict }, where verdict is null when nothing is to be asked.
-export function beforeCall(entries, { session, prompt, tool, input, cwd, now }) {
+export function beforeCall(all, { session, prompt, tool, input, cwd, now }) {
+  // An agreement noted without its request belongs to the request in which the next call comes.
+  const entries = all.map((entry) => (entry.session === session && entry.prompt === null ? { ...entry, prompt } : entry));
   const old = entries.find((entry) => entry.session === session) || { session, files: [], refused: 0 };
   const kept = entries.filter((entry) => entry.session !== session && now - Number(entry.at || 0) <= KEEP_MS);
   const save = (change, verdict) => ({ entries: [...kept, { ...old, ...change, at: now }].slice(-KEEP_MAX), verdict });
   const pass = { entries, verdict: null };
+  const unexplained = (what, detail) => {
+    const refused = old.refusedFor === prompt ? old.refused : 0;
+    if (refused < REFUSALS) return save({ refused: refused + 1, refusedFor: prompt }, deny(`StingyRoute: the user wants to know what will change before you change files. ${HOW}`));
+    return { entries, verdict: ask(`Claude did not explain this change.\n\n${what}: ${plain(detail, 300)}`) };
+  };
   if (isExplain(tool)) {
     if (typeof input?.title !== "string" || !input.title.trim() || !texts(input.changes).length || !texts(input.files).length) return { entries, verdict: deny(`StingyRoute: ${EXPLAIN_TOOL} needs a title, at least one change and at least one file.`) };
     return { entries, verdict: ask(popup(input, cwd)) };
   }
   if (SHELL_TOOLS.has(tool)) {
     const risk = riskOf(input?.command);
-    return risk ? { entries, verdict: ask(`Hard to undo: this command ${risk}.\n\n${plain(input.command, 300)}`) } : pass;
+    if (risk) return { entries, verdict: ask(`Hard to undo: this command ${risk}.\n\n${plain(input.command, 300)}`) };
+    const agreed = old.title && (old.prompt === prompt || now - old.at <= FOLLOW_UP_MS);
+    if (agreed || !shellWrites(input?.command, cwd)) return pass;
+    return unexplained("It wants to run a command that changes files", input.command);
   }
   const target = input?.file_path || input?.notebook_path;
   if (!FILE_TOOLS.has(tool) || typeof target !== "string") return pass;
@@ -115,9 +149,7 @@ export function beforeCall(entries, { session, prompt, tool, input, cwd, now }) 
   if (old.title && sameRequest) {
     return { entries, verdict: ask(`This was not in Claude's explanation.\n\nClaude said: ${old.title}\nNow it also wants to change: ${shown(target, cwd)}`) };
   }
-  const refused = old.refusedFor === prompt ? old.refused : 0;
-  if (refused < REFUSALS) return save({ refused: refused + 1, refusedFor: prompt }, deny(`StingyRoute: the user wants to know what will change before you change files. ${HOW}`));
-  return { entries, verdict: ask(`Claude did not explain this change.\n\nIt wants to change: ${shown(target, cwd)}`) };
+  return unexplained("It wants to change", shown(target, cwd));
 }
 
 // Notes a call that ran, which means that the user said yes. Returns { entries, message }.

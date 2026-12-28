@@ -9,7 +9,7 @@ import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
 import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
-import { afterCall, beforeCall, canAsk } from "./explain-first.js";
+import { EXPLAIN_TOOL, afterCall, beforeCall, canAsk } from "./explain-first.js";
 import { updateNotice } from "./update-check.js";
 import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
 
@@ -720,6 +720,11 @@ function explainPopup(payload, { name, input }) {
     return judged.entries;
   });
   return verdict && { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: verdict.decision, permissionDecisionReason: verdict.reason } };
+}
+
+// The user agreed in the plugin's own question, which does not know the id of the request.
+export function noteAgreed({ session, cwd, input }) {
+  updateStore(EXPLAIN_FILE, (entries) => afterCall(entries, { session: String(session || ""), prompt: null, tool: EXPLAIN_TOOL, input, cwd, now: Date.now() }).entries);
 }
 
 function noteExplained(payload) {

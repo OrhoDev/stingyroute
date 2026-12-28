@@ -1,5 +1,5 @@
 {
-  "modules": ["./limits.js"],
+  "modules": ["./module.js"],
   "hooks": {
     "PostToolUse": [
       {

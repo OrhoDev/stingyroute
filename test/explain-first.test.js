@@ -1,13 +1,15 @@
 // "Explain first": the popup before a change, and what happens when Claude leaves what it explained.
 import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterCall, beforeCall, canAsk, riskOf } from "../src/explain-first.js";
+import { afterCall, beforeCall, canAsk, riskOf, shellWrites } from "../src/explain-first.js";
 import { answerHook } from "../src/hook.js";
 import { handleMcpMessage } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/config.js";
+import { register } from "../hooks/module.js";
 
 const CWD = path.resolve("/work/shop");
 const NAME = "mcp__plugin_stingyroute_stingyroute__explain_change";
@@ -66,6 +68,14 @@ describe("explain first", () => {
     assert.equal(edit("src/booking.js", { prompt: "p3" }).decision, "deny");
   });
 
+  it("ties an agreement from the plugin's own question to the request that follows", () => {
+    const about = { session: "s", cwd: CWD, now: 5 };
+    const { entries } = afterCall([], { ...about, prompt: null, tool: "explain_change", input: EXPLAINED });
+    const other = beforeCall(entries, { ...about, prompt: "p1", tool: "Edit", input: { file_path: path.join(CWD, "x.js") } });
+    assert.equal(other.verdict.decision, "ask");
+    assert.equal(beforeCall(other.entries, { ...about, prompt: "p2", tool: "Edit", input: { file_path: path.join(CWD, "x.js") } }).verdict.decision, "deny");
+  });
+
   it("never gets stuck when Claude does not explain", () => {
     const { edit } = session();
     assert.deepEqual([1, 2, 3].map(() => edit("a.js").decision), ["deny", "deny", "ask"]);
@@ -96,6 +106,16 @@ describe("explain first", () => {
     const files = (...names) => ({ response: { bashEditDiff: { changedFiles: names.map((name) => path.join(CWD, name)) } } });
     assert.equal(call("Bash", { command: "node fix.js" }, files("src/booking.js", "test/a.js")), null);
     assert.match(call("Bash", { command: "node fix.js" }, files("src/booking.js", "db/seed.sql")).message, /not in Claude's explanation: db\/seed\.sql$/);
+  });
+
+  it("wants an explanation before a command writes files too", () => {
+    const { call } = session();
+    const heredoc = { command: "cat > src/booking.js <<'EOF'\nconst a = 1;\nEOF\nnode src/booking.js" };
+    assert.equal(call("Bash", heredoc).decision, "deny");
+    call(NAME, EXPLAINED);
+    assert.equal(call("Bash", heredoc), null);
+    for (const command of [heredoc.command, "echo hi >> a.txt", "echo hi > \"my file.txt\"", "cat x | tee out.txt", "sed -i 's/a/b/' a.js", "sed -E -i.bak s/a/b/ a.js", "Set-Content a.txt hi", "node -e 'fs.writeFileSync(\"a\", \"b\")'", "python -c \"open('a','w').write('x')\"", "git apply fix.patch", "cd src && mv a.js b.js", "rm a.js"]) assert.equal(shellWrites(command, CWD), true, command);
+    for (const command of ["npm test 2>&1 | tail -5", "npm test > /dev/null 2>&1", "grep -rn 'a => b' src", "node -e 'if (1 > 0) console.log(1)'", "git log --format='%h -> %s'", "ls 2>/dev/null", "node build.js > /tmp/out.txt", "sed -n 1,5p a.js", "rm -rf node_modules dist", "cat <<EOF\na > b\nEOF", "git status", ""]) assert.equal(shellWrites(command, CWD), false, command);
   });
 
   it("asks before commands that are hard to undo", () => {
@@ -133,6 +153,33 @@ describe("explain first in the plugin", () => {
     await hook("post-tool", NAME, EXPLAINED);
     assert.equal(await hook("pre-tool", "Edit", edit), undefined);
     assert.equal((await hook("pre-tool", "Write", { file_path: path.join(CWD, "x.js"), content: "" })).permissionDecision, "ask");
+  });
+
+  it("asks in a window of its own, and only a yes opens the files", async () => {
+    let onCall;
+    register((event, hook) => { if (event === "tool.call") onCall = hook; });
+    const asked = [];
+    const answer = (reply, e = { tool: NAME, ...EXPLAINED }) => onCall({
+      plugin: { root: path.resolve(import.meta.dirname ?? ".", "..") },
+      session: { id: async () => "s", cwd: async () => CWD },
+      ui: { ask: async (question, options) => { asked.push([question, options.options]); if (reply instanceof Error) throw reply; return reply; } },
+      process: { run: async (argv, { stdin }) => assert.equal(spawnSync(process.execPath, argv.slice(1), { input: stdin, env: process.env }).status, 0) },
+    }, e, async () => "next");
+    const edit = () => hook("pre-tool", "Edit", { file_path: path.join(CWD, "src/booking.js"), old_string: "a", new_string: "b" });
+    assert.match((await answer("Stop")).deny, /said no/);
+    assert.match((await answer("Explain more")).deny, /in more detail/);
+    assert.match((await answer("Only for members")).deny, /They answered: Only for members/);
+    assert.match((await answer(new Error("dismissed"))).deny, /without agreeing/);
+    assert.equal((await edit()).permissionDecision, "deny");
+    assert.match((await answer("Go ahead")).result, /agreed/);
+    assert.equal(await edit(), undefined);
+    assert.equal((await hook("pre-tool", "Write", { file_path: path.join(CWD, "x.js"), content: "" })).permissionDecision, "ask");
+    assert.deepEqual(asked[0][1], ["Go ahead", "Explain more", "Stop"]);
+    assert.match(asked[0][0], /^Customers can cancel a booking\n\n• A cancel button appears\.[\s\S]*Could also affect: Confirmation emails\nFiles \(2\): src\/booking\.js, test\/\nUndo: easy\n\nShould I go ahead\?$/);
+    const count = asked.length;
+    assert.equal(await answer("Go ahead", { tool: "Bash", command: "ls" }), "next");
+    assert.equal(await answer("Go ahead", { tool: NAME, title: "x" }), "next");
+    assert.equal(asked.length, count);
   });
 
   it("does nothing while it is off", async () => {
