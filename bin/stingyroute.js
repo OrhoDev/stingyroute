@@ -52,6 +52,10 @@ function parseArgs(argv) {
     else if (token.startsWith("--host=")) args.host = token.slice(7);
     else if (token === "--total") args.total = argv[++i] ?? "";
     else if (token.startsWith("--total=")) args.total = token.slice(8);
+    else if (token === "--subagents") args.subagents = argv[++i] ?? "";
+    else if (token.startsWith("--subagents=")) args.subagents = token.slice(12);
+    else if (token === "--subagent-calls") args.subagentCalls = argv[++i] ?? "";
+    else if (token.startsWith("--subagent-calls=")) args.subagentCalls = token.slice(17);
     else if (token === "--test-alert") args.testAlert = true;
     else if (token === "--search") args.search = argv[++i];
     else if (token.startsWith("--search=")) args.search = token.slice(9);
@@ -107,6 +111,8 @@ Usage (bring your own API keys):
   stingyroute [--port 8787] [--local] codex [args...]
   stingyroute budget [<agent> <dollars>]    Show today's spend, or give one agent its own daily limit.
                                             Also: +<dollars>, pause, resume, off, --total <dollars>, --test-alert
+  stingyroute budget --subagent-calls 60    Stop each Claude Code subagent after 60 tool calls (subscriptions too).
+                                            --subagents 0.50 limits its spend with API keys
   stingyroute stats
   stingyroute [--port 8787] receipt         Screenshot-friendly spend receipt from the running proxy
   stingyroute [--port 8787] doctor

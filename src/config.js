@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isOpenRouterUrl } from "./adapters/http.js";
 import { DEFAULT_AGENT_BUDGETS, mergeAgentBudgets, normalizeAgentBudgets } from "./agent-budget-config.js";
+import { DEFAULT_SUBAGENT_LIMITS, mergeSubagentLimits, normalizeSubagentLimits } from "./subagent-limits.js";
 import { DEFAULT_AGENT_GUARD, normalizeAgentGuard } from "./agent-guard.js";
 import { DEFAULT_COMPUTER_USE, normalizeComputerUse } from "./computer-use-config.js";
 import { DEFAULT_WAKE_IDLE_MINUTES, normalizeRuntimes } from "./wake.js";
@@ -225,6 +226,7 @@ export const DEFAULT_SETTINGS = {
   cacheBoosters: DEFAULT_CACHE_BOOSTERS,
   agentGuard: DEFAULT_AGENT_GUARD,
   agentBudgets: DEFAULT_AGENT_BUDGETS,
+  subagentLimits: DEFAULT_SUBAGENT_LIMITS,
   runtimes: Object.freeze({ wakeIdleMinutes: DEFAULT_WAKE_IDLE_MINUTES }),
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
@@ -702,6 +704,7 @@ export function validateConfig(raw) {
   settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
   settings.agentGuard = normalizeAgentGuard(settings.agentGuard);
   settings.agentBudgets = normalizeAgentBudgets(settings.agentBudgets);
+  settings.subagentLimits = normalizeSubagentLimits(settings.subagentLimits);
   settings.runtimes = normalizeRuntimes(settings.runtimes);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
@@ -1028,6 +1031,7 @@ export function mergeEditableConfig(live, payload) {
     ...plainObject(payload.settings?.agentGuard, "settings.agentGuard"),
   });
   settings.agentBudgets = mergeAgentBudgets(live.settings?.agentBudgets, payload.settings?.agentBudgets);
+  settings.subagentLimits = mergeSubagentLimits(live.settings?.subagentLimits, payload.settings?.subagentLimits);
   settings.runtimes = normalizeRuntimes({
     ...live.settings?.runtimes,
     ...plainObject(payload.settings?.runtimes, "settings.runtimes"),

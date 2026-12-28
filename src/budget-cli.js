@@ -4,6 +4,7 @@ import { budgetOverview, parseWebhook, sendAlert } from "./agent-budgets.js";
 import { loadConfig, saveLiveConfig } from "./config.js";
 import { SELF } from "./setup-cli.js";
 import { loadState } from "./state.js";
+import { mergeSubagentLimits, validSubagentType } from "./subagent-limits.js";
 
 export const BUDGET_USAGE = `Usage:
   ${SELF} budget                       Show today's spend and limits
@@ -12,6 +13,11 @@ export const BUDGET_USAGE = `Usage:
   ${SELF} budget <agent> pause|resume  Refuse, or allow again, everything the agent sends
   ${SELF} budget <agent> off           Remove the agent's own limit
   ${SELF} budget --total <dollars|off> Daily limit for all agents together
+  ${SELF} budget --subagents <dollars|off>
+                                       Most that each subagent may spend (API keys)
+  ${SELF} budget --subagent-calls <number|off>
+                                       Most tool calls for each Claude Code subagent (subscriptions too)
+                                       For one type: --subagents Explore=0.25, --subagent-calls Explore=30
   ${SELF} budget --test-alert          Send a test message to STINGYROUTE_ALERT_WEBHOOK`;
 
 const usd = (value) => `$${Number(value || 0).toFixed(2)}`;
@@ -20,6 +26,41 @@ function dollars(text) {
   const match = /^\$?(\d+(?:\.\d+)?)$/.exec(String(text));
   if (!match) throw new Error(`"${text}" is not an amount in dollars, such as 2 or 0.50\n\n${BUDGET_USAGE}`);
   return Number(match[1]);
+}
+
+// "60", "off", "Explore=30" or "Explore=off" as an edit of one field.
+function subagentField(text, field, read) {
+  const at = String(text).lastIndexOf("=");
+  const type = at < 0 ? "" : String(text).slice(0, at).trim();
+  const amount = String(text).slice(at + 1).trim();
+  if (at >= 0 && !validSubagentType(type)) throw new Error(`"${type}" is not a valid subagent type\n\n${BUDGET_USAGE}`);
+  const edit = { [field]: amount === "off" ? null : read(amount) };
+  return type ? { types: { [type]: edit } } : edit;
+}
+
+function callCount(text) {
+  if (!/^[1-9]\d{0,4}$/.test(text)) throw new Error(`"${text}" is not a number of tool calls, such as 60\n\n${BUDGET_USAGE}`);
+  return Number(text);
+}
+
+// The change to settings.subagentLimits that --subagents and --subagent-calls ask for, or null.
+export function subagentEdit(args) {
+  if (args.subagents === undefined && args.subagentCalls === undefined) return null;
+  if (args._[1] || args.total !== undefined) throw new Error(`Set subagent limits in a command of their own\n\n${BUDGET_USAGE}`);
+  const spend = args.subagents === undefined ? {} : subagentField(args.subagents, "maxUsd", dollars);
+  const calls = args.subagentCalls === undefined ? {} : subagentField(args.subagentCalls, "maxToolCalls", callCount);
+  const types = { ...spend.types };
+  for (const [type, entry] of Object.entries(calls.types || {})) types[type] = { ...types[type], ...entry };
+  return { ...spend, ...calls, types };
+}
+
+function printSubagents(limits) {
+  const rows = [["each subagent", limits], ...Object.entries(limits?.types || {})].filter(([, row]) => row?.maxUsd != null || row?.maxToolCalls != null);
+  if (!rows.length) return;
+  console.log("\nSubagent limits");
+  for (const [name, row] of rows) {
+    console.log(`  ${name.padEnd(26)} ${[row.maxUsd == null ? "" : `${usd(row.maxUsd)} with API keys`, row.maxToolCalls == null ? "" : `${row.maxToolCalls} tool calls in Claude Code`].filter(Boolean).join(", ")}`);
+  }
 }
 
 // The edit one command makes, given the settings it applies to.
@@ -81,6 +122,17 @@ export async function runBudgetCli(args) {
   const live = await running(config, "/api/config");
   if (live && !live.settings?.agentBudgets) throw new Error(`The program on port ${config.runtime.port} is not a StingyRoute proxy with agent budgets. Restart the proxy with this version, or pass its --port.`);
   const settings = (live || config).settings;
+  const limits = subagentEdit(args);
+  if (limits) {
+    if (live && !settings.subagentLimits) throw new Error(`The proxy on port ${config.runtime.port} is an older version without subagent limits. Restart it with this version, then run this again.`);
+    const merged = mergeSubagentLimits(settings.subagentLimits, limits);
+    if (live) await running(config, "/api/config", { settings: { subagentLimits: limits } });
+    else saveLiveConfig(config, { settings: { subagentLimits: limits } });
+    console.log("Saved. It applies from the next tool call or request.");
+    printSubagents(merged);
+    if (args.subagentCalls !== undefined && !/off$/.test(args.subagentCalls)) console.log(`\nThe tool call limit needs the Claude Code plugin of this version. To install or update it: ${SELF} setup`);
+    return;
+  }
   const edit = budgetEdit(args, settings.agentBudgets);
   if (edit) {
     // Checked here first, so a mistake reads the same with and without a running proxy.
@@ -90,6 +142,7 @@ export async function runBudgetCli(args) {
   }
   const overview = live ? (await running(config, "/health")).agentBudgets : budgetOverview(loadState(), config);
   print(overview);
+  if (!edit) printSubagents(settings.subagentLimits);
   const agent = args._[1];
   if (edit?.agents?.[agent]?.dailyUsd != null) {
     console.log(`\nPoint the agent at http://127.0.0.1:${config.runtime.port}/a/${agent} (add /v1 for OpenAI-style clients), or send the header X-Stingy-Agent: ${agent}`);

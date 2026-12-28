@@ -181,6 +181,21 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - `/health` and `/api/stats` add `agentBudgets`: agents, shared spend per profile, and the total.
 - Alerts go to `STINGYROUTE_ALERT_WEBHOOK`: https, or http on this computer. Redirects are refused. Each limit warns once and stops once a day, tracked in `state.json`.
 
+### Subagent limits (`settings.subagentLimits`, `src/subagent-limits.js`)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `maxUsd` | `null` | Paid API spend allowed to each subagent. `null` is off. |
+| `maxToolCalls` | `null` | Tool calls allowed to each Claude Code subagent. `null` is off. |
+| `types.<name>` | none | `maxUsd` and `maxToolCalls` for one subagent type, in any capitals. A field left out uses the general one. |
+
+- `maxUsd` applies in the proxy to every lane of a session except `main` (see Agent guard for lanes), and stops with kind `subagent_budget`. The type is `x-claude-code-agent-type`, `x-openai-subagent` or `x-stingyroute-role`.
+- `maxToolCalls` applies in the Claude Code hooks, by `agent_id`. In-process teammates have one too and are counted. `SubagentStop` resets the count, and so do 30 minutes without a call.
+- `SubagentHandback`, `StructuredOutput`, `SendMessage` and `ReportFindings` are never counted or refused.
+- From 10 calls up, a note is added when a fifth is left. The fourth refused call also returns `continue: false`, which ends that subagent only.
+- Counts are in `hook-subagents.json` (200 entries, one day). `/api/stats` reports `subagentLimits.limits` and `subagentLimits.stops`.
+- `POST /api/config` merges `types` by name. `null` removes one.
+
 ### Agent guard (`settings.agentGuard`, `src/agent-guard.js`)
 
 | Setting | Default | Effect |

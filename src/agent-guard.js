@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import { redactLogText } from "./redact.js";
 import { runtimeIdentity, runtimeLane, stingyrouteLane } from "./runtimes.js";
 import { shapeStop, writeStop } from "./stop-shape.js";
+import { subagentLimit } from "./subagent-limits.js";
 
 export const DEFAULT_AGENT_GUARD = Object.freeze({
   // Paid API spend in USD. null is off.
@@ -109,7 +110,9 @@ export function laneFor(headers, body) {
   const session = identity.session.slice(0, 200);
   const agent = identity.agent.slice(0, 200);
   const sessionKey = JSON.stringify([identity.client, session]);
-  return { client: identity.client, session, agent, sessionKey, key: JSON.stringify([identity.client, session, agent]) };
+  // Claude Code names the type only with CLAUDE_CODE_GATEWAY_HINT_HEADERS=1.
+  const type = agent === "main" ? "" : header(headers, "x-claude-code-agent-type") || header(headers, "x-openai-subagent") || header(headers, "x-stingyroute-role");
+  return { client: identity.client, session, agent, type: type.slice(0, 80), sessionKey, key: JSON.stringify([identity.client, session, agent]) };
 }
 
 // A lane for a client that names no session, keyed by an id the caller derives from the conversation.
@@ -145,6 +148,13 @@ function budgetStop(lane, config, state, session) {
     return {
       kind: "session_budget",
       message: `StingyRoute stopped this session: it reached its spend cap of ${usd(config.sessionBudgetUsd)} (spent ${usd(session.spentUsd)}). Raise settings.agentGuard.sessionBudgetUsd or start a new session.`,
+    };
+  }
+  const subagentUsd = lane.agent === "main" ? null : subagentLimit(config.subagentLimits, lane.type, "maxUsd");
+  if (subagentUsd != null && state.spentUsd >= subagentUsd) {
+    return {
+      kind: "subagent_budget",
+      message: `StingyRoute stopped this subagent: it reached its spend cap of ${usd(subagentUsd)} (spent ${usd(state.spentUsd)}). Other agents are not affected. Raise it with "stingyroute budget --subagents <dollars>" or on the dashboard.`,
     };
   }
   if (config.agentBudgetUsd != null && state.spentUsd >= config.agentBudgetUsd) {
@@ -237,7 +247,7 @@ function breakerStop(state, config, body, now) {
 export function admitAgent(lane, { body, settings, res, paid = false, classifier = false, now = Date.now() }) {
   const store = context.getStore();
   if (!lane) return null;
-  const config = { ...DEFAULT_AGENT_GUARD, ...settings?.agentGuard };
+  const config = { ...DEFAULT_AGENT_GUARD, ...settings?.agentGuard, subagentLimits: settings?.subagentLimits };
   const state = laneState(lane);
   const session = sessionState(lane);
   state.session = session;
@@ -263,7 +273,7 @@ export function admitAgent(lane, { body, settings, res, paid = false, classifier
 // Whether the lane has used up a spend cap, for paths that have somewhere free to go instead.
 export function overAgentBudget(lane, settings) {
   if (!lane) return false;
-  const config = { ...DEFAULT_AGENT_GUARD, ...settings?.agentGuard };
+  const config = { ...DEFAULT_AGENT_GUARD, ...settings?.agentGuard, subagentLimits: settings?.subagentLimits };
   return Boolean(budgetStop(lane, config, laneState(lane), sessionState(lane)));
 }
 

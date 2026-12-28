@@ -18,7 +18,7 @@ import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthro
 import { CODEX_WAIT_TOOLS, responsesRequestToChat, responsesToolMap, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
-import { handleHookEvent, readHookState } from "./hook.js";
+import { handleHookEvent, readHookState, subagentStops } from "./hook.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { laneKey, noteStall } from "./affinity.js";
 import { confirmedLoop, claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
@@ -335,6 +335,7 @@ function healthPayload(config, keepWarm) {
   snap.todaySavings = savingsSummary(snap.todayTotals, config.runtime);
   snap.claudeRateLimit = config.runtime.claudeRateLimit || null;
   snap.agentGuard = agentGuardSnapshot();
+  snap.subagentLimits = { limits: config.settings?.subagentLimits || null, stops: subagentStops() };
   snap.scheduledWakes = wakeSnapshot();
   snap.keepWarm = keepWarm.stats();
   const warmth = new Map(snap.keepWarm.sessions.map((row) => [`${row.session}|${row.agentId}`, row]));

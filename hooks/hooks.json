@@ -43,6 +43,20 @@
           }
         ]
       }
+    ],
+    "SubagentStop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/src/hook-entry.js",
+              "subagent-stop"
+            ]
+          }
+        ]
+      }
     ]
   }
 }

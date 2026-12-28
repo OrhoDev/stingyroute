@@ -187,6 +187,21 @@ describe("agent guard", () => {
     assert.deepEqual([stop.kind, stop.agent, stop.active, stop.count], ["agent_budget", "a", true, 1]);
   });
 
+  it("limits what each subagent may spend, by type when it is known, and never the main agent", async () => {
+    await start({ settings: { subagentLimits: { maxUsd: 1.5, types: { Explore: { maxUsd: 0.5 } } } } });
+    const explore = () => request({ headers: claude("s1", "x", { "x-claude-code-agent-type": "Explore" }), body: { ...turn(), model: "auto" } });
+    for (let i = 0; i < 4; i += 1) assert.equal((await api("s1")).status, 200);
+    assert.equal((await explore()).status, 200);
+    assertStop(await explore(), /this subagent.*\$0\.50/);
+    assert.equal((await api("s1", "a")).status, 200);
+    assert.equal((await api("s1", "a")).status, 200);
+    assertStop(await api("s1", "a"), /this subagent.*\$1\.50/);
+    assert.equal((await api("s1", "b")).status, 200);
+    const { agentGuard, subagentLimits } = await health();
+    assert.deepEqual(agentGuard.stops.map((stop) => [stop.kind, stop.agent]), [["subagent_budget", "a"], ["subagent_budget", "x"]]);
+    assert.equal(subagentLimits.limits.maxUsd, 1.5);
+  });
+
   it("stops every agent of a session that reached its spend cap, and no other session", async () => {
     await start({ settings: { agentGuard: { sessionBudgetUsd: 1.5 } } });
     await api("s1", "a");
