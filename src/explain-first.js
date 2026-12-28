@@ -64,15 +64,49 @@ const RISKY = [
   [/\brm\s+(?:-\S+\s+)*-\w*[rR]|\bRemove-Item\b(?=[^|;&\n]*\s-r)|\brmdir\s+\/s|\bfind\b[^|;&\n]*\s-delete\b/i, "deletes a folder and everything in it"],
   [/\bgit\s+(?:-\S+\s+)*(?:reset\s+--hard|clean\s+-\w*f|checkout\s+(?:--\s+)?\.(?:\s|$)|restore\s+\.(?:\s|$))/, "throws away changes that are not saved in git"],
   [/\bgit\s+push\b[^|;&\n]*(?:\s--force(?!-with-lease)|\s-f\b)/, "overwrites history on the server"],
-  [/\b(?:DROP|TRUNCATE)\s+(?:TABLE|DATABASE|SCHEMA)\b|\bDELETE\s+FROM\s+[\w."`]+\s*(?:;|["']|$)/i, "deletes data from a database"],
+  [/\b(?:DROP|TRUNCATE)\s+(?:TABLE|DATABASE|SCHEMA)\b|\bALTER\s+TABLE\b[^;]*\bDROP\s+COLUMN\b|\bDELETE\s+FROM\s+[\w."`]+\s*(?:;|["']|$)|\.dropDatabase\(|\.deleteMany\(\s*(?:\{\s*\})?\s*\)/i, "deletes data from a database"],
   [/\b(?:npm|pnpm|yarn)\s+publish\b(?![^|;&\n]*--dry-run)/, "publishes a package for everyone"],
 ];
+const EMPTIES = "wipes a database, so everything stored in it is lost";
+const REMOVES = "deletes something from your online services";
+const LIVE = "puts a new version online, where everyone can see it";
+// The same for tools that are run by name. These are looked for in each part of a command, outside quoted text.
+const RISKY_TOOLS = [
+  [/\b(?:migrate:(?:fresh|reset|refresh)|db:(?:wipe|drop|reset|purge|schema:load)|db:migrate:undo:all|schema:drop|doctrine:(?:database|schema):drop|pg:reset)\b/, EMPTIES],
+  [/\bprisma\s+(?:migrate\s+reset|db\s+push\b.*--(?:accept-data-loss|force-reset))|\bsupabase\s+db\s+reset|\bdrizzle-kit\s+push\b.*--force|\bknex\s+migrate:rollback\b.*--all|\balembic\s+downgrade\s+base|\bflyway\b.*\sclean\b|\bwp\s+db\s+(?:reset|drop)/, EMPTIES],
+  [/\bmanage\.py\s+(?:flush|reset_db)|(?:^|\s)dropdb\s|\bredis-cli\b.*\bflush(?:all|db)\b/i, EMPTIES],
+  [/\b(?:docker|podman)(?:-compose|\s+compose)\b.*\sdown\b.*\s(?:-\w*v\w*|--volumes)\b|\b(?:docker|podman)\s+volume\s+(?:rm|prune)|\b(?:docker|podman)\s+system\s+prune\b.*--volumes/, "deletes stored data of your containers, often including databases"],
+  [/\b(?:terraform|tofu|pulumi|cdk|sst|serverless)\s+(?:destroy|remove)\b|\bterraform\b.*\s-destroy\b|\bpulumi\s+down\b/, "deletes your online servers and databases"],
+  [/\baws\s+s3\s+(?:rm\b.*--recursive|rb\b)|\baws\s+[\w-]+\s+(?:delete|terminate)-|\bgsutil\b.*\s(?:rm|rb)\b|\b(?:gcloud|az|doctl|neonctl|neon|kubectl|railway|supabase|planetscale|pscale|turso)\b.*\s(?:delete|destroy|down)\b|\b(?:fly|flyctl|heroku)\b.*(?:\s|:)destroy\b|\b(?:vercel|netlify)\b.*(?:\s(?:rm|remove)\b|sites:delete)|\bwrangler\b.*\s(?:delete|drop)\b/, REMOVES],
+  [/\bgh\s+(?:repo|release|secret)\s+delete\b/, "deletes something from GitHub"],
+  [/\bgh\s+repo\s+(?:create\b.*--public|edit\b.*--visibility[\s=]+public)\b/, "makes your code public"],
+  [/\bgit\s+(?:stash\s+(?:drop|clear)|branch\b.*\s-D\b)/, "throws away changes that are saved only on this computer"],
+  [/\bvercel\b.*\s--prod\b|\bnetlify\s+deploy\b.*\s(?:--prod|-p)\b|\bfirebase\s+deploy\b|\b(?:fly|flyctl|wrangler|sst)\s+deploy\b|\brailway\s+up\b|\bgcloud\s+(?:app|run|functions)\s+deploy\b|\bgit\s+push\s+(?:heroku|production|dokku)\b|\beas\s+submit\b/, LIVE],
+  [/\bcargo\s+publish\b|\btwine\s+upload\b|\bgem\s+push\b/, "publishes a package for everyone"],
+  [/\bdel\s+(?:\/\w\s+)*\/s\b|\brd\s+(?:\/\w\s+)*\/s\b/i, "deletes a folder and everything in it"],
+  [/\bmkfs\b|\bdd\b.*\sof=\/dev\/|\bdiskutil\s+erase/i, "erases a disk"],
+];
+// A shell inside the command runs its quoted text, so that text counts there.
+const RUNS_TEXT = /\b(?:bash|sh|zsh|pwsh|powershell|cmd|ssh|eval)(?:\.exe)?\s/i;
+const TRIAL = /\s(?:--dry-run|--help|-h|--noop|--what-if)\b/;
+function toolRisk(text) {
+  const bare = RUNS_TEXT.test(text) ? text.replace(/["']/g, " ") : text
+    .replace(/(<<-?\s*(["']?)(\w+)\2[^\n]*\n)[\s\S]*?\n\s*\3(?=\s|$)/g, "$1")
+    .replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, " ");
+  for (const part of bare.replace(/\\\r?\n/g, " ").split(/[;&|\n]+/)) {
+    // Looking for a word or printing it does nothing.
+    if (TRIAL.test(part) || /^\s*(?:grep|rg|echo|printf|cat|man|which|git\s+(?:commit|log|grep|show|diff))\s/.test(part)) continue;
+    const found = RISKY_TOOLS.find(([pattern]) => pattern.test(part));
+    if (found) return found[1];
+  }
+  return "";
+}
 const BUILD_FOLDERS = /^(?:\.\/)?(?:[\w.-]+\/)*(?:node_modules|dist|build|coverage|\.next|\.cache|__pycache__)\/?$/;
 
 export function riskOf(command) {
   const text = String(command || "");
   const found = RISKY.find(([pattern]) => pattern.test(text));
-  if (!found) return "";
+  if (!found) return toolRisk(text);
   // Clearing what a build made is everyday work.
   const only = /^\s*rm\s+((?:-\w+\s+)+)([^|;&<>$`\n]+)$/.exec(text);
   if (only && only[2].trim().split(/\s+/).every((target) => BUILD_FOLDERS.test(target))) return "";
