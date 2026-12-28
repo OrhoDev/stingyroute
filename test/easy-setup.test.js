@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
-import { PROVIDER_KEY_NAMES } from "../src/config.js";
+import { PROVIDER_KEY_NAMES, loadConfig } from "../src/config.js";
 import { easySetup } from "../src/easy-setup.js";
 
 const BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "bin", "stingyroute.js");
@@ -63,10 +63,10 @@ afterEach(() => {
 });
 
 describe("easy setup", () => {
-  it("finds Claude Code, asks once and says what to do next", async () => {
+  it("finds Claude Code, asks before it changes anything and says what to do next", async () => {
     add("claude");
     assert.equal(await setup(true), true);
-    assert.equal(asked.length, 1);
+    assert.equal(asked.length, 2);
     assert.equal(changes().length, 1);
     assert.match(said(), /Restart Claude/);
     assert.match(said(), /echo same three times/);
@@ -85,7 +85,7 @@ describe("easy setup", () => {
   it("sets up Claude Code and a ChatGPT login together", async () => {
     add("claude", "codex");
     assert.equal(await setup(true, { FAKE_LOGIN: "Logged in using ChatGPT" }), true);
-    assert.equal(asked.length, 1);
+    assert.equal(asked.length, 2);
     const config = JSON.parse(fs.readFileSync(path.join(env.STINGYROUTE_HOME, "providers.json"), "utf8"));
     assert.equal(config.settings.subscriptionPassthrough.codex, true);
     assert.notEqual(config.settings.subscriptionPassthrough.claude, true, "a Claude login never goes through the proxy");
@@ -102,6 +102,33 @@ describe("easy setup", () => {
     assert.match(said(), /already set up/);
     await setup(true, { ...extra, FAKE_PLUGINS: JSON.stringify([{ id: "stingyroute@stingyroute", version: "1.0.0", enabled: true }]) });
     assert.equal(changes().length, before + 1, "an older plugin is updated");
+  });
+
+  it("asks once whether Claude should explain changes first, and keeps the answer", async () => {
+    add("claude");
+    const saved = () => JSON.parse(fs.readFileSync(path.join(env.STINGYROUTE_HOME, "providers.json"), "utf8")).settings.explainFirst;
+    const current = { FAKE_PLUGINS: JSON.stringify([{ id: "stingyroute@stingyroute", version: VERSION, enabled: true }]) };
+    const explain = (question) => /plain words/.test(question);
+    assert.equal(await setup((question) => !explain(question)), true, "a no to this does not undo the rest");
+    assert.equal(asked.filter(explain).length, 1);
+    assert.equal(saved(), false);
+    assert.doesNotMatch(said(), /explain o(n|ff)/);
+    await setup(true, current);
+    assert.equal(asked.filter(explain).length, 1, "a no is not asked again");
+
+    fs.rmSync(path.join(env.STINGYROUTE_HOME, "providers.json"));
+    await setup(true, current);
+    assert.equal(asked.filter(explain).length, 2, "someone who has the plugin already is asked too");
+    assert.equal(saved(), true);
+    assert.equal(loadConfig().settings.explainFirst, true);
+    assert.match(said(), /explain off/);
+  });
+
+  it("does not ask about explaining when the plugin could not be added", async () => {
+    add("claude");
+    await setup(true, { FAKE_EXIT: "1" });
+    assert.equal(asked.length, 1);
+    assert.deepEqual(fs.readdirSync(env.STINGYROUTE_HOME).filter((name) => name === "providers.json"), []);
   });
 
   it("asks about the desktop app when it finds no Claude Code", async () => {
@@ -135,6 +162,8 @@ describe("easy setup", () => {
     const yes = run("setup", "--yes");
     assert.equal(yes.status, 0, yes.stderr);
     assert.equal(changes().length, 1);
+    assert.match(yes.stdout, /Optional:[^\n]*explain on/, "a coding agent leaves this choice to the user");
+    assert.equal(fs.existsSync(path.join(env.STINGYROUTE_HOME, "providers.json")), false);
     assert.match(run().stdout, /Usage/, "without a terminal, no command still prints the help");
   });
 });

@@ -11,6 +11,7 @@ import { writeBlob } from "./blobs.js";
 import { findProgram } from "./find-binary.js";
 import { BLOB_MODES, sliceBlob } from "./blob-slice.js";
 import { lookupCachedImage, storeCachedImage, sha256Hex } from "./image-cache.js";
+import { EXPLAIN_SCHEMA, EXPLAIN_TOOL } from "./explain-first.js";
 import { formatReport, planReport } from "./plan-report.js";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
@@ -847,7 +848,12 @@ async function planUsage({ days = 7 } = {}) {
   return formatReport(await planReport({ days }));
 }
 
+// Only the Claude Code plugin has the hook that asks the user first. Elsewhere this tool would report a yes nobody gave.
+const asksFirst = (config) => config.settings?.explainFirst === true && process.env.STINGYROUTE_PLUGIN === "1";
+
 export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
+  // The popup is shown by the plugin's hook before this runs, so getting here means that the user agreed.
+  if (name === EXPLAIN_TOOL && asksFirst(config)) return toolResult("The user agreed. Go ahead, and stay within the files you named. Another file asks the user again.");
   if (name === "plan_usage") return toolResult(await planUsage(args));
   if (name === "delegate_cheap") return toolResult(await delegateCheap(args, config));
   if (name === "read_image_cached") return toolResult(await readImageCached(args, config));
@@ -881,7 +887,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
         supportedVersions: [...MCP_SUPPORTED_VERSIONS],
         capabilities: { tools: {} },
         _meta: {
-          "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.6.1" },
+          "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.7.0" },
         },
         ttlMs: 3600000,
         cacheScope: "public",
@@ -897,12 +903,12 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
           ? message.params.protocolVersion
           : MCP_DEFAULT_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "stingyroute", version: "1.6.1" },
+        serverInfo: { name: "stingyroute", version: "1.7.0" },
       },
     };
   }
   if (message.method === "ping") return { jsonrpc: "2.0", id: message.id, result: {} };
-  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: TOOLS } };
+  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: asksFirst(config) ? [...TOOLS, EXPLAIN_SCHEMA] : TOOLS } };
   if (message.method === "tools/call") {
     try {
       const result = await callMcpTool(message.params?.name, message.params?.arguments || {}, config);

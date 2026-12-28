@@ -231,6 +231,8 @@ export const DEFAULT_SETTINGS = {
   updateCheck: true,
   // Conversation size in tokens at which Claude Code users are told that it has become long. 0 is off.
   longChatWarning: 150_000,
+  // Claude Code shows a popup that says in plain words what will change, before the first edit of each request.
+  explainFirst: false,
   runtimes: Object.freeze({ wakeIdleMinutes: DEFAULT_WAKE_IDLE_MINUTES }),
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
@@ -545,8 +547,20 @@ export function zeroConfigNotice(config) {
 }
 
 // Turns on one subscription passthrough in providers.json. Everything else in the file is kept as written.
-export function enableSubscriptionPassthrough(kind, { cwd = process.cwd(), local = false } = {}) {
+export function enableSubscriptionPassthrough(kind, options) {
   if (kind !== "claude" && kind !== "codex") throw new Error(`unknown subscription: ${kind}`);
+  return editSettingsFile((settings) => ({ subscriptionPassthrough: { ...settings?.subscriptionPassthrough, [kind]: true } }), options);
+}
+
+export const setExplainFirst = (on, options) => editSettingsFile(() => ({ explainFirst: on }), options);
+
+// Whether the user has already said yes or no to "explain first".
+export function explainFirstChosen({ cwd = process.cwd(), local = false } = {}) {
+  const file = firstExisting(providersCandidates(cwd, local));
+  return Boolean(file) && typeof parseJsonText(readUtf8File(file), "damaged providers.json").settings?.explainFirst === "boolean";
+}
+
+function editSettingsFile(change, { cwd = process.cwd(), local = false } = {}) {
   const existing = firstExisting(providersCandidates(cwd, local));
   const file = existing || path.join(stingyHome(), "providers.json");
   const raw = existing
@@ -557,7 +571,7 @@ export function enableSubscriptionPassthrough(kind, { cwd = process.cwd(), local
   if (keys.length) bootstrapFromEnv(raw, keys);
   // Refuse to rewrite a file the proxy could not load. Validation fills defaults, so it gets a copy.
   validateConfig(structuredClone(raw));
-  raw.settings = { ...raw.settings, subscriptionPassthrough: { ...raw.settings?.subscriptionPassthrough, [kind]: true } };
+  raw.settings = { ...raw.settings, ...change(raw.settings) };
   if (!existing) ensureHome();
   atomicWriteJson(file, raw);
   return { file, created: !existing };
@@ -710,6 +724,8 @@ export function validateConfig(raw) {
   settings.agentBudgets = normalizeAgentBudgets(settings.agentBudgets);
   settings.subagentLimits = normalizeSubagentLimits(settings.subagentLimits);
   settings.longChatWarning = nonNegative(settings.longChatWarning ?? DEFAULT_SETTINGS.longChatWarning, "settings.longChatWarning");
+  settings.explainFirst ??= DEFAULT_SETTINGS.explainFirst;
+  if (typeof settings.explainFirst !== "boolean") throw new Error("settings.explainFirst must be true or false");
   settings.runtimes = normalizeRuntimes(settings.runtimes);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
@@ -1038,6 +1054,8 @@ export function mergeEditableConfig(live, payload) {
   settings.agentBudgets = mergeAgentBudgets(live.settings?.agentBudgets, payload.settings?.agentBudgets);
   settings.subagentLimits = mergeSubagentLimits(live.settings?.subagentLimits, payload.settings?.subagentLimits);
   settings.longChatWarning = nonNegative(settings.longChatWarning ?? DEFAULT_SETTINGS.longChatWarning, "settings.longChatWarning");
+  settings.explainFirst ??= DEFAULT_SETTINGS.explainFirst;
+  if (typeof settings.explainFirst !== "boolean") throw new Error("settings.explainFirst must be true or false");
   settings.runtimes = normalizeRuntimes({
     ...live.settings?.runtimes,
     ...plainObject(payload.settings?.runtimes, "settings.runtimes"),

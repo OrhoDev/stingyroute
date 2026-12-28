@@ -1,4 +1,4 @@
-// Started by hooks/limits.js in Claude Code when a plan limit has moved. Takes the limits as JSON on standard input.
+// Started by hooks/module.js in Claude Code when a plan limit has moved. Takes the limits as JSON on standard input.
 import { recordLimits } from "./limit-log.js";
 
 let text = "";

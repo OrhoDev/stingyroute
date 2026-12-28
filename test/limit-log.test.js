@@ -8,7 +8,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { limitReport, readLimits, recordLimits } from "../src/limit-log.js";
 import { formatReport, planReport } from "../src/plan-report.js";
-import { register } from "../hooks/limits.js";
+import { register } from "../hooks/module.js";
 import { keepLimits } from "../src/passthrough-claude.js";
 
 const ROOT = path.join(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -113,7 +113,7 @@ describe("limit log", () => {
 
   it("is written by the plugin when a limit moved, and never holds the session up", async () => {
     let hook;
-    register((event, own) => { assert.equal(event, "session.measure"); hook = own; });
+    register((event, ...rest) => { if (event === "session.measure") hook = rest.at(-1); });
     const run = async (argv, { stdin }) => {
       const { status } = spawnSync(process.execPath, argv.slice(1), { input: stdin, env: process.env });
       assert.equal(status, 0);

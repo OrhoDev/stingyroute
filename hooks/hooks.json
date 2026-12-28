@@ -1,5 +1,5 @@
 {
-  "modules": ["./limits.js"],
+  "modules": ["./module.js"],
   "hooks": {
     "PostToolUse": [
       {
@@ -61,7 +61,7 @@
     ],
     "SessionStart": [
       {
-        "matcher": "startup|resume",
+        "matcher": "startup|resume|clear|compact",
         "hooks": [
           {
             "type": "command",

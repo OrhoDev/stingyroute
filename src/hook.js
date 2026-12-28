@@ -9,6 +9,7 @@ import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
 import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
+import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, beforeCall, canAsk } from "./explain-first.js";
 import { updateNotice } from "./update-check.js";
 import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
 
@@ -480,12 +481,13 @@ function addNotes({ event, payload, config }, result) {
   if (event === "session-start") messages.push(updateNotice({ settings: config.settings, daily: true }), config.settings?.longChatWarning > 0 ? resumeNotice(payload) : "");
   if (event === "stop") messages.push(longChatNotice(payload, config.settings));
   const systemMessage = messages.filter(Boolean).join("\n");
-  const note = event === "pre-tool" || event === "post-tool" ? takeEndedNote(payload) : "";
+  const starts = event === "session-start" && config.settings?.explainFirst === true && canAsk(payload);
+  const note = starts ? SESSION_NOTE : event === "pre-tool" || event === "post-tool" ? takeEndedNote(payload) : "";
   if (!systemMessage && !note) return result;
   const stdout = { ...result.stdout, ...(systemMessage ? { systemMessage } : {}) };
   if (note) {
     const own = stdout.hookSpecificOutput;
-    stdout.hookSpecificOutput = { hookEventName: event === "pre-tool" ? "PreToolUse" : "PostToolUse", ...own, additionalContext: [own?.additionalContext, note].filter(Boolean).join("\n") };
+    stdout.hookSpecificOutput = { hookEventName: { "pre-tool": "PreToolUse", "post-tool": "PostToolUse", "session-start": "SessionStart" }[event], ...own, additionalContext: [own?.additionalContext, note].filter(Boolean).join("\n") };
   }
   return { ...result, stdout };
 }
@@ -707,6 +709,43 @@ function persistHookMetrics(args) {
   }
 }
 
+const EXPLAIN_FILE = "hook-explain.json";
+
+// The popup for "explain first", or null when this call needs none.
+function explainPopup(payload, { name, input }) {
+  if (!canAsk(payload)) return null;
+  let verdict = null;
+  tryUpdate(EXPLAIN_FILE, (entries) => {
+    const judged = beforeCall(entries, { session: loopSession(payload), prompt: String(payload.prompt_id || ""), tool: name, input, cwd: payload.cwd, now: Date.now() });
+    verdict = judged.verdict;
+    return judged.entries;
+  });
+  return verdict && { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: verdict.decision, permissionDecisionReason: verdict.reason } };
+}
+
+// The user agreed in the plugin's own question, which does not know the id of the request.
+export function noteAgreed({ session, cwd, input }) {
+  updateStore(EXPLAIN_FILE, (entries) => afterCall(entries, { session: String(session || ""), prompt: null, tool: EXPLAIN_TOOL, input, cwd, now: Date.now() }).entries);
+}
+
+function noteExplained(payload) {
+  const call = canAsk(payload) ? identifyHookCall("claude", payload) : null;
+  if (!call) return "";
+  // The plugin's own question also answers "not yet" through this tool, so only its yes counts.
+  const answer = JSON.stringify(payload.tool_response ?? "");
+  if (call.name.endsWith(EXPLAIN_TOOL) && (answer.includes("NOT AGREED YET") || !answer.includes("The user agreed. Go ahead"))) return "";
+  let message = "";
+  tryUpdate(EXPLAIN_FILE, (entries) => {
+    const noted = afterCall(entries, { session: loopSession(payload), prompt: String(payload.prompt_id || ""), tool: call.name, input: call.input, response: payload.tool_response, cwd: payload.cwd, now: Date.now() });
+    message = noted.message;
+    return noted.entries;
+  });
+  return message;
+}
+
+// A subagent works on the same request as the session it belongs to.
+const loopSession = (payload) => String(payload?.session_id || "");
+
 export function handleHookEvent({ target, event, payload, config = loadHookConfig(), persistMetrics = true }) {
   if (!TARGETS.has(target)) throw new Error(`Unknown hook target: ${target}`);
   if (event === "pre-tool") {
@@ -726,7 +765,8 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
     if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
     if (!loop.blocked) {
       const refused = target === "claude" ? denySubagentStart(payload, identified.name, config.settings) : "";
-      return { stdout: refused ? denyPayload(target, refused) : allowed, exitCode: 0 };
+      const popup = !refused && target === "claude" && config.settings?.explainFirst === true ? explainPopup(payload, identified) : null;
+      return { stdout: refused ? denyPayload(target, refused) : popup || allowed, exitCode: 0 };
     }
     const denied = denyPayload(target, loopReason(loop.count));
     if (target === "gemini-cli") return denied;
@@ -750,6 +790,8 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
   if (target === "claude") {
     noteLoopResult(payload);
     result = claudeOutput(payload, config);
+    const message = config.settings?.explainFirst === true ? noteExplained(payload) : "";
+    if (message) result = { ...result, systemMessage: message };
   }
   else if (target === "copilot") result = copilotOutput(payload, config);
   else if (target === "cursor") result = cursorOutput(payload, config);
