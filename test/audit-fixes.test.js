@@ -236,8 +236,11 @@ describe("audit fixes", () => {
   });
 
   it("records paid spend when the client aborts a buffered stream", async () => {
+    let reached;
+    const atProvider = new Promise((resolve) => { reached = resolve; });
     const upstream = await startMock(async (req, res) => {
       await readReq(req);
+      reached();
       res.writeHead(200, { "content-type": "text/event-stream" });
       res.write(`data: ${JSON.stringify({ id: "gen-abort", choices: [{ delta: { content: "partial" } }] })}\n\n`);
       setTimeout(() => {
@@ -257,12 +260,14 @@ describe("audit fixes", () => {
         const req = http.request({ host: "127.0.0.1", port, method: "POST", path: "/v1/chat/completions", agent: false, headers: { "content-type": "application/json", "content-length": Buffer.byteLength(body) } });
         req.on("error", () => {});
         req.end(body);
-        setTimeout(() => {
+        // Not after a fixed time: on a busy computer the provider may not have the request yet, and then nothing is billed.
+        atProvider.then(() => setTimeout(() => {
           req.destroy();
-          setTimeout(resolve, 700);
-        }, 80);
+          resolve();
+        }, 80));
       });
       const state = loadState();
+      for (let i = 0; i < 100 && !(state.totals.paidSpendUsd > 0); i += 1) await new Promise((resolve) => setTimeout(resolve, 50));
       assert.equal(state.totals.paidSpendUsd > 0, true);
       assert.equal(state.totals.requests, 0);
       assert.equal(state.recent[0].status, "failed");

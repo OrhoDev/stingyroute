@@ -310,7 +310,7 @@ function noProviderNotice(config, env) {
     : `No provider in providers.json is turned on and has a key. Run "${SELF} connect" for free providers, or "${SELF} init" for your own keys.`;
 }
 
-async function confirm(question) {
+export async function confirm(question) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
   try {
     // Ctrl+C or a closed terminal counts as no.

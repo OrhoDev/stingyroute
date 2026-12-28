@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import "../src/node-check.js";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -32,10 +33,12 @@ import { routeChat } from "../src/router.js";
 import { readHookState, runHookCli } from "../src/hook.js";
 import { runMcpCli } from "../src/mcp.js";
 import { runClipCli } from "../src/clip.js";
-import { parseWrapperArgv, runWrapper } from "../src/wrapper.js";
+import { confirm, parseWrapperArgv, runWrapper } from "../src/wrapper.js";
 import { runReceipt } from "../src/receipt.js";
 import { runConnect } from "../src/connect.js";
-import { setupClaude } from "../src/setup-cli.js";
+import { SELF, setupClaude } from "../src/setup-cli.js";
+import { easySetup } from "../src/easy-setup.js";
+import { exitWhenWritten } from "../src/exit.js";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -82,6 +85,10 @@ function parseArgs(argv) {
 
 function printHelp() {
   console.log(`StingyRoute: local spend control, prompt-cache debugging, and computer-use optimization for coding agents
+
+Start here:
+  stingyroute setup                         Find Claude Code, Codex and API keys, then set them up after one yes.
+                                            In a terminal, "npx stingyroute" does the same
 
 On a subscription:
   stingyroute setup claude                  Claude Pro or Max: add StingyRoute to Claude Code as a plugin.
@@ -250,9 +257,15 @@ function codexSubInstructions(origin) {
   ];
 }
 
+async function runEasySetup(args) {
+  const ask = input.isTTY && process.stderr.isTTY ? confirm : null;
+  if (!(await easySetup({ env: { ...process.env }, ask, yes: Boolean(args.yes) }))) process.exitCode = 1;
+}
+
 export function cmdSetup(args) {
   const target = args._[1];
   if (target === "claude") return setupClaude();
+  if (!target) return runEasySetup(args);
   const kind = { "claude-sub": "claude", "codex-sub": "codex", codex: "codex" }[target];
   const snippets = runtimeSnippets(`http://127.0.0.1:${args.port || Number(process.env.PORT) || 8787}`);
   if (Object.hasOwn(snippets, target || "")) return console.log(snippets[target].join("\n"));
@@ -388,7 +401,10 @@ async function cmdStart(args) {
   console.log(`Dashboard: http://${config.runtime.host}:${config.runtime.port}/`);
   if (config.runtime.envFile) console.log(`Env: ${config.runtime.envFile}`);
   else if (!config.runtime.zeroConfig) console.log("Env: none. Copy .env.example to .env and set OPENROUTER_API_KEY.");
-  if (config.runtime.zeroConfig) console.log(zeroConfigNotice(config));
+  if (config.runtime.zeroConfig) {
+    console.log(zeroConfigNotice(config));
+    if (!config.runtime.zeroConfig.keys.length) console.log(`On a Claude or ChatGPT subscription? Run: ${SELF} setup`);
+  }
   let tunnel = null;
   if (args.tunnel) {
     tunnel = await startTunnel(config.runtime.port);
@@ -579,7 +595,7 @@ if (invokedDirectly()) {
   const wrapper = parseWrapperArgv(process.argv.slice(2));
   if (wrapper) {
     try {
-      process.exit(await runWrapper(wrapper));
+      await exitWhenWritten(await runWrapper(wrapper));
     } catch (err) {
       console.error(err.message || err);
       process.exit(err.exitCode || 1);
@@ -587,15 +603,16 @@ if (invokedDirectly()) {
   }
 
   const args = parseArgs(process.argv.slice(2));
-  const command = args._[0] || "help";
+  // Someone who types just "npx stingyroute" wants it set up. Scripts and agents still get the help.
+  const command = args._[0] || (input.isTTY && output.isTTY ? "setup" : "help");
 
   try {
     if (command === "init") await cmdInit();
-    else if (command === "setup") cmdSetup(args);
+    else if (command === "setup") await cmdSetup(args);
     else if (command === "start") await cmdStart(args);
     else if (command === "stats") cmdStats(args);
     else if (command === "budget") await (await import("../src/budget-cli.js")).runBudgetCli(args);
-    else if (command === "receipt") process.exit(await runReceipt(args));
+    else if (command === "receipt") await exitWhenWritten(await runReceipt(args));
     else if (command === "doctor") await cmdDoctor(args);
     else if (command === "sync") await cmdSync(args);
     else if (command === "add") await cmdAdd(args);
@@ -605,9 +622,9 @@ if (invokedDirectly()) {
     }
     else if (command === "models") await cmdModels(args);
     else if (command === "clean-memory") await cmdCleanMemory(args);
-    else if (command === "hook") process.exit(await runHookCli(args));
-    else if (command === "mcp") process.exit(await runMcpCli(args));
-    else if (command === "clip") process.exit(await runClipCli(args));
+    else if (command === "hook") await exitWhenWritten(await runHookCli(args));
+    else if (command === "mcp") await exitWhenWritten(await runMcpCli(args));
+    else if (command === "clip") await exitWhenWritten(await runClipCli(args));
     else printHelp();
   } catch (err) {
     console.error(err.message || err);

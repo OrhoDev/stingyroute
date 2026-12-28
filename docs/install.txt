@@ -14,7 +14,14 @@ Run each command yourself unless it says the user should. Stop and tell the user
 if a step fails. Never ask for API keys in the chat, and never read login files.
 
 Step 1. Check Node.js: run "node --version". It must be 20 or newer.
-If it is missing or older, ask the user before installing it:
+If it is missing or older and the user wants path A below, the installer brings its own
+Node.js into ~/.stingyroute, with no admin rights and no PATH change. Ask first, then run it.
+It replaces the commands in A, shows the plan, and needs --yes to go ahead:
+  Windows (PowerShell):
+    & ([scriptblock]::Create((irm https://orhodev.github.io/stingyroute/install.ps1))) --yes
+  macOS, Linux, WSL:
+    curl -fsSL https://orhodev.github.io/stingyroute/install.sh | sh -s -- --yes
+For the other paths, ask the user before installing Node.js itself:
   Windows:  winget install OpenJS.NodeJS.LTS
   macOS:    brew install node   (or the installer from https://nodejs.org/)
   Linux:    https://nodejs.org/en/download   (distribution packages are often too old)
@@ -25,7 +32,12 @@ subscription, or Codex with a ChatGPT plan?" For API keys follow C, for Claude A
 for ChatGPT B. If the user only uses regular Chat, say StingyRoute does not help there.
 
 A. Claude Code with a Claude subscription (Pro, Max, Ultra, Team or Enterprise)
-  npx -y stingyroute setup claude
+  npx -y stingyroute setup
+This shows what it found and what it would change, and changes nothing yet. Show the
+user that plan. If they agree, run:
+  npx -y stingyroute setup --yes
+If it does not find Claude because only the desktop app is installed, run
+"npx -y stingyroute setup claude" instead.
 This also works with only the Claude desktop app installed. It covers the terminal
 and local sessions in the desktop app's Code tab, not Chat, Cowork, cloud or WSL.
 In a WSL terminal, Claude Code must be installed inside WSL; the Windows copy does not

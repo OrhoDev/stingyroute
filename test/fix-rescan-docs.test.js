@@ -62,7 +62,7 @@ describe("rescan docs and pack regressions", () => {
     for (const file of ["README.md", "REFERENCE.md", "docs/install.txt", "docs/llms.txt", "skills/stingyroute/SKILL.md", ".claude-plugin/plugin.json", "package.json", "bin/stingyroute.js"]) {
       const text = read(file);
       assert.ok(!text.includes("\u2014"), `${file} has an em dash`);
-      assert.doesNotMatch(text, /orhodev\.github\.io/, file);
+      assert.doesNotMatch(text, /orhodev\.github\.io(?!\/stingyroute\/install\.(sh|ps1)\b)/, file);
     }
     for (const file of ["docs/docs.html", "docs/index.html"]) {
       assert.ok(!read(file).includes("\u2014"), `${file} has an em dash`);
