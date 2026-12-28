@@ -737,7 +737,7 @@ const entriesOf = (name) => {
   const { entries } = readTracking(hookHomeFile(name));
   return Array.isArray(entries) ? entries : [];
 };
-const NOW_EVENTS = new Set(["prompt", "pre-tool", "post-tool", "tool-failed", "stop", "notification", "session-end"]);
+const NOW_EVENTS = new Set(["prompt", "asking", "pre-tool", "post-tool", "tool-failed", "stop", "notification", "session-end"]);
 
 // Keeps what "Right now" shows. It must never disturb the agent, so a failure here is only written to the log.
 function trackNow({ target, event, payload }, stdout) {

@@ -38,6 +38,8 @@ export function noteNow(entries, { session, prompt, target, root, event, tool = 
   const next = !old || (prompt && old.prompt && prompt !== old.prompt) || event === "prompt" ? { ...fresh, root: old?.root || root } : { ...old, prompt: old.prompt || prompt };
   if (event === "prompt" || event === "post-tool" || event === "tool-failed") [next.state, next.why] = ["working", ""];
   else if (event === "pre-tool") [next.state, next.why] = asks ? ["waiting", NEEDS_OK] : ASKING.has(tool) ? ["waiting", ASKING.get(tool)] : ["working", ""];
+  // Codex says so right when it asks for permission.
+  else if (event === "asking") [next.state, next.why] = ["waiting", NEEDS_OK];
   else if (event === "stop") [next.state, next.why] = background ? ["working", "In the background"] : ["done", ""];
   else if (event === "notification") {
     if (/^(?:permission_prompt|elicitation_dialog|elicitation_url_dialog)$/.test(type)) [next.state, next.why] = ["waiting", old?.state === "waiting" && old.why ? old.why : NEEDS_OK];

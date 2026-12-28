@@ -64,13 +64,15 @@ npx stingyroute claude    # start the proxy if needed and run Claude Code throug
 npx stingyroute codex     # or run Codex through it
 ```
 
+Don't want to start it every time? `npx stingyroute background on` runs it in the background and starts it when you sign in to your computer. `background off` stops that.
+
 No keys yet? Run `npx stingyroute connect`. It turns on a running Ollama, signs you in to OpenRouter in the browser, and walks you through free Gemini and Groq keys. With no other keys set up, it starts in `free-only` mode, so StingyRoute never uses a paid provider. Google and Groq do bill keys from accounts with billing turned on, so use a key without billing to stay free. Free cloud tiers have daily limits and may log or train on your prompts. Groq's free tier alone is too small for most coding agents.
 
 **Know what will change before it changes:** say yes when setup asks, or run `npx stingyroute explain on`. Claude Code then tells you in plain words what it is about to do and which files it will touch, and waits for your OK. Turn it off any time with `npx stingyroute explain off`. See [Explain first](docs/docs.html#explain).
 
 **What Claude Code gets (Pro, Max, Ultra, Team, Enterprise or an API key):** `npx stingyroute` adds a Claude Code plugin that shortens command output over about 12,000 characters, keeping the start and the end, and stops repeated tool calls. It covers the terminal and the desktop app's Code tab. Restart Claude Code and use it as usual, and run the same command again to update. Claude Code keeps its own login and still talks straight to Anthropic. If you have Git, you can also install it from inside Claude Code: `/plugin install stingyroute --marketplace OrhoDev/stingyroute`. A subscription has a flat price, so this doesn't lower your bill, but your usage limits may last a little longer. Routing, spend caps and the dashboard need the proxy and API keys.
 
-**ChatGPT plan:** run `npx stingyroute codex`. It asks once, then runs Codex through the local proxy with your own ChatGPT login.
+**What Codex gets (a ChatGPT plan or an API key):** `npx stingyroute` adds a Codex plugin that stops repeated tool calls and asks before changes if you turned that on. Start `codex` as usual. The first time, type `/hooks` and trust the StingyRoute hooks, because Codex runs no hooks before you do. Codex keeps its own login and talks straight to OpenAI. For the dashboard and the prompt cache as well, run Codex through the proxy with `npx stingyroute codex`.
 
 Or clone the repo and run it from there:
 

@@ -123,6 +123,7 @@ Usage (bring your own API keys):
                                             --subagents 0.50 limits its spend with API keys,
                                             --max-subagents 20 how many one session may start
   stingyroute explain on|off                Claude Code says in plain words what will change, before it changes files.
+  stingyroute background on|off             Run in the background and start with your computer.
   stingyroute now                           Show what your agents are doing, and which ones need you.
   stingyroute undo [list | <number>]        Put a project back to how it was before the agent changed it.
   stingyroute stats
@@ -647,6 +648,7 @@ if (invokedDirectly()) {
     else if (command === "stats") cmdStats(args);
     else if (command === "budget") await (await import("../src/budget-cli.js")).runBudgetCli(args);
     else if (command === "explain") await (await import("../src/budget-cli.js")).runExplainCli(args);
+    else if (command === "background") await (await import("../src/background.js")).runBackgroundCli(args);
     else if (command === "now") await (await import("../src/budget-cli.js")).runNowCli(args);
     else if (command === "undo") process.exitCode = (await (await import("../src/undo.js")).runUndoCli(args, { ask: input.isTTY && output.isTTY ? confirm : null })) ? 0 : 1;
     else if (command === "receipt") await exitWhenWritten(await runReceipt(args));

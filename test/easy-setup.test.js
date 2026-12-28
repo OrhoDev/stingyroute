@@ -24,6 +24,7 @@ let env;
 let saved;
 let lines;
 let asked;
+let started;
 
 const add = (...names) => {
   for (const name of names) {
@@ -37,8 +38,11 @@ const changes = () => calls().filter((call) => call.includes("install"));
 const setup = (answer, extra = {}) => easySetup({
   env: { ...env, ...extra },
   log: (line = "") => lines.push(line),
+  // Never the startup items of the computer that runs the tests.
+  startup: { home: dir, tool: (...call) => started.push(call) },
   ask: answer == null ? null : async (question) => { asked.push(question); return typeof answer === "function" ? answer(question) : answer; },
 });
+const codexAdds = () => calls().filter((call) => call[0] === "codex" && call[2] === "add");
 const said = () => lines.join("\n");
 
 beforeEach(() => {
@@ -46,12 +50,13 @@ beforeEach(() => {
   for (const name of ["bin", "home", "claude"]) fs.mkdirSync(path.join(dir, name));
   fs.writeFileSync(path.join(dir, "bin", "fake.cjs"), FAKE);
   env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|port|host|proxy_api_key|wsl_distro_name|fake_.*|.*_api_key)$/i.test(key)));
-  Object.assign(env, { PATH: path.join(dir, "bin"), STINGYROUTE_HOME: path.join(dir, "home"), CLAUDE_CONFIG_DIR: path.join(dir, "claude"), FAKE_OUT: path.join(dir, "out") });
+  Object.assign(env, { PATH: path.join(dir, "bin"), STINGYROUTE_HOME: path.join(dir, "home"), CLAUDE_CONFIG_DIR: path.join(dir, "claude"), FAKE_OUT: path.join(dir, "out"), APPDATA: path.join(dir, "appdata"), XDG_CONFIG_HOME: path.join(dir, "config"), CODEX_HOME: path.join(dir, "codex") });
   saved = Object.fromEntries([...PROVIDER_KEY_NAMES, "STINGYROUTE_HOME"].map((name) => [name, process.env[name]]));
   for (const name of PROVIDER_KEY_NAMES) delete process.env[name];
   process.env.STINGYROUTE_HOME = env.STINGYROUTE_HOME;
   lines = [];
   asked = [];
+  started = [];
 });
 
 afterEach(() => {
@@ -74,34 +79,68 @@ describe("easy setup", () => {
 
   it("changes nothing after a no, or when it cannot ask", async () => {
     add("claude", "codex");
-    const extra = { FAKE_LOGIN: "Logged in using ChatGPT" };
-    assert.equal(await setup(false, extra), false);
-    assert.equal(await setup(null, extra), false);
+    assert.equal(await setup(false), false);
+    assert.equal(await setup(null), false);
     assert.match(said(), /setup --yes/);
-    assert.deepEqual(changes(), []);
+    assert.deepEqual([...changes(), ...codexAdds()], []);
     assert.deepEqual(fs.readdirSync(env.STINGYROUTE_HOME), []);
   });
 
-  it("sets up Claude Code and a ChatGPT login together", async () => {
-    add("claude", "codex");
-    assert.equal(await setup(true, { FAKE_LOGIN: "Logged in using ChatGPT" }), true);
+  it("sets up Claude Code and Codex together, with nothing to run every time", async () => {
+    add("claude", "codex", "node");
+    assert.equal(await setup(true), true);
     assert.equal(asked.length, 2);
-    const config = JSON.parse(fs.readFileSync(path.join(env.STINGYROUTE_HOME, "providers.json"), "utf8"));
-    assert.equal(config.settings.subscriptionPassthrough.codex, true);
-    assert.notEqual(config.settings.subscriptionPassthrough.claude, true, "a Claude login never goes through the proxy");
+    const market = path.join(env.STINGYROUTE_HOME, "codex-plugin");
+    assert.deepEqual(codexAdds(), [["codex", "plugin", "add", "stingyroute@stingyroute"]]);
+    assert.ok(calls().some((call) => call.slice(0, 4).join(" ") === "codex plugin marketplace add" && call[4] === market));
+    const { hooks } = JSON.parse(fs.readFileSync(path.join(market, "plugin", "hooks", "hooks.json"), "utf8"));
+    for (const [{ hooks: [hook] }] of Object.values(hooks)) assert.match(hook.command, /^[^\s"]+ "\$\{PLUGIN_ROOT\}\/src\/codex-entry\.js" [a-z-]+$/);
+    assert.match(said(), /\/hooks[\s\S]*Claude and Codex ask you/);
+    assert.doesNotMatch(said(), /stingyroute codex/);
+    assert.deepEqual(started, [], "nobody without API keys gets a startup item");
+  });
+
+  it("asks in Codex's name when there is no Claude Code, and leaves hooks added by hand alone", async () => {
+    add("codex", "node");
+    const extra = { CLAUDE_CONFIG_DIR: path.join(dir, "none") };
+    assert.equal(await setup((question) => !/desktop app/.test(question), extra), true);
+    assert.ok(asked.some((question) => /Should Codex tell you/.test(question)));
+    const before = codexAdds().length;
+    fs.mkdirSync(env.CODEX_HOME);
+    fs.writeFileSync(path.join(env.CODEX_HOME, "hooks.json"), '{"hooks":{"PreToolUse":[{"hooks":[{"command":"stingyroute hook --target codex pre-tool"}]}]}}');
+    await setup((question) => !/desktop app/.test(question), extra);
+    assert.equal(codexAdds().length, before);
+    assert.match(said(), /already in its settings/);
   });
 
   it("does nothing twice", async () => {
-    add("claude", "codex");
-    const extra = { FAKE_LOGIN: "Logged in using ChatGPT", FAKE_PLUGINS: JSON.stringify([{ id: "stingyroute@stingyroute", version: VERSION, enabled: true }]) };
-    await setup(true, { FAKE_LOGIN: extra.FAKE_LOGIN });
-    const before = changes().length;
+    add("claude", "codex", "node");
+    const plugins = (version) => ({ FAKE_PLUGINS: JSON.stringify([{ id: "stingyroute@stingyroute", version, enabled: true }]) });
+    await setup(true);
     asked = [];
-    assert.equal(await setup(true, extra), true);
-    assert.deepEqual([asked.length, changes().length], [0, before]);
+    assert.equal(await setup(true, plugins(VERSION)), true);
+    assert.deepEqual([asked.length, changes().length, codexAdds().length], [0, 1, 1]);
     assert.match(said(), /already set up/);
-    await setup(true, { ...extra, FAKE_PLUGINS: JSON.stringify([{ id: "stingyroute@stingyroute", version: "1.0.0", enabled: true }]) });
-    assert.equal(changes().length, before + 1, "an older plugin is updated");
+    await setup(true, plugins("1.0.0"));
+    assert.deepEqual([changes().length, codexAdds().length], [2, 2], "an older plugin is updated");
+  });
+
+  it("offers to run in the background only for API keys, once, and keeps it up to date", async () => {
+    const key = { ANTHROPIC_API_KEY: "sk-ant-do-not-print" };
+    const about = (question) => /start with your computer/.test(question);
+    await setup(false, key);
+    assert.equal(asked.filter(about).length, 1);
+    assert.deepEqual(started, []);
+    await setup(true, key);
+    assert.equal(asked.filter(about).length, 1, "a no is not asked again");
+    fs.rmSync(path.join(env.STINGYROUTE_HOME, "background.json"));
+    await setup(about, key);
+    assert.ok(started.length);
+    assert.match(fs.readFileSync(path.join(env.STINGYROUTE_HOME, ".env"), "utf8"), /^ANTHROPIC_API_KEY=sk-ant-do-not-print$/m, "a key from a terminal is gone after a restart");
+    assert.doesNotMatch(said(), /do-not-print/);
+    assert.match(said(), /runs in the background[\s\S]*background off/);
+    assert.ok(fs.existsSync(path.join(env.STINGYROUTE_HOME, "app", "bin", "stingyroute.js")));
+    assert.ok(!JSON.stringify(started.map(([command, args]) => [command, args])).includes("do-not-print"));
   });
 
   it("asks once whether Claude should explain changes first, and keeps the answer", async () => {

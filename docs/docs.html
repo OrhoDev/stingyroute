@@ -176,7 +176,8 @@ node ./bin/stingyroute.js claude</code></pre>
             <tr><td><code>stingyroute setup [--yes]</code></td><td>Find Claude Code, Codex and API keys, show what would change, and set it up after one yes. In a terminal, <code>npx stingyroute</code> does the same. Without a terminal it only shows the plan, unless you add <code>--yes</code></td></tr>
             <tr><td><code>stingyroute setup claude</code></td><td>For a Claude subscription: install or update (from a local copy, so Git is not needed) the Claude Code plugin (tool output trimming and loop stops) for the terminal and the desktop app's Code tab. Claude Code keeps its own login and connection</td></tr>
             <tr><td><code>stingyroute setup claude-sub [--local]</code></td><td>Turn on Claude subscription passthrough and print the client settings</td></tr>
-            <tr><td><code>stingyroute setup codex [--local]</code></td><td>For a ChatGPT plan: turn on subscription passthrough, so <code>stingyroute codex</code> uses your own ChatGPT login. <code>codex-sub</code> is the same command</td></tr>
+            <tr><td><code>stingyroute background on|off</code></td><td>Run the proxy in the background and start it when you sign in to the computer. See <a href="#background">Start with your computer</a></td></tr>
+            <tr><td><code>stingyroute setup codex [--local]</code></td><td>To run Codex on a ChatGPT plan through the proxy: turn on subscription passthrough, so <code>stingyroute codex</code> uses your own ChatGPT login. <code>codex-sub</code> is the same command</td></tr>
             <tr><td><code>stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]</code></td><td>Run the proxy</td></tr>
             <tr><td><code>stingyroute [--port 8787] [--local] claude|codex [args...]</code></td><td><a href="#wrappers">Start the proxy if needed and run the CLI through it</a></td></tr>
             <tr><td><code>stingyroute stats</code></td><td>ASCII spend, cache, and free-tier summary</td></tr>
@@ -357,6 +358,18 @@ stingyroute undo list</code></pre>
       <p>Undo covers files only, not online databases or anything already published. It keeps the last 30 copies for up to 14 days in StingyRoute's folder, including your <code>.env</code> files. It leaves out folders that can be made again, such as <code>node_modules</code>, files over 20 MB, and projects over 300 MB or 20,000 files. You are told when a project could not be saved. It does not replace backups or git.</p>
       <p><b>Was it tested?</b> When Claude Code finishes, one line says whether tests, a build or the code itself ran after the last change, or <b>NOT TESTED</b>. It goes by the commands that ran, not by what Claude says. A check that passed does not prove that everything works. Codex does not show this line.</p>
       <p><b>Secret keys:</b> StingyRoute stops Claude and Codex from writing a known kind of secret key into code, or into a setting that visitors can read, such as <code>NEXT_PUBLIC_</code> or <code>VITE_</code>. It also stops git from adding a <code>.env</code> file with keys. Claude is told how to do it safely. If it tries again, you decide. It does not know every kind of key.</p>
+      <h4 id="codex-plugin">Codex, without the proxy</h4>
+      <p><code>npx stingyroute</code> adds a plugin to Codex through Codex's own <code>codex plugin</code> command. It stops repeated tool calls, asks before changes if you turned on <a href="#explain">explain first</a>, and shows Codex in <code>stingyroute now</code>. Start <code>codex</code> as usual. Codex keeps its own login and talks straight to OpenAI.</p>
+      <p>Codex runs no hooks until you trust them: type <code>/hooks</code> in Codex and trust the StingyRoute hooks. After an update of StingyRoute, Codex asks for that again. Until then only the plugin's tools work, and nothing is stopped. The plugin needs a Codex version that has <code>codex plugin</code>. Remove it with <code>codex plugin remove stingyroute@stingyroute</code>.</p>
+      <h4 id="background">Start with your computer</h4>
+<pre><code>stingyroute background on
+stingyroute background off</code></pre>
+      <p>Agents with API keys need the proxy to run. With this on, it starts without a window when you sign in, and agents reach it at <code>http://127.0.0.1:8787</code>. <code>npx stingyroute</code> offers it once when it finds API keys.</p>
+      <ul>
+        <li>It uses a shortcut in the Startup folder on Windows, a launch agent on macOS and a <code>systemd</code> user service on Linux. None of them needs admin rights. A Linux system without <code>systemd</code>, which includes some WSL setups, cannot do this.</li>
+        <li>Keys that are only set in your terminal would be gone after a restart, so provider keys it finds there are saved in <code>~/.stingyroute/.env</code>. A key saved earlier is not changed.</li>
+        <li>It runs a copy of StingyRoute in <code>~/.stingyroute/app</code>. Run <code>npx stingyroute@latest</code> to update it. On Windows, a proxy that is already running stays on the old version until you sign in again.</li>
+      </ul>
       <h4 id="now">What are my agents doing?</h4>
 <pre><code>stingyroute now</code></pre>
       <p>Shows one card for each agent, also at the top of the dashboard under <b>Right now</b>: whether it is working, finished or <b>needs you</b>, what you agreed to, which files it changed, which of those were not in the plan, and whether it was tested. Agents that need you come first. It uses no AI and sends nothing anywhere. It keeps project folders and file names on your computer, never prompts, replies or commands.</p>

@@ -60,12 +60,16 @@ Code keeps its own login and still talks straight to Anthropic.
 Do not set ANTHROPIC_BASE_URL and do not start the proxy for this path.
 
 B. Codex with a ChatGPT plan
-  npx -y stingyroute setup codex
-Then the user runs this in their terminal instead of "codex":
-  npx stingyroute codex
-Codex must be signed in with ChatGPT ("codex login"). Requests go through the
-local proxy to OpenAI with the user's own login, which is never saved or logged.
-Check it: the dashboard at http://127.0.0.1:8787/ shows the turns.
+  npx -y stingyroute setup --yes
+This adds a plugin through Codex's own "codex plugin" command. Tell the user to
+start "codex" as usual, type "/hooks" the first time and trust the StingyRoute
+hooks. Never do that for them, and never bypass it. Until then nothing is
+stopped. Codex keeps its own login and talks straight to OpenAI.
+Undo: codex plugin remove stingyroute@stingyroute
+Only if the user also wants the dashboard and prompt cache: run
+"npx -y stingyroute setup codex", and they start "npx stingyroute codex" instead
+of "codex". Codex must be signed in with ChatGPT ("codex login"), and requests
+then go through the local proxy with that login.
 
 C. API keys, or no subscription
 If ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY is set,
@@ -75,6 +79,10 @@ terminal, because both ask for keys:
   npx stingyroute init      (keys the user already has)
 Then the user runs:
   npx stingyroute claude    (or: npx stingyroute codex)
+To keep the proxy running and start it with the computer, ask the user first, then:
+  npx -y stingyroute background on
+It adds a startup item and saves provider keys from the environment in
+~/.stingyroute/.env. Undo: npx -y stingyroute background off
 For any other agent the user runs "npx stingyroute start" and leaves it running, and
 the agent's base URL becomes http://127.0.0.1:8787 (Anthropic style) or
 http://127.0.0.1:8787/v1 (OpenAI style). Print exact settings with
