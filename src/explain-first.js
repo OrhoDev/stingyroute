@@ -48,6 +48,10 @@ function fullPath(file, cwd) {
 }
 const covers = (files, file) => files.some((own) => own === file || (own.endsWith("/") && file.startsWith(own)));
 
+// Whether a file belongs to the user, and not to the temporary folder or to Claude itself.
+export const isUsers = (file, cwd) => !isPrivate(fullPath(file, cwd), cwd);
+export const canChange = (tool) => FILE_TOOLS.has(tool) || SHELL_TOOLS.has(tool) || tool === "apply_patch";
+
 function shown(file, cwd) {
   const relative = path.relative(cwd || ".", path.resolve(cwd || ".", file)).replace(/\\/g, "/");
   return plain(relative && !relative.startsWith("..") ? relative + (/[\\/]$/.test(file) ? "/" : "") : file, 120);
@@ -90,11 +94,15 @@ const RISKY_TOOLS = [
 // A shell inside the command runs its quoted text, so that text counts there.
 const RUNS_TEXT = /\b(?:bash|sh|zsh|pwsh|powershell|cmd|ssh|eval)(?:\.exe)?\s/i;
 const TRIAL = /\s(?:--dry-run|--help|-h|--noop|--what-if)\b/;
-function toolRisk(text) {
+// The separate commands in a command line, without quoted text and text that is only written to a file.
+export function commandParts(text) {
   const bare = RUNS_TEXT.test(text) ? text.replace(/["']/g, " ") : text
     .replace(/(<<-?\s*(["']?)(\w+)\2[^\n]*\n)[\s\S]*?\n\s*\3(?=\s|$)/g, "$1")
     .replace(/"(?:\\.|[^"\\])*"|'[^']*'/g, " ");
-  for (const part of bare.replace(/\\\r?\n/g, " ").split(/[;&|\n]+/)) {
+  return bare.replace(/\\\r?\n/g, " ").split(/[;&|\n]+/);
+}
+function toolRisk(text) {
+  for (const part of commandParts(text)) {
     // Looking for a word or printing it does nothing.
     if (TRIAL.test(part) || /^\s*(?:grep|rg|echo|printf|cat|man|which|git\s+(?:commit|log|grep|show|diff))\s/.test(part)) continue;
     const found = RISKY_TOOLS.find(([pattern]) => pattern.test(part));
@@ -155,7 +163,8 @@ const ask = (reason) => ({ decision: "ask", reason });
 const HOW = `Call the StingyRoute tool ${EXPLAIN_TOOL} first (load it with ToolSearch if you do not have it): a title, the changes in plain words for someone who does not read code, and every file you expect to touch. Then make the change. The user turned this on, so do not work around it with a shell command.`;
 
 // Told to Claude when a session starts, so that a skill with an approval step of its own does not ask a second time in chat.
-export const SESSION_NOTE = `StingyRoute: the user turned on "explain first". They approve changes in one place, the window that ${EXPLAIN_TOOL} opens, and not in chat. This is the user's own choice, so it goes before any skill or workflow that wants approval of an idea, a design, a design document or a plan. When such a step comes up, do not ask in chat and do not write a document only to have it approved: look at the code, decide on the approach, then call ${EXPLAIN_TOOL} (load it with ToolSearch if you do not have it). A yes there is the approval for that step too. Other parts of a skill, such as testing, still apply. When something is unclear, choose the sensible option and say so in "changes", because the user can correct it in the window. Ask a question first only if a wrong guess would be costly or hard to undo. If the user asks to brainstorm, plan or discuss, do that in chat as usual.`;
+export const UNDO_TOOL = "undo_change";
+export const SESSION_NOTE = `StingyRoute: the user turned on "explain first". They approve changes in one place, the window that ${EXPLAIN_TOOL} opens, and not in chat. This is the user's own choice, so it goes before any skill or workflow that wants approval of an idea, a design, a design document or a plan. When such a step comes up, do not ask in chat and do not write a document only to have it approved: look at the code, decide on the approach, then call ${EXPLAIN_TOOL} (load it with ToolSearch if you do not have it). A yes there is the approval for that step too. Other parts of a skill, such as testing, still apply. When something is unclear, choose the sensible option and say so in "changes", because the user can correct it in the window. Ask a question first only if a wrong guess would be costly or hard to undo. If the user asks to brainstorm, plan or discuss, do that in chat as usual. When the user wants to undo or go back, call ${UNDO_TOOL} instead of undoing it by hand.`;
 
 // Judges one tool call before it runs. Returns { entries, verdict }, where verdict is null when nothing is to be asked.
 export function beforeCall(all, { session, prompt, tool, input, cwd, now }) {
@@ -224,6 +233,12 @@ export const canAsk = (payload, env = process.env) => env.CLAUDE_CODE_SESSION_AT
 // The ref ties the answer to the session that was held back, because an MCP server is not told which session calls it.
 export const refOf = (session) => crypto.createHash("sha256").update(`explain:${session}`).digest("hex").slice(0, 12);
 
+export const UNDO_SCHEMA = {
+  name: UNDO_TOOL,
+  description: "Put the user's files back to how they were before the last change, from the safety copy that StingyRoute made. Use it when the user wants to undo, revert or go back, also when a command changed or deleted the files. It shows the user what would change and asks them first.",
+  inputSchema: { type: "object", properties: {} },
+};
+
 export const ASKING_SCHEMA = {
   ...EXPLAIN_SCHEMA,
   // It only asks and remembers the answer, so the app need not ask whether it may run.
@@ -240,7 +255,7 @@ const NO_TOOL = `If you do not have that tool, stop and tell the user that Sting
 
 export const askingNote = (session) => `StingyRoute: the user turned on "explain first". Before you change files, they want to know in plain words what will change. ${askWith(session)} It asks the user, so do not ask for approval in chat as well. ${NO_TOOL}`;
 
-const patchFiles = (patch) => [...String(patch || "").matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm)].map((match) => match[1]);
+export const patchFiles = (patch) => [...String(patch || "").matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm)].map((match) => match[1]);
 
 // Judges one Codex tool call. Returns { entries, reason }, where reason is empty when the call may run.
 export function holdBack(all, { session, prompt, tool, input, cwd, now }) {

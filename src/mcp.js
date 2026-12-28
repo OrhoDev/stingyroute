@@ -12,7 +12,7 @@ import { findProgram } from "./find-binary.js";
 import { BLOB_MODES, sliceBlob } from "./blob-slice.js";
 import { lookupCachedImage, storeCachedImage, sha256Hex } from "./image-cache.js";
 import crypto from "node:crypto";
-import { ANSWERS, ASKING_SCHEMA, EXPLAIN_SCHEMA, EXPLAIN_TOOL, askingText, canExplain } from "./explain-first.js";
+import { ANSWERS, ASKING_SCHEMA, EXPLAIN_SCHEMA, EXPLAIN_TOOL, UNDO_SCHEMA, UNDO_TOOL, askingText, canExplain } from "./explain-first.js";
 import { heldBack, noteAgreed } from "./hook.js";
 import { formatReport, planReport } from "./plan-report.js";
 
@@ -910,6 +910,8 @@ async function explainAndAsk(message, client, ask) {
 export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
   // The popup is shown by the plugin's hook before this runs, so getting here means that the user agreed.
   if (name === EXPLAIN_TOOL && asksFirst(config)) return toolResult("The user agreed. Go ahead, and stay within the files you named. Another file asks the user again.");
+  // Newer Claude Code asks the user in the plugin before this runs. Elsewhere the terminal does.
+  if (name === UNDO_TOOL) return toolResult('Nothing was changed yet. Ask the user to run this in a terminal, in the project folder: npx stingyroute undo\nIt shows what would go back and asks first.');
   if (name === "plan_usage") return toolResult(await planUsage(args));
   if (name === "delegate_cheap") return toolResult(await delegateCheap(args, config));
   if (name === "read_image_cached") return toolResult(await readImageCached(args, config));
@@ -965,7 +967,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig(), ask = 
     };
   }
   if (message.method === "ping") return { jsonrpc: "2.0", id: message.id, result: {} };
-  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: asksFirst(config) ? [...TOOLS, EXPLAIN_SCHEMA] : canAskHere(config, clientOf(message)) ? [...TOOLS, ASKING_SCHEMA] : TOOLS } };
+  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: asksFirst(config) ? [...TOOLS, EXPLAIN_SCHEMA, UNDO_SCHEMA] : canAskHere(config, clientOf(message)) ? [...TOOLS, ASKING_SCHEMA, UNDO_SCHEMA] : TOOLS } };
   if (message.method === "tools/call") {
     try {
       const client = clientOf(message);

@@ -4,6 +4,8 @@ const texts = (value, max) => (Array.isArray(value) ? value : []).filter((item) 
 const plain = (value) => String(value ?? "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/\s+/g, " ").trim().slice(0, 400);
 
 const EXPLAIN = /^mcp__.*stingyroute.*__explain_change$/i;
+const UNDO = /^mcp__.*stingyroute.*__undo_change$/i;
+const BACK = "Put it back";
 const [YES, MORE, NO] = ["Go ahead", "Explain more", "Stop"];
 
 // All of it is in the question itself, so that every app shows it in full.
@@ -36,6 +38,23 @@ export const register = (on) => {
 
   // The question for "explain first". Where this cannot run, the plugin's PreToolUse hook asks in the permission prompt.
   on("tool.call", async ($, e, next) => {
+    if (UNDO.test(e.tool)) {
+      const run = async (what) => {
+        const { stdout } = await $.process.run(["node", `${$.plugin.root}/src/undo-entry.js`], { stdin: JSON.stringify(what), timeoutMs: 30000 });
+        return JSON.parse(stdout);
+      };
+      const cwd = await $.session.root();
+      const found = await run({ cwd });
+      if (!found.id) return { result: "There is nothing to undo: the files are the same as in the last safety copy, or there is no copy yet." };
+      let answer;
+      try {
+        answer = await $.ui.ask(`Undo: ${found.title}\n\n${found.text}\n\nPut it back?`, { options: [BACK, NO], header: "Undo" });
+      } catch {
+        return { deny: "The user closed the question. Nothing was put back." };
+      }
+      if (answer !== BACK) return { deny: `Nothing was put back. The user answered: ${plain(answer)}` };
+      return { result: `${(await run({ cwd, id: found.id })).text} The files are different now, so read them again before you change them.` };
+    }
     if (!EXPLAIN.test(e.tool)) return next(e);
     const input = e.input ?? e;
     if (typeof input.title !== "string" || !input.title.trim() || !texts(input.changes, 5).length || !texts(input.files, 200).length) return next(e);

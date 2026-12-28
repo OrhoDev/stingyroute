@@ -1,5 +1,7 @@
 {
-  "modules": ["./module.js"],
+  "modules": [
+    "./module.js"
+  ],
   "hooks": {
     "PostToolUse": [
       {
@@ -83,6 +85,21 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/src/hook-entry.js",
               "stop"
+            ]
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash|PowerShell",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/src/hook-entry.js",
+              "tool-failed"
             ]
           }
         ]
