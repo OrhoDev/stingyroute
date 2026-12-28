@@ -1,6 +1,7 @@
 // "Explain first" (settings.explainFirst): before Claude changes files for a new request, the user gets a popup that says
 // in plain words what will change. A file that was not in the explanation, or a command that is hard to undo, asks again.
 // Claude writes the explanation. The file list is checked against what it really edits, because an explanation can be wrong.
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -198,7 +199,7 @@ export function afterCall(entries, { session, prompt, tool, input, response, cwd
   const kept = entries.filter((entry) => entry.session !== session);
   if (isExplain(tool)) {
     const files = texts(input?.files).map((file) => fullPath(file, cwd));
-    return { entries: [...kept, { session, prompt, title: plain(input?.title || "", 120), files, refused: 0, at: now }].slice(-KEEP_MAX), message: "" };
+    return { entries: [...kept, { session, prompt, title: plain(input?.title || "", 120), files, hard: input?.undo !== "easy", refused: 0, cwd, at: now }].slice(-KEEP_MAX), message: "" };
   }
   const target = input?.file_path || input?.notebook_path;
   if (FILE_TOOLS.has(tool) && typeof target === "string") {
@@ -218,3 +219,57 @@ export function afterCall(entries, { session, prompt, tool, input, response, cwd
 
 // Nobody can answer a popup in a background run, and in plan mode Claude Code holds edits back itself.
 export const canAsk = (payload, env = process.env) => env.CLAUDE_CODE_SESSION_ATTENDED !== "0" && !/^sdk-/.test(env.CLAUDE_CODE_ENTRYPOINT || "") && !["dontAsk", "plan"].includes(payload?.permission_mode);
+
+// Codex cannot show a popup from a hook. There the hook holds a change back, and the MCP tool itself asks the user.
+// The ref ties the answer to the session that was held back, because an MCP server is not told which session calls it.
+export const refOf = (session) => crypto.createHash("sha256").update(`explain:${session}`).digest("hex").slice(0, 12);
+
+export const ASKING_SCHEMA = {
+  ...EXPLAIN_SCHEMA,
+  // It only asks and remembers the answer, so the app need not ask whether it may run.
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  inputSchema: {
+    ...EXPLAIN_SCHEMA.inputSchema,
+    properties: { ...EXPLAIN_SCHEMA.inputSchema.properties, ref: { type: "string", description: "The code from StingyRoute's message, which ties the answer to this session" } },
+    required: [...EXPLAIN_SCHEMA.inputSchema.required, "ref"],
+  },
+};
+
+const askWith = (session) => `Call the StingyRoute tool ${EXPLAIN_TOOL} with ref "${refOf(session)}": a title, the changes in plain words for someone who does not read code, and every file you expect to touch.`;
+const NO_TOOL = `If you do not have that tool, stop and tell the user that StingyRoute's MCP server is not connected, and that "stingyroute explain off" turns this off.`;
+
+export const askingNote = (session) => `StingyRoute: the user turned on "explain first". Before you change files, they want to know in plain words what will change. ${askWith(session)} It asks the user, so do not ask for approval in chat as well. ${NO_TOOL}`;
+
+const patchFiles = (patch) => [...String(patch || "").matchAll(/^\*\*\* (?:Add File|Update File|Delete File|Move to): (.+?)\s*$/gm)].map((match) => match[1]);
+
+// Judges one Codex tool call. Returns { entries, reason }, where reason is empty when the call may run.
+export function holdBack(all, { session, prompt, tool, input, cwd, now }) {
+  const old = all.find((entry) => entry.session === session) || { session, files: [], refused: 0 };
+  const command = input?.command;
+  const patched = patchFiles(Array.isArray(command) ? command.join("\n") : command);
+  const hold = (why) => ({
+    entries: [...all.filter((entry) => entry.session !== session), { ...old, cwd, at: old.title ? old.at : now }].slice(-KEEP_MAX),
+    reason: `StingyRoute: ${why} ${askWith(session)} Then make the change. The user turned this on, so do not work around it. ${NO_TOOL}`,
+  });
+  // An answer comes without the request it belongs to, so it counts for the request in which the next change comes.
+  const mine = old.prompt === null || old.prompt === prompt;
+  const entries = old.prompt === null ? all.map((entry) => (entry === old ? { ...old, prompt } : entry)) : all;
+  const agreed = Boolean(old.title) && (mine || now - old.at <= FOLLOW_UP_MS);
+  if (tool === "apply_patch" || patched.length) {
+    const files = patched.filter((file) => !isPrivate(fullPath(file, cwd), cwd));
+    if (patched.length && !files.length) return { entries, reason: "" };
+    const extra = files.filter((file) => !covers(old.files, fullPath(file, cwd)));
+    if (agreed && files.length && !extra.length) return { entries, reason: "" };
+    return hold(agreed && extra.length ? `the user has not agreed to a change of ${extra.slice(0, LIST_MAX).map((file) => shown(file, cwd)).join(", ")}. Explain again, with all files.` : "the user wants to know what will change before you change files.");
+  }
+  if (!SHELL_TOOLS.has(tool)) return { entries, reason: "" };
+  const risk = riskOf(command);
+  if (risk && !(old.title && old.hard && mine)) return hold(`this command ${risk}, which is hard to undo. Say so in the changes, and set undo to "hard".`);
+  if (risk || agreed || !shellWrites(command, cwd)) return { entries, reason: "" };
+  return hold("the user wants to know what will change before you change files.");
+}
+
+// What the user sees when the MCP tool asks, and the answers to choose from.
+export const ANSWERS = ["Go ahead", "Explain more", "Stop"];
+export const askingText = (input, cwd) => `${popup(input, cwd).replace(/^Claude wants to: /, "").replace("(Claude's guess)", "(a guess)")}\n\nShould I go ahead?`;
+export const canExplain = (input) => typeof input?.title === "string" && Boolean(input.title.trim()) && texts(input.changes).length > 0 && texts(input.files).length > 0;

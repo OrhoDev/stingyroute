@@ -212,13 +212,15 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 
 ### Explain first (`settings.explainFirst`, `src/explain-first.js`)
 
-- Default `false`. Claude Code plugin only. While on, the plugin's MCP server (`src/mcp-entry.js`) also lists `explain_change`. `stingyroute mcp`, which other apps start, never does, because nothing would ask the user there.
+- Default `false`. Works in Claude Code (plugin) and Codex (hooks and MCP server). While on, the plugin's MCP server (`src/mcp-entry.js`) also lists `explain_change`. `stingyroute mcp` lists it only for Codex, because nothing would ask the user in other apps.
 - `PreToolUse` refuses the first `Edit`, `Write` or `NotebookEdit` of a request (`prompt_id`) until `explain_change` was called, and answers `ask` for that call with the popup text. `PostToolUse` of it means that the user agreed. After two refusals without an explanation, the edit itself is sent to the user.
 - In Claude Code 2.1.287 or newer, `hooks/module.js` asks with `$.ui.ask` before the permission prompt and notes a yes through `src/explain-entry.js`. Older versions show the text in the permission prompt.
 - Shell commands that write to the project (`shellWrites`: redirects, `sed -i`, `Set-Content`, `writeFile` and the like) need an explanation too.
 - `SessionStart` (also after `/clear` and compaction) adds `SESSION_NOTE`, which tells Claude to use `explain_change` for the approval steps of other skills.
 - A file outside the explanation gets `ask`. Files agreed on stay open for 30 minutes across requests. The temporary folder and `~/.claude` are exempt unless the project is inside them.
 - Shell commands that match the list in `RISKY` get `ask`. When Claude Code reports `bashEditDiff`, changed files outside the explanation are shown to the user afterwards.
+- Codex: `PreToolUse` blocks `apply_patch` and shell commands that write, and gives a `ref` made from the session id (`SessionStart` gives it too). `stingyroute mcp` then lists `explain_change` for Codex and asks through MCP elicitation, in the way of revision 2026-07-28 or the older one. Each question counts once and only for the arguments the user saw. Commands that are hard to undo need an explanation with `undo: "hard"` in the same turn. Background runs (`codex exec`) cannot ask, so their changes are refused.
+- Changes that were held back count separately in the loop breaker.
 - Skipped when `CLAUDE_CODE_SESSION_ATTENDED` is `0`, for `sdk-` entry points, and in the `plan` and `dontAsk` modes. State: `<home>/hook-explain.json`, 24 hours.
 
 ### Update check (`settings.updateCheck`, `src/update-check.js`)

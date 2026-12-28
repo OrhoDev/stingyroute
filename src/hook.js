@@ -9,7 +9,7 @@ import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
 import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
-import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, beforeCall, canAsk } from "./explain-first.js";
+import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, askingNote, beforeCall, canAsk, holdBack, refOf } from "./explain-first.js";
 import { updateNotice } from "./update-check.js";
 import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
 
@@ -728,6 +728,31 @@ export function noteAgreed({ session, cwd, input }) {
   updateStore(EXPLAIN_FILE, (entries) => afterCall(entries, { session: String(session || ""), prompt: null, tool: EXPLAIN_TOOL, input, cwd, now: Date.now() }).entries);
 }
 
+// Codex: where the held back session of a ref works, or null.
+export function heldBack(ref) {
+  const entries = readTracking(hookHomeFile(EXPLAIN_FILE)).entries;
+  const entry = (Array.isArray(entries) ? entries : []).find((item) => refOf(item.session) === ref);
+  return entry ? { session: entry.session, cwd: entry.cwd } : null;
+}
+
+function holdCodex(payload, { name, input }) {
+  if (!canAsk(payload)) return "";
+  let reason = "";
+  tryUpdate(EXPLAIN_FILE, (entries) => {
+    const judged = holdBack(entries, { session: loopSession(payload), prompt: String(payload.turn_id || ""), tool: name, input, cwd: payload.cwd, now: Date.now() });
+    reason = judged.reason;
+    return judged.entries;
+  });
+  return reason;
+}
+
+// Codex learns the ref when the session starts, so that it can ask before its first change.
+function startCodex(payload) {
+  const session = loopSession(payload);
+  tryUpdate(EXPLAIN_FILE, (entries) => (entries.some((entry) => entry.session === session) ? entries : [...entries, { session, cwd: payload.cwd, files: [], refused: 0, at: Date.now() }].slice(-100)));
+  return { stdout: { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: askingNote(session) } }, exitCode: 0 };
+}
+
 function noteExplained(payload) {
   const call = canAsk(payload) ? identifyHookCall("claude", payload) : null;
   if (!call) return "";
@@ -761,17 +786,22 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
     }
     const allowed = limited?.warn ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: limited.warn } } : {};
     if (isWaiting(identified.name, identified.input)) return { stdout: allowed, exitCode: 0 };
-    const loop = recordHookLoop(identified.name, identified.input, config.settings || DEFAULT_SETTINGS, Date.now(), loopScope(payload));
+    const refused = target === "claude" ? denySubagentStart(payload, identified.name, config.settings) : "";
+    const explains = !refused && config.settings?.explainFirst === true;
+    const popup = explains && target === "claude" ? explainPopup(payload, identified) : null;
+    const held = explains && target === "codex" ? holdCodex(payload, identified) : "";
+    // A change that was held back did not run, so it does not count against the same change after the user's yes.
+    const heldBackCall = held || popup?.hookSpecificOutput.permissionDecision === "deny";
+    const loop = recordHookLoop(heldBackCall ? `${identified.name} (held back)` : identified.name, identified.input, config.settings || DEFAULT_SETTINGS, Date.now(), loopScope(payload));
     if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
     if (!loop.blocked) {
-      const refused = target === "claude" ? denySubagentStart(payload, identified.name, config.settings) : "";
-      const popup = !refused && target === "claude" && config.settings?.explainFirst === true ? explainPopup(payload, identified) : null;
-      return { stdout: refused ? denyPayload(target, refused) : popup || allowed, exitCode: 0 };
+      return { stdout: refused || held ? denyPayload(target, refused || held) : popup || allowed, exitCode: 0 };
     }
     const denied = denyPayload(target, loopReason(loop.count));
     if (target === "gemini-cli") return denied;
     return { stdout: denied, exitCode: 0 };
   }
+  if (event === "session-start" && target === "codex") return config.settings?.explainFirst === true && canAsk(payload) ? startCodex(payload) : { stdout: {}, exitCode: 0 };
   if (event === "subagent-stop") {
     if (payload?.agent_id && fs.existsSync(hookHomeFile(SUBAGENT_FILE))) updateStore(SUBAGENT_FILE, (entries) => finishSubagent(entries, loopScope(payload)));
     return { stdout: {}, exitCode: 0 };
@@ -910,9 +940,10 @@ export function printHookConfig(target) {
     },
     codex: {
       path: "~/.codex/hooks.json",
-      note: "Codex rejects updatedToolOutput. Use the PreToolUse loop breaker only, and trust the hook with /hooks.",
+      note: "Codex rejects updatedToolOutput. Use the PreToolUse loop breaker only, and trust the hook with /hooks. SessionStart is for \"stingyroute explain on\", which also needs the MCP server.",
       config: {
         hooks: {
+          SessionStart: [{ hooks: [{ type: "command", command: hookCliCommand(target, "session-start") }] }],
           PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "pre-tool") }] }],
         },
       },
