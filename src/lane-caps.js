@@ -49,7 +49,7 @@ export function applyLaneCaps(body, provider, profile, caps) {
   if (anthropic) {
     // Claude has nothing below "low". An operator's extraBody.output_config still wins.
     const level = EFFORTS.indexOf(effort) < EFFORTS.indexOf("low") ? "low" : effort;
-    return { body: next, finish: (payload) => ({ ...payload, output_config: { effort: level, ...payload.output_config } }) };
+    return { body: next, finish: (payload) => ({ ...payload, output_config: { ...payload.output_config, effort: provider.extraBody?.output_config?.effort ?? level } }) };
   }
   return provider.dialect === "openai" ? { body: { ...next, reasoning_effort: effort } } : { body: next };
 }

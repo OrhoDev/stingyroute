@@ -1,4 +1,4 @@
-import { joinUrl, requestUpstream, readStream } from "./http.js";
+import { isOpenRouterUrl, joinUrl, requestUpstream, readStream } from "./http.js";
 import { toolReferenceText } from "./anthropic-front.js";
 
 function badRequest(message) {
@@ -283,6 +283,7 @@ export function openaiToAnthropic(body, provider) {
     payload.tool_choice = { ...(payload.tool_choice || { type: "auto" }), disable_parallel_tool_use: true };
   }
   if (body.thinking && typeof body.thinking === "object") payload.thinking = body.thinking;
+  if (body.output_config && typeof body.output_config === "object") payload.output_config = body.output_config;
   if (body.cache_control) payload.cache_control = body.cache_control;
   for (const message of payload.messages) {
     if (message) message.content = requireContent(message.content);
@@ -338,35 +339,41 @@ export function anthropicToOpenAI(anthropic, model) {
       cache_read_input_tokens: cached,
       cache_creation_input_tokens: cacheWrite,
       ...(usage.cache_creation ? { cache_creation: usage.cache_creation } : {}),
+      ...billedCost(usage),
       anthropic_usage: true,
     },
   };
 }
 
-// The body is rebuilt here, so only the beta values whose fields survive that are forwarded.
+// OpenRouter adds what it charged.
+function billedCost(usage) {
+  return typeof usage?.cost === "number" ? { cost: usage.cost, ...(usage.is_byok != null ? { is_byok: usage.is_byok } : {}) } : {};
+}
+
+// A rebuilt body gets only the beta values whose fields survive that. The agent's own body gets all of them.
 const TOOL_SEARCH_BETA = /^(?:advanced-tool-use|tool-search)/;
 
-function betaHeader(clientBeta, payload, extraHeaders) {
+function betaHeader(clientBeta, payload, extraHeaders, native = false) {
   const usesToolSearch = payload.tools?.some((tool) => tool?.defer_loading === true)
     || payload.messages?.some((msg) => Array.isArray(msg?.content) && msg.content.some((block) => block?.type === "tool_result" && Array.isArray(block.content) && block.content.some((part) => part?.type === "tool_reference")));
-  if (!usesToolSearch) return {};
-  const wanted = String(clientBeta || "").split(",").map((value) => value.trim()).filter((value) => TOOL_SEARCH_BETA.test(value));
+  if (!usesToolSearch && !native) return {};
+  const wanted = String(clientBeta || "").split(",").map((value) => value.trim()).filter((value) => (native ? value && !value.startsWith("oauth-") : TOOL_SEARCH_BETA.test(value)));
   if (!wanted.length) return {};
   const name = Object.keys(extraHeaders).find((key) => key.toLowerCase() === "anthropic-beta") || "anthropic-beta";
   const own = String(extraHeaders[name] || "").split(",").map((value) => value.trim()).filter(Boolean);
   return { [name]: [...new Set([...own, ...wanted])].join(",") };
 }
 
-export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, prepare, beta }) {
-  const built = openaiToAnthropic(body, provider);
+export async function callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, prepare, beta, native, version }) {
+  const built = native || openaiToAnthropic(body, provider);
   const payload = prepare ? prepare(built) : built;
   const url = joinUrl(provider.baseUrl, /\/v1$/i.test(String(provider.baseUrl || "")) ? "messages" : "v1/messages");
   const headers = {
     "content-type": "application/json",
-    "x-api-key": apiKey,
-    "anthropic-version": "2023-06-01",
+    ...(isOpenRouterUrl(provider.baseUrl) ? { authorization: `Bearer ${apiKey}` } : { "x-api-key": apiKey }),
+    "anthropic-version": (native && version) || "2023-06-01",
     ...(provider.extraHeaders || {}),
-    ...betaHeader(beta, payload, provider.extraHeaders || {}),
+    ...betaHeader(beta, payload, provider.extraHeaders || {}, Boolean(native)),
   };
   const { res } = await requestUpstream({ url, headers, body: payload, timeoutMs, signal });
   if (!stream) {
@@ -467,6 +474,7 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
     if (event.usage?.cache_creation_input_tokens != null) state.usage.cacheWrite = event.usage.cache_creation_input_tokens;
     if (event.usage?.cache_creation != null) state.usage.cache_creation = event.usage.cache_creation;
     state.usage.completion_tokens = event.usage?.output_tokens || state.usage.completion_tokens;
+    state.usage.billed = billedCost(event.usage);
     const reason = event.delta?.stop_reason === "tool_use" ? "tool_calls" : event.delta?.stop_reason === "max_tokens" ? "length" : "stop";
     return {
       id: state.id,
@@ -482,6 +490,7 @@ export function anthropicSseToOpenAIChunks(event, model, state) {
         cache_read_input_tokens: state.usage.cached,
         cache_creation_input_tokens: state.usage.cacheWrite || 0,
         ...(state.usage.cache_creation ? { cache_creation: state.usage.cache_creation } : {}),
+        ...state.usage.billed,
         anthropic_usage: true,
       },
     };

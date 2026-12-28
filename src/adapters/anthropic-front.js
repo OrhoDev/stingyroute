@@ -321,6 +321,7 @@ export function anthropicRequestToOpenAI(body) {
     }));
   }
   if (body.thinking && typeof body.thinking === "object") openai.thinking = body.thinking;
+  if (body.output_config && typeof body.output_config === "object") openai.output_config = body.output_config;
   if (body.cache_control) openai.cache_control = body.cache_control;
   return openai;
 }

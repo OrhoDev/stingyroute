@@ -20,7 +20,8 @@ import { createSplitMeter } from "./output-waste.js";
 import { noteClientRequest, noteUpstreamRequest } from "./mcp-bloat.js";
 import { carriesSafeguards, guardedReason, hasSafeguardResults, isFallbackCheck } from "./auto-mode.js";
 import { admitAgent, laneFor, overAgentBudget, sendStop } from "./agent-guard.js";
-import { autoOffloadActive } from "./pace.js";
+import { autoOffloadActive, computePace } from "./pace.js";
+import { recordLimits } from "./limit-log.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
 import { filterArrivals } from "./arrival-filters.js";
 import { MIN_BODY_BYTES, NO_READ_BLOB_MAX_CHARS, clientHeaders, confirmedViewLoop, isOtherKey, loopbackOrigin, observeCompaction, observeSessionLedger, relay, spliceJson, trimmedPayload } from "./passthrough-common.js";
@@ -147,6 +148,21 @@ export function responseHeaders(headers) {
   return out;
 }
 
+// Keeps a limit for `stingyroute usage` when it moved a whole point. Only `stingyroute start` sets `limitLog`.
+export function keepLimits(runtime) {
+  if (!runtime.limitLog) return;
+  const { windows = [] } = computePace(runtime.claudeRateLimit) || {};
+  const limits = windows.map(({ span, utilization, resetAt }) => ({ kind: span === "7d" ? "seven_day" : "five_hour", percentUsed: Math.floor(utilization * 100 + 1e-6), resetsAt: resetAt }));
+  const seen = JSON.stringify(limits);
+  if (seen === runtime.limitsKept) return;
+  runtime.limitsKept = seen;
+  try {
+    recordLimits(limits);
+  } catch {
+    // A full disk must not stop the reply.
+  }
+}
+
 // The latest plan limits Anthropic reported, for the dashboard. Held in memory, so a restart never shows old numbers.
 function noteRateLimit(config, headers) {
   const unified = Object.entries(headers).filter(([name]) => name.startsWith("anthropic-ratelimit-unified-"));
@@ -155,6 +171,7 @@ function noteRateLimit(config, headers) {
     at: Date.now(),
     headers: Object.fromEntries(unified.map(([name, value]) => [name.slice("anthropic-ratelimit-unified-".length), String(value).slice(0, 200)])),
   };
+  keepLimits(config.runtime);
 }
 
 function blockText(content) {

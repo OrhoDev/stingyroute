@@ -205,6 +205,9 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - `stingyroute usage` and the MCP tool `plan_usage` read `projects/**/*.jsonl` under `CLAUDE_CONFIG_DIR` or `~/.claude`. Each reply counts once by message id, also when a resumed session repeats it.
 - Shares are list-price estimates from `src/pricing.js`, one hour cache writes included. "Beyond 150,000 tokens" is the cache read cost of the part of each prompt past that size. It leaves out what compacting would have cost.
 - A conversation counts as stored again when over half of a prompt at least 60% as long as the one before was written to the cache. It counts as a break when the gap was longer than the cache lifetime.
+- Limits: `hooks/limits.js` is a Claude Code hooks module (2.1.287 or newer; older versions skip it and keep the other hooks). On `session.measure` with `rateLimits` changed it runs `src/limit-entry.js`, which appends `{ at, kind, percent, reset }` to `<home>/limits.jsonl`. `stingyroute start` does the same from the `anthropic-ratelimit-unified-*` headers. Readings count for 90 days.
+- `limits` in `usage --json`: for `seven_day` and `five_hour`, `usdPerPoint` is list-price use on this computer per percentage point, in the last `days` and in as many before. It is `null` under 10 points. A change under 20% is reported as "about the same". A rise of 3 points or more over at least 15 minutes without a reply here counts as `awayPoints` and stays out of `usdPerPoint`.
+- `backgroundShare` is the share of sessions whose `entrypoint` starts with `sdk-` (`claude -p` and the Agent SDK).
 - `settings.longChatWarning` (default `150000`, `0` is off): the `Stop` hook reads the last 512 KB of the session file and shows a `systemMessage` at that size and at each doubling. `SessionStart` uses `prompt_cache_likely_expired` and `context_tokens` from 50,000 tokens up. Claude itself does not see either message.
 
 ### Update check (`settings.updateCheck`, `src/update-check.js`)
@@ -265,6 +268,13 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - Without a count, a reply with thinking blocks or reasoning items counts the output not explained by visible text (about 4 characters per token) as thinking.
 - Over-thinking: at least 2,000 thinking tokens and 4 times the rest of the output.
 - Observation reads a copy of the response after it has been written to the client. Only sizes are kept.
+
+### Claude by name (`src/native-claude.js`)
+
+- Applies to `/v1/messages` with an API key when the agent names a Claude model and it is served by a provider with the `anthropic` dialect, or by a paid OpenRouter provider. OpenRouter gets such requests on `/api/v1/messages`.
+- The proxy sets only `model`, a lower `max_tokens` from `maxOutputTokens` or `laneCaps`, the provider's `extraBody`, and cache markers for agents that send none. `anthropic-beta` is forwarded without `oauth-` values.
+- The reply is returned as received. With `stream`, everything up to the first tool call is passed on at once. The rest waits for the loop check. After the first event has gone out, a broken stream ends with an `error` event and no other provider is tried.
+- The request is rebuilt instead for profiles (`auto`), and with `stripFields`, `lineDedup`, `sessionLedgerInject`, an output style, `passthroughCompression: "aggressive"`, `visionOffload` or `cacheSafeMode: "off"`. Thinking, `output_config` and cache markers survive that. PDFs and server tools do not.
 
 ### Cache boosters (`settings.cacheBoosters`, `src/cache-boosters.js`)
 

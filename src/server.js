@@ -13,6 +13,7 @@ import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
 import { finalizeStreamAccounting, resolveAgent, iterateSse, sseToOpenAIResponse } from "./router.js";
+import { LiveReply, plainView } from "./native-claude.js";
 import { noteGuardedLane, routeWithLanePolicies } from "./aux-offload.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
 import { CODEX_WAIT_TOOLS, responsesRequestToChat, responsesToolMap, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
@@ -530,12 +531,14 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   if (!onUnavailable) parsed = filterArrivals(parsed, { headers, blobDir: config.runtime.blobSpilloverDir }).body;
   if (anthropic) headers["x-stingy-anthropic-error"] = "1";
   let openaiBody;
+  let unsupported = null;
   try {
     openaiBody = anthropic ? anthropicRequestToOpenAI(parsed) : parsed;
   } catch (err) {
     if (onUnavailable) return onUnavailable();
-    const status = err.status || 400;
-    return json(res, status, { type: "error", error: { type: anthropicErrorType(status), message: err.message } });
+    // Claude itself may still take it, so the router decides.
+    unsupported = err;
+    openaiBody = anthropicRequestToOpenAI(plainView(parsed));
   }
   const stream = Boolean(parsed.stream);
   const livelock = observeCompaction(openaiBody.messages, config, {
@@ -570,6 +573,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     openaiBody = injectLedger(openaiBody, ledger, { enabled: config.settings?.sessionLedgerInject === true });
   }
   let result;
+  const live = anthropic && stream && !onUnavailable ? new LiveReply(res) : null;
   // The subscription turn can run for minutes, so do not hold the paid budget for it.
   const fallBack = () => {
     result?.releaseBudget?.();
@@ -578,7 +582,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   try {
   try {
     const inbound = anthropic && !onUnavailable ? "anthropic" : "";
-    const args = { config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound, keepWarm };
+    const args = { config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound, keepWarm, unsupported, live };
     // An offloaded subscription turn (onUnavailable) is not API-key traffic, and already has its own target.
     result = await routeWithLanePolicies(args, onUnavailable ? {} : req.headers);
   } catch (err) {
@@ -595,7 +599,9 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   }
   if (!result.stream) {
     if (result.status !== 200) {
+      if (live?.started) return live.fail(redactLogText(result.json?.error?.message || "The reply broke off."));
       if (onUnavailable) return fallBack();
+      if (result.unsupported) return json(res, result.status, { type: "error", error: { type: anthropicErrorType(result.status), message: result.json.error.message } });
       if (result.status === 429) {
         const agent = result.agent || "default";
         const profileName = result.profileName || "auto";
@@ -636,7 +642,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
         costSource: result.costSource || "estimated",
       };
     }
-    if (anthropic) return json(res, 200, openaiResponseToAnthropic(result.json, replyModel));
+    if (anthropic) return json(res, 200, result.nativeJson || openaiResponseToAnthropic(result.json, replyModel));
     return json(res, 200, result.json);
   }
 
@@ -669,14 +675,21 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   if (loop.blocked) {
     noteStall(laneKey(parsed, headers));
     recordLoopBlock(loadState());
+    if (live?.started) return live.block(loop.message);
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     res.end(anthropic ? anthropicBlockedSse(openaiBody.model, loop.message) : openaiBlockedSse(openaiBody.model, loop.message));
     return;
   }
 
+  if (live?.started) return live.finish();
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
   if (result.dialect === "openai" && !anthropic) {
     res.end(sseText.endsWith("\n") ? sseText : `${sseText}\n`);
+    return;
+  }
+
+  if (anthropic && result.native) {
+    res.end(sseText.endsWith("\n\n") ? sseText : `${sseText}\n\n`);
     return;
   }
 

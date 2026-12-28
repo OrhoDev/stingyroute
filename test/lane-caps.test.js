@@ -67,7 +67,10 @@ describe("lane cap values", () => {
     const claude = applyLaneCaps({ max_tokens: 9000 }, claudeProvider(), {}, CAPS);
     assert.equal(claude.body.max_tokens, 500);
     assert.deepEqual(claude.finish({ a: 1 }), { a: 1, output_config: { effort: "low" } });
-    assert.equal(claude.finish({ output_config: { effort: "high" } }).output_config.effort, "high");
+    // The cap beats the client's own effort, and an operator's extraBody beats the cap.
+    assert.deepEqual(claude.finish({ output_config: { effort: "high", format: 1 } }).output_config, { effort: "low", format: 1 });
+    const own = { ...claudeProvider(), extraBody: { output_config: { effort: "high" } } };
+    assert.equal(applyLaneCaps({}, own, {}, CAPS).finish({ output_config: { effort: "high" } }).output_config.effort, "high");
     assert.equal(applyLaneCaps({}, claudeProvider(), {}, { ...CAPS, asked: "none" }).finish({}).output_config.effort, "low");
     assert.deepEqual(applyLaneCaps({}, openaiProvider(), {}, CAPS).body, { max_completion_tokens: 500, reasoning_effort: "low" });
     assert.deepEqual(applyLaneCaps({ max_tokens: 100 }, openaiProvider("llama", "http://127.0.0.1:1/v1"), {}, CAPS).body, { max_tokens: 100 });

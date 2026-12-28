@@ -46,6 +46,7 @@ import {
   splitSseBlocks,
   isOpenRouterUrl,
 } from "./adapters/http.js";
+import { claudeProvider, nativePayload } from "./native-claude.js";
 
 export function stripContextHint(model) {
   return String(model || "").replace(/\[1m\]$/i, "");
@@ -711,7 +712,7 @@ export function applyCooldown(state, provider, settings, status, headers, text) 
   setCooldown(state, quotaKey(provider), Date.now() + seconds * 1000, provider.resetUtcHour ?? 0);
 }
 
-async function invokeProvider(provider, request, profile, config, stream, signal, warm, beta, laneCaps, split) {
+async function invokeProvider(provider, request, profile, config, stream, signal, warm, beta, laneCaps, split, native) {
   const apiKey = resolveApiKey(provider) || "ollama";
   const timeoutMs = config.settings.requestTimeoutMs || 60000;
   const capped = applyLaneCaps(request, provider, profile, laneCaps);
@@ -719,7 +720,10 @@ async function invokeProvider(provider, request, profile, config, stream, signal
   const body = provider.dialect === "anthropic" ? capped.body : flattenToolSearch(capped.body);
   if (provider.dialect === "gemini") return callGemini(provider, body, { apiKey, timeoutMs, stream, signal });
   if (provider.dialect === "anthropic") {
-    const laysOut = split && provider.explicitCacheControl !== false && !(provider.stripFields || []).includes("cache_control");
+    // Pings and longer cache times are made for Anthropic's own API.
+    if (provider.viaOpenRouter) warm = null;
+    const own = provider.native && native ? nativePayload(native.body, provider, { maxTokens: laneCaps ? capped.body.max_tokens : null, autoCache: native.autoCache }) : null;
+    const laysOut = split && !provider.viaOpenRouter && provider.explicitCacheControl !== false && !(provider.stripFields || []).includes("cache_control");
     const prepare = warm || capped.finish || laysOut
       ? (payload) => {
         const laid = laysOut ? split(payload) : payload;
@@ -727,7 +731,7 @@ async function invokeProvider(provider, request, profile, config, stream, signal
         return warm ? warm.promote(sent) : sent;
       }
       : undefined;
-    const reply = await callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, beta, prepare });
+    const reply = await callAnthropic(provider, body, { apiKey, timeoutMs, stream, signal, beta, prepare, native: own, version: native?.version });
     if (reply.status < 200 || reply.status >= 300) warm?.failed(reply.status);
     return reply;
   }
@@ -844,6 +848,7 @@ function sseToOpenAIResponse(provider, sseText, model) {
         cache_read_input_tokens: state.usage.cached,
         cache_creation_input_tokens: state.usage.cacheWrite || 0,
         ...(state.usage.cache_creation ? { cache_creation: state.usage.cache_creation } : {}),
+        ...state.usage.billed,
         anthropic_usage: true,
       },
     };
@@ -998,10 +1003,13 @@ async function describeImageWithSidecar(config, payload, parentHeaders = {}, sig
   return { description: text.trim(), sidecarModel: result.provider?.model || profileName };
 }
 
-async function collectUpstreamText(stream) {
+async function collectUpstreamText(stream, onPiece) {
   const chunks = [];
   try {
-    for await (const piece of stream) chunks.push(piece);
+    for await (const piece of stream) {
+      chunks.push(piece);
+      onPiece?.(piece);
+    }
     return Buffer.concat(chunks).toString("utf8");
   } catch (err) {
     err.partialText = Buffer.concat(chunks).toString("utf8");
@@ -1097,7 +1105,7 @@ let pingUsdInFlight = 0;
 
 // Hands a successful Anthropic turn to keep-warm. Its pings are paid traffic, so they respect the same limits.
 function armKeepWarm(warm, { config, state, provider, profile, profileName, agent, sent, usage }) {
-  if (!warm || provider.dialect !== "anthropic" || !sent) return;
+  if (!warm || provider.dialect !== "anthropic" || provider.viaOpenRouter || !sent) return;
   const isFree = requestUsesFreeModel(provider, config);
   const apiKey = resolveApiKey(provider);
   const costOf = (raw) => resolveCost(provider, parseUsage(anthropicToOpenAI({ usage: raw }, provider.model).usage), config);
@@ -1173,7 +1181,7 @@ const budgetMessage = (spent) => spent
   ? limitMessage(spent)
   : "The rest of today's paid budget is held by requests still in flight. Try again shortly, or raise the daily budget to run more at once.";
 
-async function routeOnce({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null, laneOffload = null, laneCaps = null }) {
+async function routeOnce({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null, laneOffload = null, laneCaps = null, unsupported = null, live = null }) {
   // The server keeps these off this pipeline. This holds if a new caller forgets to.
   const guarded = guardedReason(clientBody) || guardedReason(body);
   if (guarded) return { status: 400, json: { error: { message: guardedMessage(guarded), type: "invalid_request_error" } } };
@@ -1199,6 +1207,9 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
   const agent = resolveAgent(headers);
   const routedConfig = headerFreeOnly ? { ...config, runtime: { ...config.runtime, freeOnly: true } } : config;
   if (routeInfo.forwardModel) body = { ...body, model: routeInfo.forwardModel };
+  const asClaude = (provider) => claudeProvider(provider, {
+    inbound: sidecar ? "" : inbound, named: routeInfo.routeType === "passthrough" && !offloaded, settings: config.settings, runtime: config.runtime, profile, clientBody,
+  });
   let selected;
   let skipped;
   let estimatedTokens;
@@ -1211,7 +1222,7 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
       for (const provider of routeInfo.providers) skipped.push({ id: provider.id, reason: "free_slug_paid" });
     } else {
       for (const provider of routeInfo.providers) {
-        const live = { ...provider, configuredModel: provider.model, model: routeInfo.forwardModel || provider.model };
+        const live = asClaude({ ...provider, configuredModel: provider.model, model: routeInfo.forwardModel || provider.model });
         if (!resolveApiKey(live)) {
           skipped.push({ id: live.id, reason: "missing-key" });
           continue;
@@ -1334,16 +1345,24 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
     return { ...out, body: next, forwardedTokens: Math.max(0, out.forwardedTokens - saved) };
   };
   const counted = new Set();
+  if (routeInfo.routeType !== "passthrough") selected = selected.map(asClaude);
+  if (unsupported) {
+    // Only a provider that gets the request untouched can take it.
+    selected = selected.filter((provider) => provider.native);
+    if (!selected.length) return { status: unsupported.status || 400, unsupported: true, json: { error: { message: unsupported.message, type: "invalid_request_error" } } };
+  }
+  // Asked for the agent's own request, because the copy may carry marks of its own.
+  const nativeFor = (provider) => ({ body: clientBody, autoCache: Boolean(boost?.autoCache) && !boost.oneShot && provider.explicitCacheControl !== false, version: headers?.["anthropic-version"] });
   const invoke = (provider, outgoing, stream) => {
     const extra = boost ? boostForProvider(outgoing, provider, boost) : { body: outgoing, applied: [] };
-    for (const name of [...boosted, ...extra.applied]) {
+    for (const name of provider.native ? (nativeFor(provider).autoCache ? ["anthropicAutoCache"] : []) : [...boosted, ...extra.applied]) {
       if (counted.has(name)) continue;
       counted.add(name);
       recordCacheBooster(state, name);
     }
     const cacheKey = boost?.responses && (provider.extraBody?.prompt_cache_key ?? extra.body.prompt_cache_key);
     if (cacheKey) recordCacheKeyRpm(state, cacheKey, trackCacheKeyRequest(cacheKey));
-    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm, headers?.["anthropic-beta"], laneCaps, split);
+    return invokeProvider(provider, extra.body, profile, config, stream, signal, warm, headers?.["anthropic-beta"], laneCaps, split, nativeFor(provider));
   };
 
   const rawEstimate = estimateInputTokens(body, 1);
@@ -1586,13 +1605,15 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
         const contentType = String(result.headers["content-type"] || "");
         let sseText;
         try {
-          sseText = await collectUpstreamText(result.stream);
+          sseText = await collectUpstreamText(result.stream, live && provider.native ? (piece) => live.push(piece) : undefined);
         } catch (err) {
           // The upstream had already answered 2xx, so a departed client still costs the prompt.
           chargeFailedReply(String(err.partialText || ""), Boolean(signal?.aborted));
           if (signal?.aborted || err?.code === "ABORT_ERR") {
             return { status: 499, json: { error: { message: "client closed request", type: "aborted" } } };
           }
+          // The agent already has the first part, so no other provider can take over.
+          if (live?.started) return { status: 502, json: { error: { message: err.message, type: "upstream_error" } } };
           lastError = { status: 502, text: err.message };
           failovers.push({ id: provider.id, reason: "error" });
           continue;
@@ -1606,6 +1627,7 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
         const streamFail = streamFailureReason(provider, sseText);
         if (streamFail) {
           chargeFailedReply(sseText, true);
+          if (live?.started) return { status: 502, json: { error: { message: `The reply broke off (${streamFail}).`, type: "upstream_error" } } };
           lastError = { status: 502, text: streamFail };
           failovers.push({ id: provider.id, reason: streamFail });
           continue;
@@ -1631,6 +1653,7 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
           sseText,
           upstream: replayText(sseText),
           dialect: provider.dialect,
+          native: provider.native === true,
           convertChunk: (event, sseState) => convertStreamEvent(provider, event, provider.model, sseState, sseText),
           skipReasons: skipped,
           failovers,
@@ -1691,7 +1714,7 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
           continue;
         }
         try {
-          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm, headers?.["anthropic-beta"], laneCaps, split);
+          result = await invokeProvider(provider, optimized.body, profile, config, false, signal, warm, headers?.["anthropic-beta"], laneCaps, split, nativeFor(provider));
         } catch (err) {
           chargeBrokenAttempt(err);
           if (signal?.aborted || err?.code === "ABORT_ERR") {
@@ -1825,6 +1848,7 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
       return {
         status: 200,
         json: openai,
+        nativeJson: provider.native ? result.json : null,
         provider,
         profileName,
         agent,
