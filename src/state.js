@@ -616,10 +616,11 @@ export function paidSpendToday(state, agent, profile, now = new Date()) {
   return Math.max(agentSpend, profileSpend);
 }
 
-// Paid requests still in flight, per agent and per profile. A provider can bill far
-// more than any estimate, so while one is in flight the rest of the budget is held.
+// Paid requests still in flight, per agent and per profile, with the most each can cost.
 // Kept in memory only: after a restart nothing is in flight, so this never reaches state.json.
 const reservations = { byAgent: new Map(), byProfile: new Map() };
+const reservedAmounts = new Set();
+const releaseWaiters = new Set();
 
 function addReserved(map, key, amount) {
   const next = (map.get(key) || 0) + amount;
@@ -635,7 +636,37 @@ export function paidRequestInFlight(agent, profile) {
   return (reservations.byAgent.get(agent) || 0) > 0 || (reservations.byProfile.get(profile) || 0) > 0;
 }
 
-export function reserveBudget(agent, profile) {
+// What requests in flight can still cost this agent or profile. Infinity when one of them has no estimate.
+export function reservedUsd(agent, profile) {
+  let byAgent = 0;
+  let byProfile = 0;
+  for (const hold of reservedAmounts) {
+    if (hold.agent === agent) byAgent += hold.usd;
+    if (hold.profile === profile) byProfile += hold.usd;
+  }
+  return Math.max(byAgent, byProfile);
+}
+
+// Resolves when any paid request finishes, the time is up, or the client leaves.
+export function budgetReleased(ms, signal) {
+  return new Promise((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      releaseWaiters.delete(done);
+      signal?.removeEventListener("abort", done);
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    releaseWaiters.add(done);
+    signal?.addEventListener("abort", done, { once: true });
+    if (signal?.aborted) done();
+  });
+}
+
+// Without `usd` the request holds the rest of the budget.
+export function reserveBudget(agent, profile, usd = Infinity) {
+  const hold = { agent, profile, usd };
+  reservedAmounts.add(hold);
   addReserved(reservations.byAgent, agent, 1);
   addReserved(reservations.byProfile, profile, 1);
   let released = false;
@@ -644,6 +675,8 @@ export function reserveBudget(agent, profile) {
     released = true;
     addReserved(reservations.byAgent, agent, -1);
     addReserved(reservations.byProfile, profile, -1);
+    reservedAmounts.delete(hold);
+    for (const wake of [...releaseWaiters]) wake();
   };
 }
 

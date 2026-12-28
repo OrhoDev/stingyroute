@@ -732,11 +732,34 @@ describe("audit fixes", () => {
   it("holds the daily budget while paid requests are in flight", async () => {
     let calls = 0;
     await withProxy((body, res) => { calls += 1; slowOk(body, res); }, (port) => [provider("paid", port)], budgeted(["paid"], 0.5), async (post) => {
-      const statuses = await Promise.all(Array.from({ length: 10 }, () => post({}).then((res) => res.status)));
+      const statuses = await Promise.all(Array.from({ length: 10 }, () => post({ max_tokens: 400000 }).then((res) => res.status)));
       assert.equal(calls, 1);
       assert.equal(statuses.filter((status) => status === 200).length, 1);
       assert.equal(statuses.filter((status) => status === 429).length, 9);
       assert.equal(loadState().totals.paidSpendUsd, 1);
+    });
+  });
+
+  it("runs paid requests side by side while their highest cost fits under the cap", async () => {
+    let active = 0;
+    let peak = 0;
+    const handler = (body, res) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      setTimeout(() => {
+        active -= 1;
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 0, completion_tokens: 100000 } }));
+      }, 100);
+    };
+    await withProxy(handler, (port) => [provider("paid", port, { inputCostPer1M: 1, outputCostPer1M: 1 })], budgeted(["paid"], 0.55), async (post) => {
+      const replies = await Promise.all(Array.from({ length: 10 }, () => post({ max_tokens: 100000 })));
+      // Each costs $0.10: five fit at first, and one more runs once the real costs are known.
+      assert.equal(peak, 5);
+      assert.equal(replies.filter((res) => res.status === 200).length, 6);
+      const refused = replies.find((res) => res.status === 429);
+      assert.equal(refused.headers.get("x-should-retry"), "false");
+      assert.ok(loadState().totals.paidSpendUsd < 0.65);
     });
   });
 
@@ -747,9 +770,9 @@ describe("audit fixes", () => {
       setTimeout(() => sse(res, { choices: [{ delta: { content: "ok" }, finish_reason: "stop" }], usage: { prompt_tokens: 1000000, completion_tokens: 0 } }, "[DONE]"), 200);
     };
     await withProxy(handler, (port) => [provider("paid", port)], budgeted(["paid"], 0.5), async (post) => {
-      const first = post({ stream: true }).then((res) => res.text());
+      const first = post({ stream: true, max_tokens: 400000 }).then((res) => res.text());
       await new Promise((resolve) => setTimeout(resolve, 50));
-      assert.equal((await post({ stream: true })).status, 429);
+      assert.equal((await post({ stream: true, max_tokens: 400000 })).status, 429);
       await first;
       assert.equal(calls, 1);
       assert.equal((await post({})).status, 429);
@@ -773,7 +796,7 @@ describe("audit fixes", () => {
     });
   });
 
-  it("lets paid requests for different agents and profiles run in parallel", async () => {
+  it("lets paid requests run in parallel, for one agent or several", async () => {
     let active = 0;
     let peak = 0;
     const handler = (body, res) => {
@@ -801,8 +824,8 @@ describe("audit fixes", () => {
       assert.deepEqual(await Promise.all([send("alice", "/v1/chat/completions"), send("bob", "/p/other/v1/chat/completions")]), [200, 200]);
       assert.equal(peak, 2);
       peak = 0;
-      assert.deepEqual((await Promise.all([send("alice", "/v1/chat/completions"), send("bob", "/v1/chat/completions")])).sort(), [200, 429]);
-      assert.equal(peak, 1);
+      assert.deepEqual((await Promise.all([send("alice", "/v1/chat/completions"), send("bob", "/v1/chat/completions")])), [200, 200]);
+      assert.equal(peak, 2);
     } finally {
       proxy.closeAllConnections();
       upstream.server.closeAllConnections();
