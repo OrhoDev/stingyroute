@@ -66,6 +66,8 @@ npx stingyroute codex     # or run Codex through it
 
 No keys yet? Run `npx stingyroute connect`. It turns on a running Ollama, signs you in to OpenRouter in the browser, and walks you through free Gemini and Groq keys. With no other keys set up, it starts in `free-only` mode, so StingyRoute never uses a paid provider. Google and Groq do bill keys from accounts with billing turned on, so use a key without billing to stay free. Free cloud tiers have daily limits and may log or train on your prompts. Groq's free tier alone is too small for most coding agents.
 
+**Know what will change before it changes:** run `npx stingyroute explain on`, and Claude Code tells you in plain words what it is about to do and which files it will touch, then waits for your yes. It is off until you turn it on. See [Explain first](https://orhodev.github.io/stingyroute/docs.html#explain).
+
 **What Claude Code gets (Pro, Max, Ultra, Team, Enterprise or an API key):** `npx stingyroute` adds a Claude Code plugin that shortens command output over about 12,000 characters, keeping the start and the end, and stops repeated tool calls. It covers the terminal and the desktop app's Code tab. Restart Claude Code and use it as usual, and run the same command again to update. Claude Code keeps its own login and still talks straight to Anthropic. If you have Git, you can also install it from inside Claude Code: `/plugin install stingyroute --marketplace OrhoDev/stingyroute`. A subscription has a flat price, so this doesn't lower your bill, but your usage limits may last a little longer. Routing, spend caps and the dashboard need the proxy and API keys.
 
 **ChatGPT plan:** run `npx stingyroute codex`. It asks once, then runs Codex through the local proxy with your own ChatGPT login.
