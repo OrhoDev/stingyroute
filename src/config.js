@@ -231,6 +231,8 @@ export const DEFAULT_SETTINGS = {
   updateCheck: true,
   // Conversation size in tokens at which Claude Code users are told that it has become long. 0 is off.
   longChatWarning: 150_000,
+  // Claude Code shows a popup that says in plain words what will change, before the first edit of each request.
+  explainFirst: false,
   runtimes: Object.freeze({ wakeIdleMinutes: DEFAULT_WAKE_IDLE_MINUTES }),
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
@@ -710,6 +712,8 @@ export function validateConfig(raw) {
   settings.agentBudgets = normalizeAgentBudgets(settings.agentBudgets);
   settings.subagentLimits = normalizeSubagentLimits(settings.subagentLimits);
   settings.longChatWarning = nonNegative(settings.longChatWarning ?? DEFAULT_SETTINGS.longChatWarning, "settings.longChatWarning");
+  settings.explainFirst ??= DEFAULT_SETTINGS.explainFirst;
+  if (typeof settings.explainFirst !== "boolean") throw new Error("settings.explainFirst must be true or false");
   settings.runtimes = normalizeRuntimes(settings.runtimes);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
@@ -1038,6 +1042,8 @@ export function mergeEditableConfig(live, payload) {
   settings.agentBudgets = mergeAgentBudgets(live.settings?.agentBudgets, payload.settings?.agentBudgets);
   settings.subagentLimits = mergeSubagentLimits(live.settings?.subagentLimits, payload.settings?.subagentLimits);
   settings.longChatWarning = nonNegative(settings.longChatWarning ?? DEFAULT_SETTINGS.longChatWarning, "settings.longChatWarning");
+  settings.explainFirst ??= DEFAULT_SETTINGS.explainFirst;
+  if (typeof settings.explainFirst !== "boolean") throw new Error("settings.explainFirst must be true or false");
   settings.runtimes = normalizeRuntimes({
     ...live.settings?.runtimes,
     ...plainObject(payload.settings?.runtimes, "settings.runtimes"),

@@ -210,6 +210,14 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - `backgroundShare` is the share of sessions whose `entrypoint` starts with `sdk-` (`claude -p` and the Agent SDK).
 - `settings.longChatWarning` (default `150000`, `0` is off): the `Stop` hook reads the last 512 KB of the session file and shows a `systemMessage` at that size and at each doubling. `SessionStart` uses `prompt_cache_likely_expired` and `context_tokens` from 50,000 tokens up. Claude itself does not see either message.
 
+### Explain first (`settings.explainFirst`, `src/explain-first.js`)
+
+- Default `false`. Claude Code plugin only. While on, the MCP server also lists `explain_change`.
+- `PreToolUse` refuses the first `Edit`, `Write` or `NotebookEdit` of a request (`prompt_id`) until `explain_change` was called, and answers `ask` for that call with the popup text. `PostToolUse` of it means that the user agreed. After two refusals without an explanation, the edit itself is sent to the user.
+- A file outside the explanation gets `ask`. Files agreed on stay open for 30 minutes across requests. The temporary folder and `~/.claude` are exempt unless the project is inside them.
+- Shell commands that match the list in `RISKY` get `ask`. When Claude Code reports `bashEditDiff`, changed files outside the explanation are shown to the user afterwards.
+- Skipped when `CLAUDE_CODE_SESSION_ATTENDED` is `0`, for `sdk-` entry points, and in the `plan` and `dontAsk` modes. State: `<home>/hook-explain.json`, 24 hours.
+
 ### Update check (`settings.updateCheck`, `src/update-check.js`)
 
 - Default `true`. The plugin's MCP server and `stingyroute start` in a terminal read `https://registry.npmjs.org/stingyroute/latest` at most once a day and keep the version in `update-check.json`.

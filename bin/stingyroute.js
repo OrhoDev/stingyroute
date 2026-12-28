@@ -122,6 +122,7 @@ Usage (bring your own API keys):
   stingyroute budget --subagent-calls 60    Stop each Claude Code subagent after 60 tool calls (subscriptions too).
                                             --subagents 0.50 limits its spend with API keys,
                                             --max-subagents 20 how many one session may start
+  stingyroute explain on|off                Claude Code says in plain words what will change, before it changes files.
   stingyroute stats
   stingyroute [--port 8787] receipt         Screenshot-friendly spend receipt from the running proxy
   stingyroute [--port 8787] doctor
@@ -643,6 +644,7 @@ if (invokedDirectly()) {
     else if (command === "start") await cmdStart(args);
     else if (command === "stats") cmdStats(args);
     else if (command === "budget") await (await import("../src/budget-cli.js")).runBudgetCli(args);
+    else if (command === "explain") await (await import("../src/budget-cli.js")).runExplainCli(args);
     else if (command === "receipt") await exitWhenWritten(await runReceipt(args));
     else if (command === "doctor") await cmdDoctor(args);
     else if (command === "sync") await cmdSync(args);

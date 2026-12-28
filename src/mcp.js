@@ -11,6 +11,7 @@ import { writeBlob } from "./blobs.js";
 import { findProgram } from "./find-binary.js";
 import { BLOB_MODES, sliceBlob } from "./blob-slice.js";
 import { lookupCachedImage, storeCachedImage, sha256Hex } from "./image-cache.js";
+import { EXPLAIN_SCHEMA, EXPLAIN_TOOL } from "./explain-first.js";
 import { formatReport, planReport } from "./plan-report.js";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
@@ -848,6 +849,8 @@ async function planUsage({ days = 7 } = {}) {
 }
 
 export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
+  // The popup is shown by the plugin's hook before this runs, so getting here means that the user agreed.
+  if (name === EXPLAIN_TOOL) return toolResult("The user agreed. Go ahead, and stay within the files you named. Another file asks the user again.");
   if (name === "plan_usage") return toolResult(await planUsage(args));
   if (name === "delegate_cheap") return toolResult(await delegateCheap(args, config));
   if (name === "read_image_cached") return toolResult(await readImageCached(args, config));
@@ -902,7 +905,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
     };
   }
   if (message.method === "ping") return { jsonrpc: "2.0", id: message.id, result: {} };
-  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: TOOLS } };
+  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: config.settings?.explainFirst === true ? [...TOOLS, EXPLAIN_SCHEMA] : TOOLS } };
   if (message.method === "tools/call") {
     try {
       const result = await callMcpTool(message.params?.name, message.params?.arguments || {}, config);

@@ -114,6 +114,22 @@ async function running(config, pathName, body) {
   return data || {};
 }
 
+export async function runExplainCli(args) {
+  const want = args._[1];
+  if (want !== undefined && want !== "on" && want !== "off") throw new Error(`Usage: ${SELF} explain on|off`);
+  const config = loadConfig({ port: args.port, local: args.local });
+  const live = await running(config, "/api/config");
+  const settings = (live || config).settings;
+  if (want === undefined) return void console.log(`Explain first is ${settings?.explainFirst === true ? "on" : "off"}. Change it with: ${SELF} explain on|off`);
+  if (live && settings?.explainFirst === undefined) throw new Error(`The proxy on port ${config.runtime.port} is an older version without this setting. Restart it with this version, then run this again.`);
+  const edit = { settings: { explainFirst: want === "on" } };
+  if (live) await running(config, "/api/config", edit);
+  else saveLiveConfig(config, edit);
+  console.log(want === "on"
+    ? "Explain first is on. Before Claude changes files, a popup says in plain words what will change.\nIt needs the Claude Code plugin of this version. Start a new Claude Code session to use it."
+    : "Explain first is off.");
+}
+
 export async function runBudgetCli(args) {
   const config = loadConfig({ port: args.port, local: args.local });
   if (args.testAlert) {
