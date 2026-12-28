@@ -167,7 +167,9 @@ describe("explain first in the plugin", () => {
     }, e, async () => "next");
     const edit = () => hook("pre-tool", "Edit", { file_path: path.join(CWD, "src/booking.js"), old_string: "a", new_string: "b" });
     assert.match((await answer("Stop")).deny, /said no/);
-    assert.match((await answer("Explain more")).deny, /in more detail/);
+    assert.match((await answer("Explain more")).deny, /"details"[\s\S]*Do not ask for approval in your reply/);
+    await answer("Stop", { tool: NAME, ...EXPLAINED, details: ["Sam books Friday at 3.", "Sam cancels on Wednesday."] });
+    assert.match(asked.at(-1)[0], /In more detail:\n• Sam books Friday at 3\.\n• Sam cancels on Wednesday\.\n\nCould also affect/);
     assert.match((await answer("Only for members")).deny, /They answered: Only for members/);
     assert.match((await answer(new Error("dismissed"))).deny, /without agreeing/);
     assert.equal((await edit()).permissionDecision, "deny");

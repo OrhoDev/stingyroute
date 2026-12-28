@@ -10,9 +10,11 @@ const [YES, MORE, NO] = ["Go ahead", "Explain more", "Stop"];
 function question(input) {
   const files = texts(input.files, 200);
   const affects = texts(input.mayAffect, 5);
+  const details = texts(input.details, 10);
   return [
     plain(input.title), "",
     ...texts(input.changes, 5).map((item) => `• ${item}`), "",
+    ...(details.length ? ["In more detail:", ...details.map((item) => `• ${item}`), ""] : []),
     ...(affects.length ? [`Could also affect: ${affects.join(", ")}`] : []),
     `${files.length === 1 ? "File" : `Files (${files.length})`}: ${files.slice(0, 8).join(", ")}${files.length > 8 ? `, and ${files.length - 8} more` : ""}`,
     `Undo: ${input.undo === "easy" ? "easy" : "HARD TO UNDO"}`, "",
@@ -43,7 +45,7 @@ export const register = (on) => {
     } catch {
       return { deny: "The user closed the question without agreeing. Do not change any files. Ask what they would like instead." };
     }
-    if (answer === MORE) return { deny: `The user did not agree yet. They want to understand this better. Explain it in more detail in your reply, in everyday words with an example of what a user of the product would see. Then call ${e.tool} again.` };
+    if (answer === MORE) return { deny: `The user did not agree yet. They want to understand this better. Call ${e.tool} again now and put the longer explanation in "details": everyday words, with an example of what a person using the product does and sees. If you already gave details, explain it in a different, simpler way. Do not ask for approval in your reply, because the user answers in that window.` };
     if (answer === NO) return { deny: "The user said no. Do not change any files. Ask what they would like instead." };
     if (answer !== YES) return { deny: `The user did not agree yet. They answered: ${plain(answer)}\nTake that into account, then call ${e.tool} again.` };
     const agreed = { session: await $.session.id(), cwd: await $.session.cwd(), input: { title: input.title, files: input.files } };

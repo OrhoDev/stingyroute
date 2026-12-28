@@ -23,6 +23,7 @@ export const EXPLAIN_SCHEMA = {
     properties: {
       title: { type: "string", description: "What this changes, in at most 10 plain words, such as: Customers can cancel a booking" },
       changes: { type: "array", items: { type: "string" }, description: "1 to 5 short sentences on what will be different. No code, no file names" },
+      details: { type: "array", items: { type: "string" }, description: "Only when the user asked for more: up to 10 sentences that go deeper, with an example of what a person using the product does and sees" },
       files: { type: "array", items: { type: "string" }, description: "Every file you expect to create, edit or delete. End a folder with / to include all of it" },
       mayAffect: { type: "array", items: { type: "string" }, description: "Other parts of the product that could behave differently. Leave out if there are none" },
       undo: { type: "string", enum: ["easy", "hard"], description: "hard if it deletes data, changes a database or reaches the outside world" },
@@ -105,6 +106,8 @@ export function shellWrites(command, cwd) {
 function popup(input, cwd) {
   const files = texts(input.files);
   const lines = [`Claude wants to: ${plain(input.title, 120)}`, "", ...texts(input.changes).slice(0, 5).map((item) => `  - ${plain(item)}`)];
+  const details = texts(input.details).slice(0, 10);
+  if (details.length) lines.push("", "In more detail:", ...details.map((item) => `  - ${plain(item)}`));
   const affects = texts(input.mayAffect).slice(0, 5).map((item) => plain(item, 80));
   if (affects.length) lines.push("", `Could also affect (Claude's guess): ${affects.join(", ")}`);
   lines.push("", `Files (${files.length}): ${files.slice(0, LIST_MAX).map((file) => shown(file, cwd)).join(", ")}${files.length > LIST_MAX ? `, and ${files.length - LIST_MAX} more` : ""}`);
