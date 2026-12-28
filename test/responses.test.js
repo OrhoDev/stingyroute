@@ -502,6 +502,11 @@ describe("responses frontend", () => {
       assert.equal(history.status, "completed");
       assert.match(history.output[0].content[0].text, /BLOCKED: Loop detected/);
 
+      // Codex polls a running command the same way, which is not a loop.
+      const waiting = { model: "auto", input: repeated.input.map((item) => (item.type === "function_call" ? { ...item, name: "write_stdin" } : item)) };
+      const waited = await (await fetch(`http://127.0.0.1:${port}/v1/responses`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(waiting) })).text();
+      assert.doesNotMatch(waited, /Loop detected/);
+
       const twoPrior = {
         model: "auto",
         stream: true,
