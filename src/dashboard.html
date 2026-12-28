@@ -399,6 +399,28 @@
         </details>
       </section>
       <section>
+        <details class="fold" id="subagentFold">
+        <summary><h2>Subagent limits</h2><span class="fold-line" id="subagentLine">No limits set</span></summary>
+        <div class="body">
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Subagents</th><th class="num">Most spend each</th><th class="num">Most tool calls each</th><th></th></tr></thead>
+            <tbody id="subagentRows"></tbody>
+          </table></div>
+          <form id="subagentForm">
+            <input id="subagentType" placeholder="Type, or empty for all" aria-label="Subagent type, or empty for all" maxlength="80">
+            <input id="subagentUsd" type="number" min="0" step="0.01" placeholder="$ each" aria-label="Dollars for each subagent">
+            <input id="subagentCalls" type="number" min="1" max="100000" step="1" placeholder="Tool calls each" aria-label="Tool calls for each subagent">
+            <button type="submit" id="subagentSave">Set limits</button>
+          </form>
+          <p class="fold-line" id="subagentNote" role="status">An empty box leaves that limit as it is. Dollars apply with API keys. Tool calls apply to Claude Code with the StingyRoute plugin, on a subscription too.</p>
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Stopped at</th><th>Session</th><th>Subagent</th><th>Limit reached</th></tr></thead>
+            <tbody id="subagentStops"></tbody>
+          </table></div>
+        </div>
+        </details>
+      </section>
+      <section>
         <details class="fold" id="guardFold">
         <summary><h2>Auto mode and agent limits</h2><span class="fold-line" id="guardLine">No safeguards requests or stops yet</span></summary>
         <div class="body">
@@ -1471,6 +1493,65 @@
         note.textContent = err.message;
       }
     }
+    let subagentButtons = [];
+    async function saveSubagents(edit, done) {
+      const note = document.getElementById("subagentNote");
+      try {
+        await saveSettings({ subagentLimits: edit });
+        note.textContent = done;
+        await tick();
+        return true;
+      } catch (err) {
+        note.textContent = err.message;
+        return false;
+      }
+    }
+    function renderSubagents(data) {
+      const { limits, stops = [] } = data.subagentLimits || {};
+      const rows = [["All types", limits || {}], ...Object.entries((limits || {}).types || {})].filter(([, row]) => row.maxUsd != null || row.maxToolCalls != null);
+      const spent = ((data.agentGuard || {}).stops || []).filter((row) => row.kind === "subagent_budget");
+      const reached = [
+        ...stops.map((row) => ({ ...row, limit: plural(row.max, "tool call") })),
+        ...spent.map((row) => ({ ...row, type: "", limit: "Spend" }))
+      ].sort((a, b) => new Date(b.at) - new Date(a.at));
+      document.getElementById("subagentLine").textContent = [rows.length ? plural(rows.length, "limit") + " set" : "No limits set", reached.length ? plural(reached.length, "subagent") + " stopped" : ""].filter(Boolean).join(" · ");
+      fillRows("subagentRows", rows.map(([name, row]) => [
+        [name], [row.maxUsd == null ? "-" : "$" + row.maxUsd.toFixed(2)], [row.maxToolCalls == null ? "-" : tokens(row.maxToolCalls)]
+      ]), "No limits set. Subagents can use as much as they want", 4);
+      // The rows are redrawn every few seconds, so the focused button is found again by its place.
+      const focused = subagentButtons.indexOf(document.activeElement);
+      subagentButtons = rows.map(([name], at) => {
+        const button = el("button", { type: "button" }, "Remove");
+        button.setAttribute("aria-label", "Remove limits for " + name);
+        button.disabled = Boolean(data.tunnel);
+        const none = { maxUsd: null, maxToolCalls: null };
+        button.onclick = () => saveSubagents(at === 0 && name === "All types" ? none : { types: { [name]: null } }, "Removed limits for " + name + ".");
+        const cell = document.createElement("td");
+        cell.append(button);
+        document.getElementById("subagentRows").children[at].append(cell);
+        return button;
+      });
+      if (focused >= 0 && subagentButtons[focused]) subagentButtons[focused].focus();
+      fillRows("subagentStops", reached.map((row) => [
+        [new Date(row.at).toLocaleTimeString()], [String(row.session).slice(0, 8)], [[row.type, String(row.agent).slice(0, 12)].filter(Boolean).join(" ")], [row.limit]
+      ]), "No subagent has reached a limit", 4);
+      for (const id of ["subagentType", "subagentUsd", "subagentCalls", "subagentSave"]) document.getElementById(id).disabled = Boolean(data.tunnel);
+    }
+    document.getElementById("subagentForm").onsubmit = async (event) => {
+      event.preventDefault();
+      const form = event.target;
+      const type = document.getElementById("subagentType").value.trim();
+      const entry = {};
+      for (const [id, field] of [["subagentUsd", "maxUsd"], ["subagentCalls", "maxToolCalls"]]) {
+        const text = document.getElementById(id).value.trim();
+        if (text !== "") entry[field] = Number(text);
+      }
+      if (!Object.keys(entry).length) {
+        document.getElementById("subagentNote").textContent = "Fill in dollars, tool calls or both.";
+        return;
+      }
+      if (await saveSubagents(type ? { types: { [type]: entry } } : entry, "Saved limits for " + (type ? type + " subagents." : "all subagents."))) form.reset();
+    };
     let budgetButtons = [];
     const BUDGET_STATUS = { ok: "OK", shared: "Shared limit", warning: "Almost used up", stopped: "Stopped", paused: "Paused" };
     function renderBudgets(data) {
@@ -1873,6 +1954,7 @@
       renderDiagnostics(data);
       renderFleet(data);
       renderBudgets(data);
+      renderSubagents(data);
       renderGuard(data);
       renderWakes(data);
       renderThinking(data);

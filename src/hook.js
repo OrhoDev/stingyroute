@@ -8,6 +8,7 @@ import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText
 import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
+import { countToolCall, finishSubagent, subagentLimit } from "./subagent-limits.js";
 
 const TARGETS = new Set(["claude", "copilot", "cursor", "codex", "antigravity", "gemini-cli"]);
 const LOOP_TTL_MS = 5 * 60 * 1000;
@@ -15,6 +16,7 @@ const LOOP_MAX = 200;
 const TEXT_FIELDS = ["stdout", "stderr", "content", "text", "output", "result"];
 const HOOK_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const HOOK_BIN = path.join(HOOK_ROOT, "bin", "stingyroute.js");
+const SUBAGENT_FILE = "hook-subagents.json";
 const LOOP_LOCK_WAIT_MS = 8000;
 const LOOP_LOCK_STALE_MS = 15000;
 
@@ -366,6 +368,32 @@ function updateStore(name, fn) {
   });
 }
 
+// Counts a Claude Code subagent's tool call against its limit. The main agent has no agent_id and is never limited.
+function countSubagentCall(payload, tool, settings) {
+  const limits = settings?.subagentLimits;
+  if (!payload.agent_id || subagentLimit(limits, payload.agent_type, "maxToolCalls") === null) return null;
+  let verdict = null;
+  updateStore(SUBAGENT_FILE, (entries) => {
+    const counted = countToolCall(entries, {
+      scope: loopScope(payload), session: String(payload.session_id || ""), agent: String(payload.agent_id), type: String(payload.agent_type || ""), tool, limits, now: Date.now(),
+    });
+    verdict = counted.verdict;
+    return counted.entries;
+  });
+  return verdict;
+}
+
+// Subagents that reached their tool call limit in the last day, newest first.
+export function subagentStops() {
+  try {
+    const { entries } = readHookJsonFile(hookHomeFile(SUBAGENT_FILE), { entries: [] });
+    return (Array.isArray(entries) ? entries : []).filter((entry) => entry?.hitAt && Date.now() - entry.hitAt <= 24 * 60 * 60 * 1000).sort((a, b) => b.hitAt - a.hitAt).slice(0, 50)
+      .map(({ session, agent, type, max, hitAt }) => ({ session, agent, type, max, at: new Date(hitAt).toISOString() }));
+  } catch {
+    return [];
+  }
+}
+
 // Returns a Read response that points at the earlier identical read, or null to leave the read alone.
 function rereadOutput(payload, config) {
   if (config.settings?.rereadReferences === false) return null;
@@ -522,8 +550,7 @@ function cursorOutput(payload, config) {
   return { updated_mcp_tool_output: cleaned, _stats: stats };
 }
 
-function denyPayload(target, count) {
-  const reason = loopReason(count);
+function denyPayload(target, reason) {
   if (target === "claude") {
     return {
       hookSpecificOutput: {
@@ -556,13 +583,23 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
       if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
       return { stdout: {}, exitCode: 0 };
     }
-    if (isWaiting(identified.name, identified.input)) return { stdout: {}, exitCode: 0 };
+    const limited = target === "claude" ? countSubagentCall(payload, identified.name, config.settings) : null;
+    if (limited?.deny) {
+      if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
+      return { stdout: { ...denyPayload(target, limited.deny), ...(limited.stop ? { continue: false, stopReason: limited.deny } : {}) }, exitCode: 0 };
+    }
+    const allowed = limited?.warn ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: limited.warn } } : {};
+    if (isWaiting(identified.name, identified.input)) return { stdout: allowed, exitCode: 0 };
     const loop = recordHookLoop(identified.name, identified.input, config.settings || DEFAULT_SETTINGS, Date.now(), loopScope(payload));
     if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
-    if (!loop.blocked) return { stdout: {}, exitCode: 0 };
-    const denied = denyPayload(target, loop.count);
+    if (!loop.blocked) return { stdout: allowed, exitCode: 0 };
+    const denied = denyPayload(target, loopReason(loop.count));
     if (target === "gemini-cli") return denied;
     return { stdout: denied, exitCode: 0 };
+  }
+  if (event === "subagent-stop") {
+    if (payload?.agent_id && fs.existsSync(hookHomeFile(SUBAGENT_FILE))) updateStore(SUBAGENT_FILE, (entries) => finishSubagent(entries, loopScope(payload)));
+    return { stdout: {}, exitCode: 0 };
   }
   if (event === "pre-compact") {
     // Compaction removes earlier reads from context, so nothing may point back at them.
@@ -662,12 +699,13 @@ export function printHookConfig(target) {
   const snippets = {
     claude: {
       path: "~/.claude/settings.json",
-      note: "PostToolUse can rewrite tool output. PreToolUse only denies loops. StingyRoute does not rewrite commands with updatedInput, including in auto mode. PreCompact resets unchanged re-read tracking. The matcher is * so any other tool call resets the loop streak. If your settings still use Bash|PowerShell, change it to *. Invoke node directly, not a .cmd or .bat shim.",
+      note: "PostToolUse can rewrite tool output. PreToolUse denies loops, and calls past a subagent's limit. StingyRoute does not rewrite commands with updatedInput, including in auto mode. PreCompact resets unchanged re-read tracking. SubagentStop resets a subagent's call count. The matcher is * so any other tool call resets the loop streak. If your settings still use Bash|PowerShell, change it to *. Invoke node directly, not a .cmd or .bat shim.",
       config: {
         hooks: {
           PostToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "post-tool") }] }],
           PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "pre-tool") }] }],
           PreCompact: [{ hooks: [{ type: "command", command: hookCliCommand(target, "pre-compact") }] }],
+          SubagentStop: [{ hooks: [{ type: "command", command: hookCliCommand(target, "subagent-stop") }] }],
         },
       },
     },
