@@ -5,7 +5,7 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { ensureHome, stingyHome } from "./config.js";
-import { findBinary } from "./find-binary.js";
+import { findBinary, missingInWsl } from "./find-binary.js";
 import { buildSpawn } from "./wrapper.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -49,12 +49,14 @@ function claudeCommand(env) {
 }
 
 // Installs the Claude Code plugin through Claude Code itself, or updates it. Claude Code keeps its own login and connection.
-export function setupClaude({ env = process.env, log = console.log } = {}) {
+export function setupClaude({ env = process.env, log = console.log, platform = process.platform } = {}) {
   if (hasManualHooks(env)) {
     log("StingyRoute's hooks are already in your Claude Code settings.json, so there is nothing to install.");
     log("To switch to the plugin, remove those hooks and run this again.");
     return false;
   }
+  const missing = missingInWsl("claude", env, platform);
+  if (missing) throw new Error(missing);
   const claude = claudeCommand(env);
   if (!claude) throw new Error('Neither "claude" nor "npx" was found on PATH. Install Claude Code (https://code.claude.com/docs/en/setup), then run this again.');
   if (claude.prefix.length) log('The "claude" command is not on PATH, so this uses Anthropic\'s npm package to set up the desktop app. The first download can take a minute.');

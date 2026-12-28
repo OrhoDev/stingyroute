@@ -103,14 +103,33 @@ function responseHeaders(headers) {
   return Object.fromEntries(Object.entries(headers).filter(([name]) => !DROPPED_RESPONSE_HEADERS.has(name)));
 }
 
+const WAIT_NAME = /^(wait\w*|sleep|write_stdin)$/i;
+const WAIT_INPUT = /(^|[;&|"'`]\s*)(sleep|Start-Sleep|wait|gh (run|pr checks))\b|\btools\.(wait\w*|sleep|write_stdin)\(/i;
+const STILL_RUNNING = /^Script running with cell ID|^Process running with session ID|"session_id"\s*:\s*\d/m;
+
+// The part of a result that says whether anything changed. Codex adds a new id and run time to every one, and an agent
+// that waits for something still running is not in a loop, so those results never count as equal.
+function comparableResult(item, call) {
+  const parts = Array.isArray(item.output) ? item.output : [item.output ?? ""];
+  const text = parts.map((part) => (typeof part === "string" ? part : part?.text ?? JSON.stringify(part))).join("\n");
+  const input = call?.arguments ?? call?.input;
+  if (STILL_RUNNING.test(text) || WAIT_NAME.test(call?.name || "") || WAIT_INPUT.test(typeof input === "string" ? input : JSON.stringify(input ?? ""))) return `waiting:${item.call_id}`;
+  return text
+    .replace(/^(Script \w+\n)?(Chunk ID: [^\n]*\n)?Wall time:? [^\n]*\n/, "$1")
+    .replace(/"(chunk_id|wall_time_seconds)"\s*:\s*("[^"]*"|[\d.eE+-]+)/g, '"$1":0')
+    .replace(/("metadata":\{"exit_code":-?\d+,"duration_seconds":)[\d.eE+-]+/g, (_, head) => `${head}0`);
+}
+
 // The loop guard reads OpenAI-shaped history. This view is for inspection only and is never sent.
 function loopView(input) {
   const view = [];
+  const calls = new Map();
   for (const item of input) {
     if (item?.type === "function_call" || item?.type === "custom_tool_call") {
+      calls.set(item.call_id, item);
       view.push({ role: "assistant", tool_calls: [{ id: item.call_id, name: item.name, arguments: item.arguments ?? item.input }] });
     } else if (item?.type === "function_call_output" || item?.type === "custom_tool_call_output") {
-      view.push({ role: "tool", tool_call_id: item.call_id, content: JSON.stringify(item.output ?? "") });
+      view.push({ role: "tool", tool_call_id: item.call_id, content: comparableResult(item, calls.get(item.call_id)) });
     } else if (item?.role) {
       view.push({ role: item.role, content: "" });
     }

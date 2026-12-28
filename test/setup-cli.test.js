@@ -7,11 +7,11 @@ import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { PROVIDER_KEY_NAMES, loadConfig } from "../src/config.js";
-import { codexUsesChatgpt, hasManualHooks } from "../src/setup-cli.js";
+import { codexUsesChatgpt, hasManualHooks, setupClaude } from "../src/setup-cli.js";
 import { handleHookEvent } from "../src/hook.js";
 import { optimizeNativeAnthropicTrailing } from "../src/optimizer.js";
 import { offerSubscription } from "../src/wrapper.js";
-import { findBinary } from "../src/find-binary.js";
+import { findBinary, missingInWsl } from "../src/find-binary.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const BIN = path.join(ROOT, "bin", "stingyroute.js");
@@ -36,7 +36,7 @@ beforeEach(() => {
     if (process.platform === "win32") fs.writeFileSync(`${file}.cmd`, `@"${process.execPath}" "%~dp0fake.cjs" %*\r\n`);
     else fs.writeFileSync(file, `#!/bin/sh\nexec "${process.execPath}" "${path.join(dir, "bin", "fake.cjs")}" "$@"\n`, { mode: 0o755 });
   }
-  env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|port|host|proxy_api_key|fake_.*|.*_api_key)$/i.test(key)));
+  env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|port|host|proxy_api_key|wsl_distro_name|fake_.*|.*_api_key)$/i.test(key)));
   Object.assign(env, { PATH: path.join(dir, "bin"), STINGYROUTE_HOME: path.join(dir, "home"), CLAUDE_CONFIG_DIR: path.join(dir, "claude"), FAKE_OUT: path.join(dir, "out") });
   saved = Object.fromEntries([...PROVIDER_KEY_NAMES, "STINGYROUTE_HOME"].map((name) => [name, process.env[name]]));
   for (const name of PROVIDER_KEY_NAMES) delete process.env[name];
@@ -108,6 +108,34 @@ describe("setup claude", () => {
     const missing = run(["setup", "claude"], { PATH: path.join(dir, "home") });
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /Neither "claude" nor "npx" was found/);
+  });
+});
+
+describe("inside WSL, where Windows programs are on PATH too", () => {
+  const only = (t, ...files) => {
+    const real = fs.statSync;
+    const has = (file) => files.some((name) => path.resolve(name) === path.resolve(String(file)));
+    t.mock.method(fs, "statSync", (file, ...rest) => (has(file) ? { isFile: () => true } : real(file, ...rest)));
+    const access = fs.accessSync;
+    t.mock.method(fs, "accessSync", (file, ...rest) => (has(file) ? undefined : access(file, ...rest)));
+  };
+  const wsl = (PATH) => ({ ...env, PATH, WSL_DISTRO_NAME: "Ubuntu" });
+
+  it("skips a Windows program and takes the Linux one, wherever it is on PATH", (t) => {
+    only(t, "/mnt/c/nodejs/claude", "/opt/linux/claude");
+    assert.equal(findBinary("claude", wsl("/mnt/c/nodejs:/opt/linux"), "linux"), path.resolve("/opt/linux/claude"));
+    assert.equal(findBinary("claude", wsl("/mnt/c/nodejs"), "linux"), null);
+    const plainLinux = { PATH: "/mnt/c/nodejs" };
+    assert.equal(findBinary("claude", plainLinux, "linux"), path.resolve("/mnt/c/nodejs/claude"), "only WSL is special");
+  });
+
+  it("asks for Claude Code inside WSL instead of running the Windows one or npx", (t) => {
+    only(t, "/mnt/c/nodejs/claude", "/opt/linux/npx");
+    assert.throws(() => setupClaude({ env: wsl("/mnt/c/nodejs:/opt/linux"), platform: "linux", log() {} }), /not installed inside WSL[\s\S]*claude\.ai\/install\.sh/);
+    assert.deepEqual(fs.readdirSync(env.STINGYROUTE_HOME), [], "nothing is written");
+    assert.match(missingInWsl("codex", wsl(""), "linux"), /not installed inside WSL[\s\S]*@openai\/codex/);
+    assert.equal(missingInWsl("claude", { PATH: "" }, "linux"), null);
+    assert.equal(missingInWsl("claude", wsl(""), "win32"), null);
   });
 });
 

@@ -15,7 +15,7 @@ import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSs
 import { finalizeStreamAccounting, resolveAgent, iterateSse, sseToOpenAIResponse } from "./router.js";
 import { noteGuardedLane, routeWithLanePolicies } from "./aux-offload.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
-import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
+import { CODEX_WAIT_TOOLS, responsesRequestToChat, responsesToolMap, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, readHookState } from "./hook.js";
@@ -786,7 +786,8 @@ async function handleResponses(req, res, config) {
   });
   // As in handleChat, repeats are judged on the results the client sent.
   const loopMessages = parsed === asSent ? openaiBody.messages : responsesRequestToChat(asSent).messages;
-  const history = livelock.blocked ? livelock : checkHistoryLoop(loopMessages, config.settings);
+  const loopSettings = { ...config.settings, loopAllowlist: [...(config.settings?.loopAllowlist || []), ...CODEX_WAIT_TOOLS] };
+  const history = livelock.blocked ? livelock : checkHistoryLoop(loopMessages, loopSettings);
   if (history.blocked) {
     if (!livelock.blocked) {
       noteStall(laneKey(parsed, req.headers));
@@ -831,7 +832,7 @@ async function handleResponses(req, res, config) {
       }
       return json(res, result.status, result.json);
     }
-    const loop = checkResponseLoop(loopMessages, result.json, config.settings);
+    const loop = checkResponseLoop(loopMessages, result.json, loopSettings);
     if (loop.blocked) {
       noteStall(laneKey(parsed, req.headers));
       recordLoopBlock(loadState());
@@ -843,7 +844,7 @@ async function handleResponses(req, res, config) {
       }
       return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
     }
-    return json(res, 200, chatResponseToResponses(result.json, parsed.model || openaiBody.model));
+    return json(res, 200, chatResponseToResponses(result.json, parsed.model || openaiBody.model, responsesToolMap(asSent)));
   }
 
   let sseText = result.sseText;
@@ -866,7 +867,7 @@ async function handleResponses(req, res, config) {
   const usage = parseUsage(assembled.usage || {});
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
-  const loop = checkResponseLoop(loopMessages, assembled, config.settings);
+  const loop = checkResponseLoop(loopMessages, assembled, loopSettings);
   if (loop.blocked) {
     noteStall(laneKey(parsed, req.headers));
     recordLoopBlock(loadState());
@@ -876,7 +877,7 @@ async function handleResponses(req, res, config) {
   }
 
   res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
-  res.end(streamChatToResponsesSse(assembled, parsed.model || openaiBody.model));
+  res.end(streamChatToResponsesSse(assembled, parsed.model || openaiBody.model, responsesToolMap(asSent)));
   } finally {
     // Covers aborts and early returns; releaseBudget is idempotent.
     result?.releaseBudget?.();

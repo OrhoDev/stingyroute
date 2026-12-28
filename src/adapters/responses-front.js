@@ -9,6 +9,12 @@ const HOSTED_TOOL_TYPES = new Set([
   "image_generation",
 ]);
 
+// Extras that Codex always lists. They run at OpenAI or load more tools, and Codex works without them.
+const OPTIONAL_TOOL_TYPES = new Set(["web_search", "web_search_preview", "image_generation", "tool_search"]);
+
+// Codex calls these again and again, with the same arguments, while a command or another agent is still working.
+export const CODEX_WAIT_TOOLS = ["wait", "write_stdin", "clock__sleep", "collaboration__wait_agent", "multi_agent_v1__wait_agent"];
+
 // Computer use cannot be expressed in Chat Completions. It only works forwarded to OpenAI's own /v1/responses.
 export const COMPUTER_TOOL_TYPES = new Set(["computer", "computer_use_preview", "computer_use"]);
 export const COMPUTER_ITEM_TYPES = new Set(["computer_call", "computer_call_output"]);
@@ -128,11 +134,63 @@ function flushAssistantText(messages, pending) {
   return null;
 }
 
-function mapTools(tools) {
-  if (!Array.isArray(tools)) return undefined;
+// Chat Completions has one flat list of names, up to 64 letters, digits, "_" and "-".
+function chatToolName(namespace, name) {
+  const full = !namespace || namespace === "functions" ? String(name || "") : `${namespace}${namespace.endsWith("__") ? "" : "__"}${name}`;
+  if (!namespace) return full;
+  const safe = full.replace(/[^\w-]/g, "_");
+  return safe.length <= 64 ? safe : `${safe.slice(0, 55)}_${crypto.createHash("sha256").update(full).digest("hex").slice(0, 8)}`;
+}
+
+// Every tool of a request with its namespace. Codex groups tools, and its newest models list them in an input item.
+function listTools(body) {
+  const found = [];
+  const add = (tools, namespace) => {
+    for (const tool of Array.isArray(tools) ? tools : []) {
+      if (!tool || typeof tool !== "object") continue;
+      if (tool.type === "namespace") add(tool.tools, String(tool.name || ""));
+      else found.push({ tool, namespace });
+    }
+  };
+  add(body?.tools, "");
+  for (const item of Array.isArray(body?.input) ? body.input : []) if (item?.type === "additional_tools") add(item.tools, "");
+  return found;
+}
+
+// Which Codex tool each converted name stands for. Pass it on with the reply, so that Codex gets its own call back.
+export function responsesToolMap(body) {
+  const map = new Map();
+  for (const { tool, namespace } of listTools(body)) {
+    if (tool.type !== "custom" && !namespace) continue;
+    map.set(chatToolName(namespace, tool.name), { custom: tool.type === "custom", name: tool.name, ...(namespace && namespace !== "functions" ? { namespace } : {}) });
+  }
+  return map;
+}
+
+// A free-text tool becomes a function with one text argument.
+function customAsFunction(tool, name) {
+  const grammar = tool.format?.type === "grammar" && tool.format.definition ? `\nIt must match this ${tool.format.syntax || ""} grammar:\n${tool.format.definition}` : "";
+  return {
+    type: "function",
+    function: {
+      name,
+      description: `${tool.description || ""}\n\nPut the complete tool input in "input", as plain text.${grammar}`.trim(),
+      parameters: { type: "object", properties: { input: { type: "string" } }, required: ["input"], additionalProperties: false },
+    },
+  };
+}
+
+function mapTools(body) {
+  const listed = listTools(body);
+  if (!listed.length) return Array.isArray(body.tools) ? [] : undefined;
+  const usable = listed.some(({ tool }) => tool.type === "custom" || tool.type === "function");
   const mapped = [];
-  for (const tool of tools) {
-    if (!tool || typeof tool !== "object") continue;
+  for (const { tool, namespace } of listed) {
+    if (tool.type === "custom") {
+      mapped.push(customAsFunction(tool, chatToolName(namespace, tool.name)));
+      continue;
+    }
+    if (usable && OPTIONAL_TOOL_TYPES.has(tool.type) && body.tool_choice?.type !== tool.type) continue;
     const type = tool.type || (tool.function || tool.name ? "function" : "");
     if (COMPUTER_TOOL_TYPES.has(type)) throw badRequest(`Tool type "${type}" ${NEEDS_NATIVE}`);
     if (HOSTED_TOOL_TYPES.has(type) || (type && type !== "function")) {
@@ -154,7 +212,7 @@ function mapTools(tools) {
     const next = {
       type: "function",
       function: {
-        name: tool.name,
+        name: chatToolName(namespace, tool.name),
         description: tool.description,
         parameters: tool.parameters,
       },
@@ -171,8 +229,8 @@ function mapToolChoice(choice) {
   if (typeof choice === "object" && (choice.type === "auto" || choice.type === "none" || choice.type === "required") && !choice.name && !choice.function) {
     return choice.type;
   }
-  if (typeof choice === "object" && choice.type === "function") {
-    const name = choice.name || choice.function?.name;
+  if (typeof choice === "object" && (choice.type === "function" || choice.type === "custom")) {
+    const name = chatToolName(choice.namespace, choice.name || choice.function?.name);
     if (name) return { type: "function", function: { name } };
   }
   return cloneJson(choice);
@@ -229,7 +287,9 @@ export function responsesRequestToChat(body) {
       // Skipping these would silently lose the actions and screenshots.
       if (COMPUTER_ITEM_TYPES.has(item.type)) throw badRequest(`Input item "${item.type}" ${NEEDS_NATIVE}`);
 
-      if (item.type === "function_call") {
+      if (item.type === "additional_tools") continue;
+
+      if (item.type === "function_call" || item.type === "custom_tool_call") {
         pendingAssistant = flushAssistantText(messages, pendingAssistant);
         if (!pendingCalls) {
           const prior = messages[messages.length - 1];
@@ -243,7 +303,7 @@ export function responsesRequestToChat(body) {
         pendingCalls.tool_calls.push({
           id: item.call_id || item.id || hexId("call"),
           type: "function",
-          function: { name: item.name || "", arguments: stringifyArgs(item.arguments) },
+          function: { name: chatToolName(item.namespace, item.name), arguments: item.type === "custom_tool_call" ? JSON.stringify({ input: asText(item.input) }) : stringifyArgs(item.arguments) },
         });
         continue;
       }
@@ -253,6 +313,17 @@ export function responsesRequestToChat(body) {
 
       if (item.type === "item_reference") {
         throw badRequest("StingyRoute /v1/responses is stateless; send full input[] instead of item_reference.");
+      }
+
+      if (item.type === "custom_tool_call_output") {
+        const parts = stringifyOutput(item.output);
+        const texts = Array.isArray(parts) && parts.every((part) => part.type === "text");
+        const content = texts ? parts.map((part) => part.text).join("") : parts;
+        const last = messages[messages.length - 1];
+        // Codex may add a notice to a call that already has its result. Chat Completions allows one result per call.
+        if (last?.role === "tool" && last.tool_call_id === item.call_id && typeof last.content === "string" && typeof content === "string") last.content += `\n${content}`;
+        else messages.push({ role: "tool", tool_call_id: item.call_id || "", content });
+        continue;
       }
 
       if (item.type === "function_call_output") {
@@ -295,7 +366,7 @@ export function responsesRequestToChat(body) {
   if (body.parallel_tool_calls != null) chat.parallel_tool_calls = body.parallel_tool_calls;
   if (body.reasoning?.effort != null) chat.reasoning_effort = body.reasoning.effort;
   else if (body.reasoning_effort != null) chat.reasoning_effort = body.reasoning_effort;
-  const tools = mapTools(body.tools);
+  const tools = mapTools(body);
   if (tools) chat.tools = tools;
   const toolChoice = mapToolChoice(body.tool_choice);
   if (toolChoice !== undefined) chat.tool_choice = toolChoice;
@@ -344,7 +415,17 @@ function assistantText(message) {
     .join("");
 }
 
-export function chatResponseToResponses(chat, model) {
+// The model's call as Codex expects it: by its own name, in its namespace, and as free text for a custom tool.
+function codexCall(name, args, tools) {
+  const target = tools?.get(name);
+  if (!target) return { type: "function_call", name, arguments: stringifyArgs(args) };
+  const where = { name: target.name, ...(target.namespace ? { namespace: target.namespace } : {}) };
+  if (!target.custom) return { type: "function_call", ...where, arguments: stringifyArgs(args) };
+  const input = (typeof args === "string" ? JSON.parse(args || "{}") : args || {}).input;
+  return { type: "custom_tool_call", ...where, input: typeof input === "string" ? input : stringifyArgs(input ?? "") };
+}
+
+export function chatResponseToResponses(chat, model, tools = null) {
   const choice = chat?.choices?.[0] || {};
   const message = choice.message || {};
   const finish = choice.finish_reason;
@@ -368,11 +449,9 @@ export function chatResponseToResponses(chat, model) {
     if (!isJsonObjectArguments(args)) continue;
     output.push({
       id: hexId("fc"),
-      type: "function_call",
       status: incomplete ? "incomplete" : "completed",
       call_id: call.id || call.call_id || hexId("call"),
-      name: call.function?.name || call.name || "",
-      arguments: stringifyArgs(args),
+      ...codexCall(call.function?.name || call.name || "", args, tools),
     });
   }
   if (!output.length) {
@@ -410,8 +489,8 @@ function snapshotResponse(base, status, output, usage, incompleteDetails) {
   };
 }
 
-export function streamChatToResponsesSse(chat, model) {
-  const finalized = chatResponseToResponses(chat, model);
+export function streamChatToResponsesSse(chat, model, tools = null) {
+  const finalized = chatResponseToResponses(chat, model, tools);
   const createdAt = finalized.created_at;
   const base = {
     id: finalized.id,
@@ -481,12 +560,22 @@ export function streamChatToResponsesSse(chat, model) {
       continue;
     }
 
+    if (item.type === "custom_tool_call") {
+      push({ type: "response.output_item.added", output_index: outputIndex, item: { ...item, status: "in_progress", input: "" } });
+      if (item.input) push({ type: "response.custom_tool_call_input.delta", item_id: item.id, output_index: outputIndex, delta: item.input });
+      push({ type: "response.custom_tool_call_input.done", item_id: item.id, output_index: outputIndex, input: item.input });
+      push({ type: "response.output_item.done", output_index: outputIndex, item });
+      liveOutput.push(item);
+      continue;
+    }
+
     const started = {
       id: item.id,
       type: "function_call",
       status: "in_progress",
       call_id: item.call_id,
       name: item.name,
+      ...(item.namespace ? { namespace: item.namespace } : {}),
       arguments: "",
     };
     push({ type: "response.output_item.added", output_index: outputIndex, item: started });
