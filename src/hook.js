@@ -10,6 +10,7 @@ import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
 import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
 import { updateNotice } from "./update-check.js";
+import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
 
 const TARGETS = new Set(["claude", "copilot", "cursor", "codex", "antigravity", "gemini-cli"]);
 const LOOP_TTL_MS = 5 * 60 * 1000;
@@ -459,11 +460,25 @@ function problemDue() {
   return due;
 }
 
+function longChatNotice(payload, settings) {
+  const limit = settings?.longChatWarning;
+  const tokens = limit > 0 && !payload.agent_id ? transcriptTokens(payload.transcript_path) : 0;
+  if (!tokens) return "";
+  let message = "";
+  tryUpdate("hook-long-chats.json", (entries) => {
+    const noted = noteLongChat(entries, { session: String(payload.session_id || ""), tokens, limit, now: Date.now() });
+    message = noted.message;
+    return noted.entries;
+  });
+  return message;
+}
+
 // What Claude Code gets on top of the normal answer: notes for the agent and messages for the user.
 function addNotes({ event, payload, config }, result) {
   const messages = [];
   if (config.problem && (event === "session-start" || event === "pre-tool") && problemDue()) messages.push(config.problem);
-  if (event === "session-start") messages.push(updateNotice({ settings: config.settings, daily: true }));
+  if (event === "session-start") messages.push(updateNotice({ settings: config.settings, daily: true }), config.settings?.longChatWarning > 0 ? resumeNotice(payload) : "");
+  if (event === "stop") messages.push(longChatNotice(payload, config.settings));
   const systemMessage = messages.filter(Boolean).join("\n");
   const note = event === "pre-tool" || event === "post-tool" ? takeEndedNote(payload) : "";
   if (!systemMessage && !note) return result;

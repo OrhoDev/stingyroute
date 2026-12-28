@@ -44,7 +44,7 @@ describe("mcp", () => {
     const init = await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-03-26" } }, config);
     assert.equal(init.result.protocolVersion, "2025-03-26");
     const listed = await handleMcpMessage({ jsonrpc: "2.0", id: 2, method: "tools/list" }, config);
-    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ["delegate_cheap", "read_image_cached", "fetch_clean", "read_blob", "review_local"]);
+    assert.deepEqual(listed.result.tools.map((tool) => tool.name), ["delegate_cheap", "read_image_cached", "fetch_clean", "read_blob", "plan_usage", "review_local"]);
     const ping = await handleMcpMessage({ jsonrpc: "2.0", id: 3, method: "ping" }, config);
     assert.deepEqual(ping.result, {});
   });

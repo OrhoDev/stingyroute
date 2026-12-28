@@ -1,6 +1,6 @@
 {
   "name": "stingyroute",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "Zero-dependency local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Bring your own API keys.",
   "type": "module",
   "bin": {

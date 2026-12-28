@@ -11,6 +11,7 @@ import { writeBlob } from "./blobs.js";
 import { findProgram } from "./find-binary.js";
 import { BLOB_MODES, sliceBlob } from "./blob-slice.js";
 import { lookupCachedImage, storeCachedImage, sha256Hex } from "./image-cache.js";
+import { formatReport, planReport } from "./plan-report.js";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
@@ -820,6 +821,12 @@ const TOOLS = [
     annotations: { readOnlyHint: true },
   },
   {
+    name: "plan_usage",
+    description: "Show where the user's Claude Code plan went on this computer: re-reading long conversations, breaks, sessions, models, subagents and tools. Reads token counts from local session files and sends nothing.",
+    inputSchema: { type: "object", properties: { days: { type: "integer", description: "How many days back, 1 to 365. Default 7" } } },
+    annotations: { readOnlyHint: true },
+  },
+  {
     name: "review_local",
     description: "Review a workspace file or git diff from disk through the local StingyRoute proxy. Paid providers stay off unless allowPaid is true.",
     inputSchema: {
@@ -835,7 +842,13 @@ const TOOLS = [
   },
 ];
 
+async function planUsage({ days = 7 } = {}) {
+  if (!(Number.isInteger(days) && days >= 1 && days <= 365)) throw new Error("days must be a whole number from 1 to 365");
+  return formatReport(await planReport({ days }));
+}
+
 export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
+  if (name === "plan_usage") return toolResult(await planUsage(args));
   if (name === "delegate_cheap") return toolResult(await delegateCheap(args, config));
   if (name === "read_image_cached") return toolResult(await readImageCached(args, config));
   if (name === "fetch_clean") return toolResult(await fetchClean(args.url, { maxChars: args.maxChars, config }));
@@ -868,7 +881,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
         supportedVersions: [...MCP_SUPPORTED_VERSIONS],
         capabilities: { tools: {} },
         _meta: {
-          "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.5.1" },
+          "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.6.0" },
         },
         ttlMs: 3600000,
         cacheScope: "public",
@@ -884,7 +897,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
           ? message.params.protocolVersion
           : MCP_DEFAULT_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "stingyroute", version: "1.5.1" },
+        serverInfo: { name: "stingyroute", version: "1.6.0" },
       },
     };
   }

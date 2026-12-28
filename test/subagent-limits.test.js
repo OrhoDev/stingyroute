@@ -3,7 +3,6 @@ import { describe, it, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -222,10 +221,8 @@ describe("stingyroute budget for subagents", () => {
 
   it("saves without a proxy and without a config file, where the hooks read it", async () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-subcli-"));
-    // A port that is free, so that a proxy running on this computer is never asked.
-    const probe = http.createServer();
-    const port = await new Promise((resolve) => probe.listen(0, "127.0.0.1", () => resolve(probe.address().port)));
-    await new Promise((resolve) => probe.close(resolve));
+    // Not the usual port, where a proxy of this computer may run, and below the range other tests get theirs from.
+    const port = 18993;
     const run = (args) => new Promise((resolve) => {
       const child = spawn(process.execPath, [path.join(ROOT, "bin", "stingyroute.js"), "--port", String(port), "budget", ...args], { env: { ...process.env, STINGYROUTE_HOME: home }, cwd: home });
       let out = "";

@@ -200,6 +200,13 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - Counts are in `hook-subagents.json` (200 entries, one day). `/api/stats` reports `subagentLimits.limits` and `subagentLimits.stops`.
 - `POST /api/config` merges `types` by name. `null` removes one.
 
+### Plan usage (`src/plan-report.js`, `src/long-chat.js`)
+
+- `stingyroute usage` and the MCP tool `plan_usage` read `projects/**/*.jsonl` under `CLAUDE_CONFIG_DIR` or `~/.claude`. Each reply counts once by message id, also when a resumed session repeats it.
+- Shares are list-price estimates from `src/pricing.js`, one hour cache writes included. "Beyond 150,000 tokens" is the cache read cost of the part of each prompt past that size. It leaves out what compacting would have cost.
+- A conversation counts as stored again when over half of a prompt at least 60% as long as the one before was written to the cache. It counts as a break when the gap was longer than the cache lifetime.
+- `settings.longChatWarning` (default `150000`, `0` is off): the `Stop` hook reads the last 512 KB of the session file and shows a `systemMessage` at that size and at each doubling. `SessionStart` uses `prompt_cache_likely_expired` and `context_tokens` from 50,000 tokens up. Claude itself does not see either message.
+
 ### Update check (`settings.updateCheck`, `src/update-check.js`)
 
 - Default `true`. The plugin's MCP server and `stingyroute start` in a terminal read `https://registry.npmjs.org/stingyroute/latest` at most once a day and keep the version in `update-check.json`.

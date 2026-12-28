@@ -39,6 +39,7 @@ import { runConnect } from "../src/connect.js";
 import { SELF, setupClaude } from "../src/setup-cli.js";
 import { easySetup } from "../src/easy-setup.js";
 import { exitWhenWritten } from "../src/exit.js";
+import { formatReport, planReport } from "../src/plan-report.js";
 import { checkForUpdate, updateNotice } from "../src/update-check.js";
 
 function parseArgs(argv) {
@@ -59,6 +60,9 @@ function parseArgs(argv) {
     else if (token.startsWith("--subagent-calls=")) args.subagentCalls = token.slice(17);
     else if (token === "--max-subagents") args.maxSubagents = argv[++i] ?? "";
     else if (token.startsWith("--max-subagents=")) args.maxSubagents = token.slice(16);
+    else if (token === "--days") args.days = argv[++i] ?? "";
+    else if (token.startsWith("--days=")) args.days = token.slice(7);
+    else if (token === "--json") args.json = true;
     else if (token === "--test-alert") args.testAlert = true;
     else if (token === "--search") args.search = argv[++i];
     else if (token.startsWith("--search=")) args.search = token.slice(9);
@@ -100,6 +104,7 @@ Start here:
 On a subscription:
   stingyroute setup claude                  Claude Pro or Max: add StingyRoute to Claude Code as a plugin.
                                             Claude Code keeps its own login and connection
+  stingyroute usage [--days 7]              See where your Claude plan went: long conversations, breaks, models, tools
   stingyroute codex                         ChatGPT plan: run Codex through the proxy (asks once)
 
 Usage (bring your own API keys):
@@ -379,6 +384,19 @@ function formatUsd(value) {
   return `$${amount.toFixed(4)}`;
 }
 
+async function cmdUsage(args) {
+  const days = args.days === undefined ? 7 : Number(args.days);
+  if (!(Number.isInteger(days) && days >= 1 && days <= 365)) throw new Error("--days must be a whole number from 1 to 365");
+  const report = await planReport({ days });
+  let hooks = {};
+  try {
+    hooks = readHookState();
+  } catch {
+    // A damaged counter file is no reason to hold back the report.
+  }
+  console.log(args.json ? JSON.stringify(report, null, 2) : formatReport(report, hooks));
+}
+
 async function cmdStart(args) {
   const config = loadConfig({ port: args.port, host: args.host, tunnel: Boolean(args.tunnel), local: Boolean(args.local) });
   if (args.tunnel && !config.runtime.proxyApiKey) {
@@ -634,6 +652,7 @@ if (invokedDirectly()) {
     }
     else if (command === "models") await cmdModels(args);
     else if (command === "clean-memory") await cmdCleanMemory(args);
+    else if (command === "usage") await cmdUsage(args);
     else if (command === "hook") await exitWhenWritten(await runHookCli(args));
     else if (command === "mcp") await exitWhenWritten(await runMcpCli(args));
     else if (command === "clip") await exitWhenWritten(await runClipCli(args));
