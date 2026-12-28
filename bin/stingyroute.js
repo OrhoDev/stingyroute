@@ -47,6 +47,9 @@ function parseArgs(argv) {
     else if (token === "--host") args.host = argv[++i];
     else if (token.startsWith("--port=")) args.port = Number(token.slice(7));
     else if (token.startsWith("--host=")) args.host = token.slice(7);
+    else if (token === "--total") args.total = argv[++i] ?? "";
+    else if (token.startsWith("--total=")) args.total = token.slice(8);
+    else if (token === "--test-alert") args.testAlert = true;
     else if (token === "--search") args.search = argv[++i];
     else if (token.startsWith("--search=")) args.search = token.slice(9);
     else if (token === "--dialect") args.dialect = argv[++i];
@@ -95,6 +98,8 @@ Usage (bring your own API keys):
   stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]
   stingyroute [--port 8787] [--local] claude [args...]
   stingyroute [--port 8787] [--local] codex [args...]
+  stingyroute budget [<agent> <dollars>]    Show today's spend, or give one agent its own daily limit.
+                                            Also: +<dollars>, pause, resume, off, --total <dollars>, --test-alert
   stingyroute stats
   stingyroute [--port 8787] receipt         Screenshot-friendly spend receipt from the running proxy
   stingyroute [--port 8787] doctor
@@ -589,6 +594,7 @@ if (invokedDirectly()) {
     else if (command === "setup") cmdSetup(args);
     else if (command === "start") await cmdStart(args);
     else if (command === "stats") cmdStats(args);
+    else if (command === "budget") await (await import("../src/budget-cli.js")).runBudgetCli(args);
     else if (command === "receipt") process.exit(await runReceipt(args));
     else if (command === "doctor") await cmdDoctor(args);
     else if (command === "sync") await cmdSync(args);

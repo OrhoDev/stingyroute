@@ -165,6 +165,21 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - `/v1/messages` accepts 2 MB over the normal body limit for requests carrying `safeguards`.
 - `/api/stats` totals: `safeguardRequests`, `safeguardResponses`, `fallbackCheckRequests`.
 
+### Agent budgets (`settings.agentBudgets`, `src/agent-budget-config.js`, `src/agent-budgets.js`)
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `agents.<name>.dailyUsd` | none | Paid API spend a day for the agent named by `/a/<name>` or `X-Stingy-Agent`. |
+| `agents.<name>.paused` | `false` | Every model request it sends gets a 429, on free models and subscriptions too. |
+| `agents.<name>.extra` | none | `{ "day": "2026-12-28", "usd": 1 }` adds to the limit on that UTC day only. |
+| `totalDailyUsd` | `null` | Paid API spend a day for all agents together. |
+| `alertAt` | `0.8` | Share of a limit at which it warns. |
+
+- An agent with `dailyUsd` is not held to the profile's `dailyBudgetUsd`, unless that is 0, and is left out of the profile's shared spend.
+- `POST /api/config` merges `agents` by name. `null` removes one.
+- `/health` and `/api/stats` add `agentBudgets`: agents, shared spend per profile, and the total.
+- Alerts go to `STINGYROUTE_ALERT_WEBHOOK`: https, or http on this computer. Redirects are refused. Each limit warns once and stops once a day, tracked in `state.json`.
+
 ### Agent guard (`settings.agentGuard`, `src/agent-guard.js`)
 
 | Setting | Default | Effect |

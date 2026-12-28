@@ -382,6 +382,23 @@
         </details>
       </section>
       <section>
+        <details class="fold" id="budgetFold" open>
+        <summary><h2>Agent budgets</h2><span class="fold-line" id="budgetLine">Nothing spent today</span></summary>
+        <div class="body">
+          <div class="scroll"><table class="feed">
+            <thead><tr><th>Agent</th><th class="num">Spent today</th><th class="num">Daily limit</th><th class="num">Left</th><th>Status</th><th></th></tr></thead>
+            <tbody id="budgetRows"></tbody>
+          </table></div>
+          <form id="budgetForm">
+            <input id="budgetAgent" placeholder="Agent name" aria-label="Agent name" maxlength="48" required>
+            <input id="budgetUsd" type="number" min="0" step="0.01" placeholder="$ per day" aria-label="Dollars per day" required>
+            <button type="submit">Set limit</button>
+          </form>
+          <p class="fold-line" id="budgetNote" role="status">Name an agent with the address http://127.0.0.1:8787/a/its-name or the header X-Stingy-Agent.</p>
+        </div>
+        </details>
+      </section>
+      <section>
         <details class="fold" id="guardFold">
         <summary><h2>Auto mode and agent limits</h2><span class="fold-line" id="guardLine">No safeguards requests or stops yet</span></summary>
         <div class="body">
@@ -1444,6 +1461,69 @@
         [new Date(row.at).toLocaleTimeString()], [CLIENT_LABELS[row.client] || row.client], [row.model], [String(row.idleMinutes) + " min"]
       ]), "No request has followed a long idle gap", 4);
     }
+    async function saveBudgets(edit, done) {
+      const note = document.getElementById("budgetNote");
+      try {
+        await saveSettings({ agentBudgets: edit });
+        note.textContent = done;
+        await tick();
+      } catch (err) {
+        note.textContent = err.message;
+      }
+    }
+    let budgetButtons = [];
+    const BUDGET_STATUS = { ok: "OK", shared: "Shared limit", warning: "Almost used up", stopped: "Stopped", paused: "Paused" };
+    function renderBudgets(data) {
+      const { agents = [], total = {} } = data.agentBudgets || {};
+      const stopped = agents.filter((row) => row.status === "stopped" || row.status === "paused").length;
+      document.getElementById("budgetLine").textContent = [
+        "$" + Number(total.spentUsd || 0).toFixed(2) + (total.budgetUsd == null ? "" : " of $" + total.budgetUsd.toFixed(2)) + " today",
+        stopped ? plural(stopped, "agent") + " stopped or paused" : ""
+      ].filter(Boolean).join(" · ");
+      const body = document.getElementById("budgetRows");
+      // The rows are redrawn every few seconds, so the focused button is found again by its place.
+      const focused = budgetButtons.indexOf(document.activeElement);
+      budgetButtons = [];
+      body.replaceChildren();
+      if (!agents.length) {
+        const row = document.createElement("tr");
+        row.append(el("td", { className: "empty", colspan: "6" }, "No agent has spent anything or has a limit yet"));
+        body.append(row);
+      }
+      for (const item of agents) {
+        const act = (label, edit, done) => {
+          const button = el("button", { type: "button" }, label);
+          button.setAttribute("aria-label", label + " " + item.agent);
+          button.disabled = Boolean(data.tunnel);
+          button.onclick = () => saveBudgets({ agents: { [item.agent]: edit } }, done);
+          budgetButtons.push(button);
+          return button;
+        };
+        const buttons = document.createElement("td");
+        buttons.append(item.paused ? act("Resume", { paused: false }, item.agent + " can send again.") : act("Pause", { paused: true }, item.agent + " is paused."));
+        if (item.budgetUsd != null) {
+          const day = new Date().toISOString().slice(0, 10);
+          buttons.append(" ", act("+$1 today", { extra: { day, usd: item.extraUsd + 1 } }, item.agent + " got $1 more for today."));
+        }
+        const row = document.createElement("tr");
+        row.append(
+          td(item.agent, ""),
+          td("$" + item.spentUsd.toFixed(2), "num"),
+          td(item.budgetUsd == null ? "-" : "$" + item.budgetUsd.toFixed(2), "num"),
+          td(item.budgetUsd == null ? "-" : "$" + Math.max(0, item.budgetUsd - item.spentUsd).toFixed(2), "num"),
+          td(BUDGET_STATUS[item.status] || item.status, ""),
+          buttons
+        );
+        body.append(row);
+      }
+      if (focused >= 0) budgetButtons[focused]?.focus();
+    }
+    document.getElementById("budgetForm").onsubmit = (event) => {
+      event.preventDefault();
+      const agent = document.getElementById("budgetAgent").value.trim();
+      const dailyUsd = Number(document.getElementById("budgetUsd").value);
+      saveBudgets({ agents: { [agent]: { dailyUsd } } }, agent + " can spend $" + dailyUsd.toFixed(2) + " a day. Its address is " + location.origin + "/a/" + agent);
+    };
     function renderGuard(data) {
       const t = data.totals || {};
       const stops = (data.agentGuard || {}).stops || [];
@@ -1792,6 +1872,7 @@
       renderOutput(data);
       renderDiagnostics(data);
       renderFleet(data);
+      renderBudgets(data);
       renderGuard(data);
       renderWakes(data);
       renderThinking(data);

@@ -5,6 +5,7 @@ import { resolveApiKey } from "./config.js";
 import { leaseCredential, sessionKeyFor, warmWindowMs } from "./credential-pool.js";
 import { conversationKey } from "./cache-boosters.js";
 import { guardedMessage, hasSafeguardResults } from "./auto-mode.js";
+import { limitMessage, spentLimit } from "./agent-budgets.js";
 import { effectiveRoutingMode, resolveAgent, resolveCost, skipReason, headerHasFlag, budgetOnlyHeld } from "./router.js";
 import { clientHeaders, relay } from "./passthrough-common.js";
 import { responseHeaders, upstreamOrigin } from "./passthrough-claude.js";
@@ -80,7 +81,8 @@ export async function handleGuardedApi(req, res, config, { raw, parsed, reason, 
   if (stop === "budget" && budgetOnlyHeld(state, config, profile, profileName, agent, routingMode)) {
     return sendError(res, 429, "rate_limit_error", "The paid budget is held by a request still in flight. Try again shortly.", { "retry-after": "5" });
   }
-  if (MONEY_STOPS[stop]) return sendError(res, 429, "rate_limit_error", MONEY_STOPS[stop], { "x-should-retry": "false" });
+  const spent = stop === "budget" ? spentLimit({ state, config, profile, profileName, agent, routingMode }) : null;
+  if (MONEY_STOPS[stop]) return sendError(res, 429, "rate_limit_error", spent ? limitMessage(spent) : MONEY_STOPS[stop], { "x-should-retry": "false" });
 
   const session = sessionKeyFor(parsed, headers, conversationKey(parsed, headers));
   const lease = leaseCredential(found, session, { warmMs: warmWindowMs(found, parsed, config.settings) });

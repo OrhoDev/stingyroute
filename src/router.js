@@ -1,3 +1,4 @@
+import { budgetLimits, limitMessage, overBudget, paidBudget, spentLimit } from "./agent-budgets.js";
 import { fleetIdentity, recordFleetTurn } from "./fleet.js";
 import { createSplitMeter } from "./output-waste.js";
 import { laneKey, noteCacheRead, noteServed, planRoute } from "./affinity.js";
@@ -14,11 +15,9 @@ import {
   estimateInputTokens,
   recordRequestStart,
   setCooldown,
-  paidSpendToday,
+  budgetHolds,
   budgetReleased,
-  paidRequestInFlight,
   reserveBudget,
-  reservedUsd,
   recordCompletion,
   recordOutput,
   recordFailedAttempt,
@@ -607,15 +606,9 @@ function bodyStillHasImages(body) {
   return detectCapabilities(body).hasImages;
 }
 
-export function paidBudget(profile, config, routingMode) {
-  const budget = profile.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault;
-  // A free-only profile stores dailyBudgetUsd 0 as a paid lock. Paid-only must not inherit that $0 cap.
-  return routingMode === "paid-only" && Number(budget) === 0 ? config.runtime?.dailyBudgetDefault ?? budget : budget;
-}
-
 // Whether a "budget" skip comes only from a paid request still in flight, with money left once it is billed.
 export function budgetOnlyHeld(state, config, profile, profileName, agent, routingMode) {
-  return paidRequestInFlight(agent, profileName) && paidSpendToday(state, agent, profileName) < paidBudget(profile, config, routingMode);
+  return !spentLimit({ state, config, profile, profileName, agent, routingMode });
 }
 
 // `moneyOnly` leaves out capability, cooldown and rate limits, so none of them can answer before the spend caps do.
@@ -648,12 +641,7 @@ function capacityReason(provider, ctx) {
 
 function moneyReason(provider, ctx) {
   if (!requestUsesFreeModel(provider, ctx.config)) {
-    const budget = paidBudget(ctx.profile, ctx.config, ctx.routingMode);
-    const spent = paidSpendToday(ctx.state, ctx.agent, ctx.profileName);
-    if (spent >= budget) return "budget";
-    // Next to others in flight, a request runs only when all of them fit under the cap at their highest cost.
-    if (paidRequestInFlight(ctx.agent, ctx.profileName)
-      && !(spent + reservedUsd(ctx.agent, ctx.profileName) + worstCaseCost(provider, ctx.estimatedTokens, ctx.outputBody, ctx.config) <= budget)) return "budget";
+    if (overBudget({ ...ctx, now: new Date(ctx.now), worstUsd: worstCaseCost(provider, ctx.estimatedTokens, ctx.outputBody, ctx.config) })) return "budget";
     const cap = ctx.profile.maxRequestCostUsd ?? ctx.config.settings?.maxRequestCostUsd;
     if (cap != null && cap !== "" && worstCaseInputCost(provider, ctx.estimatedTokens, ctx.config) > Number(cap)) return "max-request-cost";
   }
@@ -1137,11 +1125,10 @@ function armKeepWarm(warm, { config, state, provider, profile, profileName, agen
         const current = config.profiles?.[profileName] || profile;
         const routingMode = effectiveRoutingMode(config, current);
         if (routingMode === "free-only") return "free_only";
-        const budget = paidBudget(current, config, routingMode);
-        const spent = paidSpendToday(state, agent, profileName);
-        if (spent >= budget || spent + pingUsdInFlight + expected.costUsd > budget) return "budget";
+        const limits = budgetLimits({ state, config, profile: current, profileName, agent, routingMode });
+        if (limits.some(({ spent, budget }) => spent >= budget || spent + pingUsdInFlight + expected.costUsd > budget)) return "budget";
         // A paid request in flight holds the rest of the budget until its cost is known.
-        return paidRequestInFlight(agent, profileName) ? "busy" : "";
+        return limits.some((limit) => limit.holds) ? "busy" : "";
       },
       onSend: () => {
         pingUsdInFlight += expected.costUsd;
@@ -1178,13 +1165,13 @@ export async function routeChat(args) {
       if (result?.budgetCap) recordBudgetCap(loadState(), result.budgetCap);
       return result;
     }
-    if (paidRequestInFlight(result.agent, result.profileName)) await budgetReleased(left, args.signal);
+    if (budgetHolds().size) await budgetReleased(left, args.signal);
   }
 }
 
-const budgetMessage = (held) => held
-  ? "The rest of today's paid budget is held by requests still in flight. Try again shortly, or raise the daily budget to run more at once."
-  : "Daily paid budget exceeded and no free provider is available.";
+const budgetMessage = (spent) => spent
+  ? limitMessage(spent)
+  : "The rest of today's paid budget is held by requests still in flight. Try again shortly, or raise the daily budget to run more at once.";
 
 async function routeOnce({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null, laneOffload = null, laneCaps = null }) {
   // The server keeps these off this pipeline. This holds if a new caller forgets to.
@@ -1278,7 +1265,8 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
   if (!selected.length) {
     const budgetHit = skipped.some((s) => s.reason === "budget");
     // With money left, only requests in flight can have caused it.
-    const held = budgetHit && paidSpendToday(state, agent, profileName) < paidBudget(profile, routedConfig, routingMode);
+    const spent = budgetHit ? spentLimit({ state, config: routedConfig, profile, profileName, agent, routingMode }) : null;
+    const held = budgetHit && !spent;
     const costHit = skipped.some((s) => s.reason === "max-request-cost");
     const freeOnlyHit = freeOnly && skipped.some((s) => s.reason === "free_only" || s.reason === "paid");
     const freeSlugHit = skipped.some((s) => s.reason === "free_slug_paid");
@@ -1289,7 +1277,7 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
           message: costHit
             ? "max_request_cost_exceeded: uncached worst-case input cost exceeds maxRequestCostUsd and no cheaper provider is available."
             : budgetHit
-              ? budgetMessage(held)
+              ? budgetMessage(spent)
               : freeOnlyHit || freeSlugHit
                 ? "No free provider is available and paid providers are disabled for this request."
                 : "No eligible provider is available for this request.",
@@ -1852,12 +1840,13 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
   }
 
   if (budgetRecheckHit && !lastError) {
-    const held = paidSpendToday(state, agent, profileName) < paidBudget(profile, routedConfig, routingMode);
+    const spent = spentLimit({ state, config: routedConfig, profile, profileName, agent, routingMode });
+    const held = !spent;
     return {
       status: 429,
       budgetHeld: held,
       budgetCap: { agent, profile: profileName, skipReasons: skipped, routingMode },
-      json: { error: { message: budgetMessage(held), type: "budget_exceeded", skipped: [...skipped, ...failovers] } },
+      json: { error: { message: budgetMessage(spent), type: "budget_exceeded", skipped: [...skipped, ...failovers] } },
       noRetry: !held,
       agent,
       profileName,

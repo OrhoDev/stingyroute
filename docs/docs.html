@@ -169,6 +169,7 @@ node ./bin/stingyroute.js claude</code></pre>
             <tr><td><code>stingyroute connect</code></td><td>Sets up free providers: turns on a running Ollama, signs in to OpenRouter in your browser, and guides you through Gemini and Groq keys. Keys are saved in <code>~/.stingyroute/.env</code>. A new setup with no keys starts in free-only mode</td></tr>
             <tr><td><code>stingyroute init</code></td><td>Interactive key wizard and home-directory config</td></tr>
             <tr><td><code>stingyroute setup &lt;runtime&gt;</code></td><td>Print the settings for <code>opencode</code>, <code>opencode-v1</code>, <code>gemini-cli</code>, <code>cline</code>, <code>openclaw</code>, <code>openhands</code>, <code>goose</code>, <code>pi</code>, <code>aider</code>, <code>freefall</code> or <code>browser-use</code></td></tr>
+            <tr><td><code>stingyroute budget [agent] [dollars]</code></td><td>Show today's spend, or give an agent its own daily limit. See <a href="#agent-budgets">Agent budgets</a>.</td></tr>
             <tr><td><code>stingyroute setup claude</code></td><td>For a Claude subscription: install or update (from a local copy, so Git is not needed) the Claude Code plugin (tool output trimming and loop stops) for the terminal and the desktop app's Code tab. Claude Code keeps its own login and connection</td></tr>
             <tr><td><code>stingyroute setup claude-sub [--local]</code></td><td>Turn on Claude subscription passthrough and print the client settings</td></tr>
             <tr><td><code>stingyroute setup codex [--local]</code></td><td>For a ChatGPT plan: turn on subscription passthrough, so <code>stingyroute codex</code> uses your own ChatGPT login. <code>codex-sub</code> is the same command</td></tr>
@@ -303,8 +304,26 @@ curl http://127.0.0.1:8787/p/coding/v1/chat/completions -d '{"model":"claude-opu
       <p><code>PROXY_API_KEY</code> is only for authenticating to the proxy. It is never treated as an agent name.</p>
       <p>Each profile may set <code>outputStyle</code> to <code>off</code> (default), <code>terse</code>, <code>caveman</code>, or <code>minimal-code</code>. A non-<code>off</code> style appends one fixed line to the static system message before volatile lines are moved, so the prefix stays stable across turns. <code>auto-terse</code> uses the same waterfall as <code>auto</code> and is there for an A/B comparison. There is no per-request style header.</p>
 
+      <h3 id="agent-budgets">Agent budgets</h3>
+      <p>Give an agent its own daily limit, on the dashboard under Agent budgets or with a command. A running proxy picks it up at once.</p>
+<pre><code>stingyroute budget                       # today's spend and limits
+stingyroute budget researcher 2          # $2 a day for this agent
+stingyroute budget researcher +1         # $1 more, today only
+stingyroute budget researcher pause      # refuse everything it sends (resume to undo)
+stingyroute budget researcher off        # back to the shared limit
+stingyroute budget --total 10            # limit for all agents together (off to remove)</code></pre>
+      <p>Tell StingyRoute which agent is calling in one of two ways:</p>
+      <ul>
+        <li>Base URL <code>http://127.0.0.1:8787/a/researcher</code>, with <code>/v1</code> added for OpenAI-style clients. This works for any client that can change its base URL.</li>
+        <li>The header <code>X-Stingy-Agent: researcher</code>. The address wins when both are given.</li>
+      </ul>
+      <p>A named agent uses only its own limit, which can be above or below the profile's, and its spend does not count toward the profile's shared limit. Agents without one keep sharing the profile's <code>dailyBudgetUsd</code>, described below. The total applies to everyone. A profile with a $0 budget stays free-only for every agent. Spend and limits survive a restart, and a new day starts at midnight UTC.</p>
+      <p>The name is whatever the client says it is, so budgets stop accidents, not an agent that sets out to change its name. Renamed, it falls under the shared limit and the total. A single request can end slightly over a limit, because its cost is known only afterwards. Budgets count API spend. Subscription turns cost nothing, though a paused agent is refused there too when it is named.</p>
+      <h4>Alerts</h4>
+      <p>Set <code>STINGYROUTE_ALERT_WEBHOOK</code> in StingyRoute's <code>.env</code> to a Slack, Discord or other webhook address and restart the proxy. You get a message when a limit is 80% used, when it is reached, and when an agent is stopped for looping, failing or running away. Try it with <code>stingyroute budget --test-alert</code>. Messages hold agent names, amounts and session ids, never prompts. Without a webhook nothing is sent, and budget alerts only appear in the proxy's log. Other receivers get JSON with <code>event</code>, <code>scope</code>, <code>id</code>, <code>spentUsd</code>, <code>budgetUsd</code> and <code>text</code>. <code>settings.agentBudgets.alertAt</code> changes the 80%.</p>
+
       <h3>Daily paid budgets</h3>
-      <p>Daily paid budget is not global. Spend is stored separately per agent and per profile, and a paid provider is skipped only for the request being routed. A paid provider is skipped when either of these is already at or above that request's profile <code>dailyBudgetUsd</code>:</p>
+      <p>This is the limit for agents without a budget of their own. Daily paid budget is not global. Spend is stored separately per agent and per profile, and a paid provider is skipped only for the request being routed. A paid provider is skipped when either of these is already at or above that request's profile <code>dailyBudgetUsd</code>:</p>
       <ul>
         <li>today's paid spend for this agent, summed across every profile;</li>
         <li>today's paid spend for this profile, summed across every agent.</li>

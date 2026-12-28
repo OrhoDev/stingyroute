@@ -6,6 +6,7 @@
 import crypto from "node:crypto";
 import path from "node:path";
 import { resolveApiKey } from "./config.js";
+import { limitMessage, spentLimit } from "./agent-budgets.js";
 import { admitAgent, conversationLane, laneFor, sendStop } from "./agent-guard.js";
 import { checkHistoryLoop } from "./loop-guard.js";
 import { optimizeNativeAnthropicTrailing } from "./optimizer.js";
@@ -302,7 +303,7 @@ export async function handleGemini(req, res, config, route, { readBodyBytes, fin
       return sendError(res, 429, "The paid budget is held by a request still in flight. Try again shortly.", { "retry-after": "5" });
     }
     if (reasons.some((reason) => ["budget", "max-request-cost", "free_only"].includes(reason))) {
-      const message = reasons.includes("budget") ? "Daily paid budget exceeded and no free provider is available."
+      const message = reasons.includes("budget") ? limitMessage(spentLimit({ state, config, profile, profileName, agent, routingMode }))
         : reasons.includes("max-request-cost") ? "max_request_cost_exceeded: uncached worst-case input cost exceeds maxRequestCostUsd."
           : "Paid providers are disabled for this request.";
       return sendStop(res, { kind: "daily_budget", message }, "gemini");

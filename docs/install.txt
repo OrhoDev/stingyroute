@@ -63,6 +63,8 @@ the agent's base URL becomes http://127.0.0.1:8787 (Anthropic style) or
 http://127.0.0.1:8787/v1 (OpenAI style). Print exact settings with
 "npx stingyroute setup <runtime>", listed in section 4.
 Tell the user about the $0.50 daily paid cap and that the dashboard can change it.
+For several agents, offer each its own limit: "npx stingyroute budget <name> <dollars>",
+with the base URL http://127.0.0.1:8787/a/<name> (add /v1 for OpenAI style).
 Check it: npx stingyroute doctor   (sends a tiny request to every enabled provider)
 
 The rest of this file is reference.

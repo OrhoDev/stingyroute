@@ -4,6 +4,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { isOpenRouterUrl } from "./adapters/http.js";
+import { DEFAULT_AGENT_BUDGETS, mergeAgentBudgets, normalizeAgentBudgets } from "./agent-budget-config.js";
 import { DEFAULT_AGENT_GUARD, normalizeAgentGuard } from "./agent-guard.js";
 import { DEFAULT_COMPUTER_USE, normalizeComputerUse } from "./computer-use-config.js";
 import { DEFAULT_WAKE_IDLE_MINUTES, normalizeRuntimes } from "./wake.js";
@@ -223,6 +224,7 @@ export const DEFAULT_SETTINGS = {
   cacheSafeMode: "auto",
   cacheBoosters: DEFAULT_CACHE_BOOSTERS,
   agentGuard: DEFAULT_AGENT_GUARD,
+  agentBudgets: DEFAULT_AGENT_BUDGETS,
   runtimes: Object.freeze({ wakeIdleMinutes: DEFAULT_WAKE_IDLE_MINUTES }),
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
@@ -699,6 +701,7 @@ export function validateConfig(raw) {
   checkCompactionSettings(settings);
   settings.cacheBoosters = normalizeCacheBoosters(settings.cacheBoosters);
   settings.agentGuard = normalizeAgentGuard(settings.agentGuard);
+  settings.agentBudgets = normalizeAgentBudgets(settings.agentBudgets);
   settings.runtimes = normalizeRuntimes(settings.runtimes);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
@@ -1024,6 +1027,7 @@ export function mergeEditableConfig(live, payload) {
     ...live.settings?.agentGuard,
     ...plainObject(payload.settings?.agentGuard, "settings.agentGuard"),
   });
+  settings.agentBudgets = mergeAgentBudgets(live.settings?.agentBudgets, payload.settings?.agentBudgets);
   settings.runtimes = normalizeRuntimes({
     ...live.settings?.runtimes,
     ...plainObject(payload.settings?.runtimes, "settings.runtimes"),
@@ -1374,6 +1378,7 @@ export function loadConfig(options = {}) {
     shadowBillInputPer1M: envNumber("SHADOW_BILL_INPUT_PER_1M", 0.5),
     shadowBillOutputPer1M: envNumber("SHADOW_BILL_OUTPUT_PER_1M", 2),
     blobSpilloverDir: process.env.BLOB_SPILLOVER_DIR || path.join(stingyHome(), "blobs"),
+    alertWebhook: process.env.STINGYROUTE_ALERT_WEBHOOK || "",
     tunnel: Boolean(options.tunnel),
     maxBodyBytes: options.maxBodyBytes || 15 * 1024 * 1024,
     providersPath: file,
