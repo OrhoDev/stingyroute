@@ -9,7 +9,7 @@ import { loadConfig, detectProviderKeys, resolveApiKey, stingyHome, ensureHome, 
 import { effectiveRoutingMode, isForwardedModelFree, resolveRoute } from "./router.js";
 import { claudeSubEnabled } from "./passthrough-claude.js";
 import { codexSubEnabled } from "./passthrough-codex.js";
-import { findBinary } from "./find-binary.js";
+import { findBinary, missingInWsl } from "./find-binary.js";
 import { SELF, codexUsesChatgpt } from "./setup-cli.js";
 
 export { findBinary };
@@ -346,7 +346,7 @@ export async function runWrapper({ tool, args, local, port }) {
   // Snapshot first: loadConfig copies .env values, including provider keys, into process.env.
   const baseEnv = { ...process.env };
   const binary = findBinary(tool, baseEnv);
-  if (!binary) throw fail(`"${tool}" was not found on PATH. Install it, then retry stingyroute ${tool}.`, 127);
+  if (!binary) throw fail(missingInWsl(tool, baseEnv) || `"${tool}" was not found on PATH. Install it, then retry stingyroute ${tool}.`, 127);
   if (port !== undefined && !(Number.isInteger(port) && port > 0 && port < 65536)) {
     throw fail("--port must be a number from 1 to 65535");
   }

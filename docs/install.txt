@@ -28,6 +28,8 @@ A. Claude Code with a Claude subscription (Pro, Max, Ultra, Team or Enterprise)
   npx -y stingyroute setup claude
 This also works with only the Claude desktop app installed. It covers the terminal
 and local sessions in the desktop app's Code tab, not Chat, Cowork, cloud or WSL.
+In a WSL terminal, Claude Code must be installed inside WSL; the Windows copy does not
+count. If it is missing, the command says how to install it.
 Ask the user to restart Claude Code, or to quit and reopen the desktop app, and
 then use it as before. After installing Node.js the restart is needed too.
 Check it: "claude plugin list" shows stingyroute as enabled. In the desktop app,
