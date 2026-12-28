@@ -24,7 +24,8 @@ beforeEach(() => {
 afterEach(() => {
   if (originalHome === undefined) delete process.env.STINGYROUTE_HOME;
   else process.env.STINGYROUTE_HOME = originalHome;
-  fs.rmSync(dir, { recursive: true, force: true });
+  // Windows can hold a file that was just read for a moment longer.
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
 });
 
 const reading = (at, percent, reset, kind = "seven_day") => ({ at, kind, percent, reset });
