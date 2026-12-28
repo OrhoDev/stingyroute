@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadState, snapshotHealth, clearCooldowns, flushStateSync, recordLoopBlock, recordVisualLoopBlock, recordSubscriptionOffload, estimateInputTokens, recordHintTurn, recordSafeguardRequest, recordFallbackCheck, startDay } from "./state.js";
+import { agentPaused, budgetOverview, pausedStop, raiseAlerts } from "./agent-budgets.js";
 import { admitAgent, agentGuardSnapshot, laneFor, sendStop, withAgentContext } from "./agent-guard.js";
 import { carriesSafeguards, guardedMessage, guardedReason, isFallbackCheck } from "./auto-mode.js";
 import { applyComputerUse, checkVisualLoop } from "./computer-use.js";
@@ -11,7 +12,7 @@ import { resolveApiKey, sanitizeConfig, saveLiveConfig, applyProviderApiKey, rea
 import { readOpenRouterBalance, invalidateBalanceCache } from "./balances.js";
 import { imageCacheSize } from "./image-cache.js";
 import { checkHistoryLoop, checkResponseLoop, openaiBlockedJson, openaiBlockedSse, anthropicBlockedJson, anthropicBlockedSse } from "./loop-guard.js";
-import { finalizeStreamAccounting, iterateSse, sseToOpenAIResponse } from "./router.js";
+import { finalizeStreamAccounting, resolveAgent, iterateSse, sseToOpenAIResponse } from "./router.js";
 import { noteGuardedLane, routeWithLanePolicies } from "./aux-offload.js";
 import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthropicSse } from "./adapters/anthropic-front.js";
 import { responsesRequestToChat, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
@@ -316,7 +317,9 @@ function healthPayload(config, keepWarm) {
   snap.shadowBillOutputPer1M = snap.shadowBillBasis.outputPer1M;
   snap.tunnel = Boolean(config.runtime.tunnel);
   snap.budgetCaps = budgetCaps(loadState(), config);
-  snap.freeOnly = snap.budgetCaps.length > 0;
+  // One named agent at its own limit leaves the others on paid models.
+  snap.freeOnly = snap.budgetCaps.some((cap) => !cap.own);
+  snap.agentBudgets = budgetOverview(loadState(), config);
   snap.nearCliff = Boolean(snap.recent?.[0]?.nearCliff);
   snap.maxRequestCostUsd = config.settings?.maxRequestCostUsd ?? null;
   snap.globalFreeTierMode = config.settings?.globalFreeTierMode || "profile";
@@ -350,15 +353,19 @@ function healthPayload(config, keepWarm) {
 
 function budgetCaps(state, config) {
   const day = snapshotHealth(state, config).today || { byAgent: {}, byProfile: {} };
-  const caps = [];
+  const { agents, profiles, total } = budgetOverview(state, config);
+  const caps = agents.filter((row) => row.status === "stopped").map((row) => ({ scope: "agent", own: true, id: row.agent, spendUsd: row.spentUsd, budgetUsd: row.budgetUsd }));
+  if (total.status === "stopped") caps.push({ scope: "total", id: "all agents", spendUsd: total.spentUsd, budgetUsd: total.budgetUsd });
+  const shared = new Map(profiles.map((row) => [row.profile, row.spentUsd]));
+  const named = new Set(agents.filter((row) => row.budgetUsd != null).map((row) => row.agent));
   for (const [name, profile] of Object.entries(config.profiles || {})) {
     const budget = profile.dailyBudgetUsd ?? config.runtime.dailyBudgetDefault;
-    const profileSpend = day.byProfile?.[name] || 0;
+    const profileSpend = shared.get(name) || 0;
     // A dedicated $0 free-only profile is a routing lock, not a spent daily cap.
     const intentionalFreeLock = profile.routingMode === "free-only" && Number(budget) === 0;
     if (!intentionalFreeLock && profileSpend >= budget) caps.push({ scope: "profile", id: name, spendUsd: profileSpend, budgetUsd: budget });
     for (const [agent, spend] of Object.entries(day.byAgent || {})) {
-      if (!intentionalFreeLock && spend >= budget) caps.push({ scope: "agent", id: agent, profile: name, spendUsd: spend, budgetUsd: budget });
+      if (!named.has(agent) && !intentionalFreeLock && spend >= budget) caps.push({ scope: "agent", id: agent, profile: name, spendUsd: spend, budgetUsd: budget });
     }
   }
   return caps;
@@ -375,6 +382,16 @@ function crossSiteWrite(req) {
   } catch {
     return true;
   }
+}
+
+// /a/<agent>/... names the agent, for clients that can set a base URL but no headers. The rest is handled as usual.
+function takeAgentPath(req) {
+  if (!/^\/a(\/|$)/.test(req.url || "")) return true;
+  const match = /^\/a\/([A-Za-z0-9][A-Za-z0-9._-]{0,47})(\/(?:v1|v1beta|p|messages)(?:[/?].*)?)$/.exec(req.url);
+  if (!match) return false;
+  req.headers["x-stingy-agent"] = match[1];
+  req.url = match[2];
+  return true;
 }
 
 function modelsPayload(config) {
@@ -926,6 +943,7 @@ async function handleProxyRequest(req, res, config, keepWarm) {
       }
       // Model requests spend money, so this covers every POST and not only the config routes.
       if (req.method === "POST" && crossSiteWrite(req)) return json(res, 403, { error: { message: "Forbidden origin" } });
+      if (!takeAgentPath(req)) return json(res, 404, { error: { message: "Not found" } });
       let url;
       try {
         url = new URL(req.url || "/", "http://127.0.0.1");
@@ -945,6 +963,15 @@ async function handleProxyRequest(req, res, config, keepWarm) {
 
       if (!config.runtime.tunnel && bindIsLoopback(config.runtime.host) && !hostIsLocal(req.headers.host)) {
         return json(res, 403, { error: { message: "Forbidden host" } });
+      }
+      if (req.method === "POST" && scopedApiPath(pathname)) {
+        res.once("close", () => raiseAlerts(loadState(), config));
+        const agent = resolveAgent(req.headers);
+        // Subscription turns are paused too: pausing means the agent should do nothing.
+        if (agentPaused(config, agent)) {
+          req.resume();
+          return sendStop(res, pausedStop(agent), pathname.endsWith("/messages") ? "anthropic" : isGeminiPath(pathname) ? "gemini" : "openai");
+        }
       }
       // Claude Code probes the gateway before it has sent any credential.
       if (req.method === "HEAD" && pathname === "/api/hello" && claudeSubEnabled(config) && isDirectLoopback(req, config)) {

@@ -85,7 +85,8 @@ All time
 
 ## What it covers
 
-- **Spend control and loop stops.** Daily paid caps per agent and profile, free-first waterfalls with automatic failover, and loop breakers for repeated tool calls, compaction livelocks, and identical computer-use screens.
+- **A budget for each agent.** `npx stingyroute budget researcher 2` gives one agent $2 a day at `http://127.0.0.1:8787/a/researcher`. Pause it, add $1 or see what is left on the dashboard, and get Slack, Discord or webhook alerts at 80%.
+- **Spend control and loop stops.** A shared daily cap for all other agents, free-first waterfalls with automatic failover, and loop breakers for repeated tool calls, compaction livelocks, and identical computer-use screens.
 - **Computer-use visibility.** Tracks screenshot counts, repeats, estimated image tokens, snapshot sizes, and warns on oversized or mid-session resized screenshots without modifying them.
 - **Cache-safe by default.** Never rewrites already-cached prompt prefixes and passes Claude Code auto-mode checks through unchanged. Optional optimizations (arrival filters, line dedup, screenshot pruning, and DOM/accessibility-tree filtering) stay off until you enable them.
 - **Providers.** Works with Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Vaaya, and local Ollama.

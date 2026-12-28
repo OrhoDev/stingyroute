@@ -511,13 +511,21 @@ function hookFlush() {
 }
 
 function emptyDay() {
-  return { paidSpendUsd: 0, shadowBillUsd: 0, byAgent: {}, byProfile: {} };
+  return { paidSpendUsd: 0, shadowBillUsd: 0, byAgent: {}, byProfile: {}, byProfileAgent: {} };
+}
+
+// Who spent it on each profile, so an agent with its own budget can be left out of the shared one.
+function addProfileAgent(day, profile, agent, usd) {
+  const rows = day.byProfileAgent[profile] || {};
+  day.byProfileAgent[profile] = rows;
+  rows[agent] = (rows[agent] || 0) + usd;
 }
 
 function ensureDayShape(day) {
   if (!day || typeof day !== "object" || Array.isArray(day)) return emptyDay();
   if (!day.byAgent || typeof day.byAgent !== "object" || Array.isArray(day.byAgent)) day.byAgent = {};
   if (!day.byProfile || typeof day.byProfile !== "object" || Array.isArray(day.byProfile)) day.byProfile = {};
+  if (!day.byProfileAgent || typeof day.byProfileAgent !== "object" || Array.isArray(day.byProfileAgent)) day.byProfileAgent = {};
   return day;
 }
 
@@ -537,6 +545,9 @@ function dayBucket(state, now = new Date()) {
   }
   return state.days[key];
 }
+
+// Today's spend records.
+export const spendDay = (state, now) => dayBucket(state, now);
 
 // Call before adding to the totals, or the first event of a day lands in that day's starting figures.
 export function startDay(state, now = new Date()) {
@@ -636,16 +647,8 @@ export function paidRequestInFlight(agent, profile) {
   return (reservations.byAgent.get(agent) || 0) > 0 || (reservations.byProfile.get(profile) || 0) > 0;
 }
 
-// What requests in flight can still cost this agent or profile. Infinity when one of them has no estimate.
-export function reservedUsd(agent, profile) {
-  let byAgent = 0;
-  let byProfile = 0;
-  for (const hold of reservedAmounts) {
-    if (hold.agent === agent) byAgent += hold.usd;
-    if (hold.profile === profile) byProfile += hold.usd;
-  }
-  return Math.max(byAgent, byProfile);
-}
+// Paid requests in flight, each with its agent, profile and highest cost. Infinity when it has no estimate.
+export const budgetHolds = () => reservedAmounts;
 
 // Resolves when any paid request finishes, the time is up, or the client leaves.
 export function budgetReleased(ms, signal) {
@@ -713,6 +716,7 @@ function addSpend(state, entry, now) {
   day.paidSpendUsd += cost;
   day.byAgent[entry.agent] = (day.byAgent[entry.agent] || 0) + cost;
   day.byProfile[entry.profile] = (day.byProfile[entry.profile] || 0) + cost;
+  addProfileAgent(day, entry.profile, entry.agent, cost);
 }
 
 function rememberEstimate(state, entry, now) {
@@ -937,6 +941,7 @@ export function reconcileRecentCost(state, { generationId, actualCost, now = new
   const profile = ledger?.profile || row?.profile;
   if (agent) day.byAgent[agent] = (day.byAgent[agent] || 0) + delta;
   if (profile) day.byProfile[profile] = (day.byProfile[profile] || 0) + delta;
+  if (profile && agent) addProfileAgent(day, profile, agent, delta);
   if (ledger) {
     ledger.reconciled = true;
     ledger.estimatedUsd = actualCost;

@@ -27,7 +27,7 @@
     "url": "https://orhodev.github.io/stingyroute/",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Windows, macOS, Linux (Node.js 20 or newer)",
-    "softwareVersion": "1.2.0",
+    "softwareVersion": "1.3.0",
     "license": "https://github.com/OrhoDev/stingyroute/blob/main/LICENSE",
     "codeRepository": "https://github.com/OrhoDev/stingyroute",
     "offers": {
@@ -133,7 +133,8 @@
     <p class="sub">StingyRoute is a free local proxy between your agents and the APIs you pay for. When an agent overspends or gets stuck, it gets cut off.</p>
 
     <ul>
-      <li><b>Daily spend cap.</b> $0.50 until you change it. Past the cap, requests stop or continue on free models.</li>
+      <li><b>A budget for each agent.</b> Give one $2 a day and another $0.50. An agent that runs out stops or continues on free models, and the others keep working.</li>
+      <li><b>A daily cap for the rest.</b> $0.50 until you change it. Slack, Discord or any webhook can warn you before a limit is reached.</li>
       <li><b>Loop stop.</b> After three identical tool calls in a row, the next request is not sent or billed. The agent is told to change approach or stop.</li>
       <li><b>Cheaper long runs.</b> It adds prompt caching for Claude API agents that don't set it up. That cut input cost by <a href="./docs.html#benchmark">74% in a simulated agent fleet</a>. Agents that already cache well save little by default.</li>
       <li><b>A local dashboard</b> that shows where the money went. No account, no telemetry.</li>
@@ -147,6 +148,13 @@
           <button type="button" aria-label="Copy npx stingyroute start">Copy</button>
         </div>
         <span>Then point your agent at <code>http://127.0.0.1:8787</code>. <a href="./docs.html#client-setup">Settings for 15 agents</a></span>
+      </div>
+      <div>
+        <div class="cmd">
+          <pre>npx stingyroute budget researcher 2</pre>
+          <button type="button" aria-label="Copy npx stingyroute budget researcher 2">Copy</button>
+        </div>
+        <span>$2 a day for one agent, at <code>http://127.0.0.1:8787/a/researcher</code>.</span>
       </div>
       <div>
         <div class="cmd">

@@ -9,8 +9,9 @@ import { atomicWriteJson, providerById, stingyHome } from "./config.js";
 import { redactLogText } from "./redact.js";
 import { longContextDefaults, priceFor, rateCard } from "./pricing.js";
 import { clientEffort } from "./lane-caps.js";
-import { effectiveRoutingMode, paidBudget, resolveAgent, resolveRoute, routeChat } from "./router.js";
-import { estimateInputTokens, loadState, paidSpendToday } from "./state.js";
+import { effectiveRoutingMode, resolveAgent, resolveRoute, routeChat } from "./router.js";
+import { paidBudget, spentLimit } from "./agent-budgets.js";
+import { estimateInputTokens, loadState } from "./state.js";
 
 const LANE_MAX = 2000;
 const LANE_FILE = "offload-lanes.json";
@@ -199,7 +200,7 @@ function offloadArgs(args, settings, pin) {
   const targetMode = effectiveRoutingMode(config, base, headers);
   if (mode === "paid-only" && targetMode !== "paid-only") return null;
   const originBudget = paidBudget(origin.profile, config, mode);
-  const spent = paidSpendToday(loadState(), resolveAgent(headers), origin.profileName) >= originBudget;
+  const spent = Boolean(spentLimit({ state: loadState(), config, profile: origin.profile, profileName: origin.profileName, agent: resolveAgent(headers), routingMode: mode }));
   const costCaps = [origin.profile.maxRequestCostUsd, base.maxRequestCostUsd].filter((cap) => cap != null);
   const profile = {
     ...base,

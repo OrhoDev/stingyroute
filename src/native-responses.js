@@ -17,6 +17,7 @@ import { filterArrivals } from "./arrival-filters.js";
 import { relay, spliceJson } from "./passthrough-common.js";
 import { confirmedCodexLoop } from "./passthrough-codex.js";
 import { openaiBlockedJson } from "./loop-guard.js";
+import { limitMessage, spentLimit } from "./agent-budgets.js";
 import { sendStop } from "./agent-guard.js";
 import { shapeStop, writeStop } from "./stop-shape.js";
 import { fleetIdentity, nativeAnatomy, recordFleetTurn } from "./fleet.js";
@@ -113,7 +114,7 @@ function refuse(req, res, config, plan, agent, skipped) {
   if (money) recordBudgetCap(state, { agent, profile: profileName, skipReasons: skipped, routingMode: plan.routingMode });
   const type = money ? (money.reason === "budget" ? "budget_exceeded" : "max_request_cost_exceeded") : "free_only";
   const message = money
-    ? money.reason === "budget" ? "Daily paid budget exceeded and no free provider is available." : "max_request_cost_exceeded: uncached worst-case input cost exceeds maxRequestCostUsd."
+    ? money.reason === "budget" ? limitMessage(spentLimit({ state, config, profile, profileName, agent, routingMode: plan.routingMode })) : "max_request_cost_exceeded: uncached worst-case input cost exceeds maxRequestCostUsd."
     : "No free provider is available and paid providers are disabled for this request.";
   // Money held by a request still in flight frees up, so only that refusal may be retried.
   const final = !(money?.reason === "budget" && budgetOnlyHeld(state, config, profile, profileName, agent, plan.routingMode));

@@ -156,6 +156,13 @@ function budgetStop(lane, config, state, session) {
   return null;
 }
 
+// Stops not reported yet. A spent spend cap or a tripped breaker is reported once per agent.
+export function takeNewStops() {
+  const fresh = stops.filter((row) => !row.reported);
+  for (const row of fresh) row.reported = true;
+  return fresh;
+}
+
 // Lists a stop decided elsewhere on the dashboard. A request naming no session has no lane to list.
 export const noteStop = (lane, stop, now = Date.now()) => (lane ? note(lane, stop, now) : stop);
 
@@ -188,6 +195,7 @@ function note(lane, stop, now) {
     count: (old?.count || 0) + 1,
     at: now,
     until: stop.until ?? null,
+    reported: Boolean(old?.reported),
   };
   stops = [row, ...stops.filter((other) => other !== old)].slice(0, STOP_MAX);
   if (!old) console.log(`[agent-guard] ${stop.kind} | ${row.client} ${row.session.slice(0, 8)} ${row.agent.slice(0, 12)}`);
@@ -279,7 +287,7 @@ export function noteLaneLoop(now = Date.now()) {
 
 export function agentGuardSnapshot(now = Date.now()) {
   return {
-    stops: stops.map(({ key, at, until, lifted, ...row }) => ({
+    stops: stops.map(({ key, at, until, lifted, reported, ...row }) => ({
       ...row,
       at: new Date(at).toISOString(),
       active: !lifted && (until == null || until > now),
