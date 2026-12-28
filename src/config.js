@@ -229,6 +229,8 @@ export const DEFAULT_SETTINGS = {
   subagentLimits: DEFAULT_SUBAGENT_LIMITS,
   // Asks npm once a day whether there is a newer version.
   updateCheck: true,
+  // Conversation size in tokens at which Claude Code users are told that it has become long. 0 is off.
+  longChatWarning: 150_000,
   runtimes: Object.freeze({ wakeIdleMinutes: DEFAULT_WAKE_IDLE_MINUTES }),
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
@@ -707,6 +709,7 @@ export function validateConfig(raw) {
   settings.agentGuard = normalizeAgentGuard(settings.agentGuard);
   settings.agentBudgets = normalizeAgentBudgets(settings.agentBudgets);
   settings.subagentLimits = normalizeSubagentLimits(settings.subagentLimits);
+  settings.longChatWarning = nonNegative(settings.longChatWarning ?? DEFAULT_SETTINGS.longChatWarning, "settings.longChatWarning");
   settings.runtimes = normalizeRuntimes(settings.runtimes);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
@@ -1034,6 +1037,7 @@ export function mergeEditableConfig(live, payload) {
   });
   settings.agentBudgets = mergeAgentBudgets(live.settings?.agentBudgets, payload.settings?.agentBudgets);
   settings.subagentLimits = mergeSubagentLimits(live.settings?.subagentLimits, payload.settings?.subagentLimits);
+  settings.longChatWarning = nonNegative(settings.longChatWarning ?? DEFAULT_SETTINGS.longChatWarning, "settings.longChatWarning");
   settings.runtimes = normalizeRuntimes({
     ...live.settings?.runtimes,
     ...plainObject(payload.settings?.runtimes, "settings.runtimes"),

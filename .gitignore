@@ -11,6 +11,7 @@ hook-loops.json
 hook-subagents.json
 hook-settings.json
 hook-notices.json
+hook-long-chats.json
 update-check.json
 *.damaged
 openrouter-models.json
