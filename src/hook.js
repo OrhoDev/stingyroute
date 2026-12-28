@@ -730,6 +730,9 @@ export function noteAgreed({ session, cwd, input }) {
 function noteExplained(payload) {
   const call = canAsk(payload) ? identifyHookCall("claude", payload) : null;
   if (!call) return "";
+  // The plugin's own question also answers "not yet" through this tool, so only its yes counts.
+  const answer = JSON.stringify(payload.tool_response ?? "");
+  if (call.name.endsWith(EXPLAIN_TOOL) && (answer.includes("NOT AGREED YET") || !answer.includes("The user agreed. Go ahead"))) return "";
   let message = "";
   tryUpdate(EXPLAIN_FILE, (entries) => {
     const noted = afterCall(entries, { session: loopSession(payload), prompt: String(payload.prompt_id || ""), tool: call.name, input: call.input, response: payload.tool_response, cwd: payload.cwd, now: Date.now() });
