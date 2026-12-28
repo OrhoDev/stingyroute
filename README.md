@@ -34,7 +34,7 @@ StingyRoute handles that locally without getting in the way of your agent. It ro
 
 ## Quick start
 
-You need [Node.js 20 or newer](https://nodejs.org/).
+You need [Node.js 20 or newer](https://nodejs.org/). If you don't have it, the installer below brings its own copy.
 
 **Claude Code, the Claude desktop app or Codex:**
 
@@ -43,6 +43,16 @@ npx stingyroute
 ```
 
 It finds what you use, shows what it would change and asks once. `npx stingyroute setup` does the same.
+
+No Node.js? Paste one of these into a terminal instead. It downloads the official Node.js into `~/.stingyroute`, checks it, and then does the same setup. It needs no admin rights and does not change your PATH.
+
+```powershell
+irm https://orhodev.github.io/stingyroute/install.ps1 | iex      # Windows, in PowerShell
+```
+
+```bash
+curl -fsSL https://orhodev.github.io/stingyroute/install.sh | sh    # macOS, Linux, WSL
+```
 
 **API keys:**
 

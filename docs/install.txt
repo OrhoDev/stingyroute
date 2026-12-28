@@ -14,7 +14,14 @@ Run each command yourself unless it says the user should. Stop and tell the user
 if a step fails. Never ask for API keys in the chat, and never read login files.
 
 Step 1. Check Node.js: run "node --version". It must be 20 or newer.
-If it is missing or older, ask the user before installing it:
+If it is missing or older and the user wants path A below, the installer brings its own
+Node.js into ~/.stingyroute, with no admin rights and no PATH change. Ask first, then run it.
+It replaces the commands in A, shows the plan, and needs --yes to go ahead:
+  Windows (PowerShell):
+    & ([scriptblock]::Create((irm https://orhodev.github.io/stingyroute/install.ps1))) --yes
+  macOS, Linux, WSL:
+    curl -fsSL https://orhodev.github.io/stingyroute/install.sh | sh -s -- --yes
+For the other paths, ask the user before installing Node.js itself:
   Windows:  winget install OpenJS.NodeJS.LTS
   macOS:    brew install node   (or the installer from https://nodejs.org/)
   Linux:    https://nodejs.org/en/download   (distribution packages are often too old)

@@ -140,16 +140,33 @@
       <li><b>A local dashboard</b> that shows where the money went. No account, no telemetry.</li>
     </ul>
 
-    <h2>Use Claude Code or the Claude desktop app? (needs <a href="https://nodejs.org/">Node.js 20+</a>)</h2>
-    <div class="cmds" style="display:block">
-      <div class="cmd">
-        <pre>npx stingyroute</pre>
-        <button type="button" aria-label="Copy npx stingyroute">Copy</button>
+    <h2>Use Claude Code or the Claude desktop app? Paste one line into a terminal.</h2>
+    <div class="cmds one">
+      <div>
+        <div class="cmd">
+          <pre>irm https://orhodev.github.io/stingyroute/install.ps1 | iex</pre>
+          <button type="button" aria-label="Copy irm https://orhodev.github.io/stingyroute/install.ps1 | iex">Copy</button>
+        </div>
+        <span>Windows: open PowerShell from the Start menu.</span>
       </div>
-      <span>Finds Claude, asks once and sets itself up. No API key needed, and your login stays with Claude. It stops loops and shortens long output in Claude Code and the desktop app's Code tab, not in regular Chat. A subscription costs the same, but your limits may last a little longer.</span>
+      <div>
+        <div class="cmd">
+          <pre>curl -fsSL https://orhodev.github.io/stingyroute/install.sh | sh</pre>
+          <button type="button" aria-label="Copy curl -fsSL https://orhodev.github.io/stingyroute/install.sh | sh">Copy</button>
+        </div>
+        <span>macOS, Linux or WSL: open Terminal.</span>
+      </div>
+      <div>
+        <div class="cmd">
+          <pre>npx stingyroute</pre>
+          <button type="button" aria-label="Copy npx stingyroute">Copy</button>
+        </div>
+        <span>Already have <a href="https://nodejs.org/">Node.js 20+</a>? This does the same.</span>
+      </div>
     </div>
+    <p class="note" style="font-size:.875rem;opacity:.75">It finds Claude, asks once and sets itself up. No API key, Git or admin rights needed, and your login stays with Claude. It stops loops and shortens long output in Claude Code and the desktop app's Code tab, not in regular Chat. A subscription costs the same, but your limits may last a little longer.</p>
 
-    <h2>Agents that use API keys</h2>
+    <h2>Agents that use API keys (needs <a href="https://nodejs.org/">Node.js 20+</a>)</h2>
     <div class="cmds">
       <div>
         <div class="cmd">

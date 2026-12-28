@@ -13,7 +13,8 @@ const PLUGIN_FILES = [".claude-plugin", "hooks", "skills", "src", "package.json"
 const PLUGIN_ID = "stingyroute@stingyroute";
 
 // How to spell a command so that it works when pasted: npx leaves nothing called "stingyroute" on PATH.
-export const SELF = /[\\/]_npx[\\/]/.test(fileURLToPath(import.meta.url)) ? "npx stingyroute" : "stingyroute";
+// The installer for computers without Node.js names its own launcher.
+export const SELF = process.env.STINGYROUTE_SELF || (/[\\/]_npx[\\/]/.test(fileURLToPath(import.meta.url)) ? "npx stingyroute" : "stingyroute");
 
 function runTool(file, args, env, options = {}) {
   const target = buildSpawn(file, args, env);
@@ -31,11 +32,43 @@ export function hasManualHooks(env = process.env) {
   }
 }
 
+// What the plugin should start Node.js with. The desktop app may not see the PATH of a terminal, so a full path is safer,
+// but not one that disappears when a version manager or Homebrew updates Node.js.
+export function nodeCommand(env = process.env, execPath = process.execPath) {
+  const real = (file) => { try { return fs.realpathSync(file); } catch { return ""; } };
+  if (real(execPath).startsWith(real(stingyHome()) + path.sep)) return execPath;
+  const found = findBinary("node", env);
+  if (!found || !path.isAbsolute(found) || real(found) !== real(execPath)) return "node";
+  return /multishell|node@|[\\/]v?\d+\.\d+/i.test(found) ? "node" : found;
+}
+
+function useNode(target, command) {
+  const edit = (file, change) => {
+    const data = JSON.parse(fs.readFileSync(path.join(target, ...file), "utf8"));
+    change(data);
+    fs.writeFileSync(path.join(target, ...file), JSON.stringify(data, null, 2) + "\n");
+  };
+  edit(["hooks", "hooks.json"], ({ hooks }) => { for (const hook of Object.values(hooks).flat().flatMap((entry) => entry.hooks)) hook.command = command; });
+  edit([".claude-plugin", "plugin.json"], ({ mcpServers }) => { for (const server of Object.values(mcpServers)) server.command = command; });
+}
+
+// False when the plugin points at a Node.js that is gone.
+function pluginNodeExists() {
+  try {
+    const { hooks } = JSON.parse(fs.readFileSync(path.join(stingyHome(), "claude-plugin", "hooks", "hooks.json"), "utf8"));
+    const { command } = hooks.PreToolUse[0].hooks[0];
+    return !path.isAbsolute(command) || fs.existsSync(command);
+  } catch {
+    return true;
+  }
+}
+
 // Claude Code loads the plugin from this folder. A copy, because npx clears its own folder and a GitHub install needs Git.
-function copyPlugin() {
+function copyPlugin(env) {
   ensureHome();
   const target = path.join(stingyHome(), "claude-plugin");
   for (const name of PLUGIN_FILES) fs.cpSync(path.join(ROOT, name), path.join(target, name), { recursive: true, force: true });
+  useNode(target, nodeCommand(env));
   return target;
 }
 
@@ -54,7 +87,7 @@ export function pluginState(env = process.env) {
     const { stdout } = runTool(findBinary("claude", env), ["plugin", "list", "--json"], env, { cwd: os.homedir(), stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 });
     const plugin = JSON.parse(stdout).find((item) => item.id === PLUGIN_ID && item.enabled !== false);
     if (!plugin) return "none";
-    return plugin.version === JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version ? "current" : "old";
+    return plugin.version === JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version && pluginNodeExists() ? "current" : "old";
   } catch {
     return "none";
   }
@@ -74,7 +107,7 @@ export function setupClaude({ env = process.env, log = console.log, platform = p
   if (claude.prefix.length) log('The "claude" command is not on PATH, so this uses Anthropic\'s npm package to set up the desktop app. The first download can take a minute.');
   // Started through npx itself, this inherits its --package or --call, and the inner npx would then run the wrong thing.
   const childEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !/^npm_config_(package|call)$/i.test(name)));
-  const steps = [["plugin", "marketplace", "add", copyPlugin()], ["plugin", "install", PLUGIN_ID]];
+  const steps = [["plugin", "marketplace", "add", copyPlugin(env)], ["plugin", "install", PLUGIN_ID]];
   for (const args of steps) {
     // From the home folder, so that npx cannot pick up a package or .npmrc from the project in the current one.
     const result = runTool(claude.file, [...claude.prefix, ...args], childEnv, { cwd: os.homedir(), stdio: ["ignore", "inherit", "inherit"], timeout: 300_000 });

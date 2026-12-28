@@ -20,7 +20,7 @@ async function claudePlan({ env, log, ask }) {
   }
   const usedBefore = fs.existsSync(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"));
   const desktop = usedBefore || (ask && findBinary("npx", env) && await ask("Claude Code was not found. Do you use the Claude desktop app? [Y/n] "));
-  if (desktop && findBinary("npx", env)) return { found: "Claude desktop app", action: "Claude desktop app, Code tab: add the StingyRoute plugin. The first download can take a minute" };
+  if (desktop && findBinary("npx", env)) return { found: usedBefore ? "Claude settings on this computer" : "Claude desktop app", action: "Claude Code and the desktop app's Code tab: add the StingyRoute plugin. The first download can take a minute" };
   log(`Claude Code was not found. To use it, install it first: ${INSTALL_CLAUDE}`);
   return {};
 }

@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { PROVIDER_KEY_NAMES, loadConfig } from "../src/config.js";
-import { codexUsesChatgpt, hasManualHooks, setupClaude } from "../src/setup-cli.js";
+import { codexUsesChatgpt, hasManualHooks, nodeCommand, setupClaude } from "../src/setup-cli.js";
 import { handleHookEvent } from "../src/hook.js";
 import { optimizeNativeAnthropicTrailing } from "../src/optimizer.js";
 import { offerSubscription } from "../src/wrapper.js";
@@ -108,6 +108,29 @@ describe("setup claude", () => {
     const missing = run(["setup", "claude"], { PATH: path.join(dir, "home") });
     assert.equal(missing.status, 1);
     assert.match(missing.stderr, /Neither "claude" nor "npx" was found/);
+  });
+});
+
+describe("which Node.js the plugin starts", () => {
+  const link = (...parts) => {
+    const file = path.join(dir, ...parts, process.platform === "win32" ? "node.exe" : "node");
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.copyFileSync(process.execPath, file);
+    if (process.platform !== "win32") fs.chmodSync(file, 0o755);
+    return file;
+  };
+  const chosen = (file) => nodeCommand({ ...env, PATH: path.dirname(file) }, file);
+
+  it("keeps a full path that will last, and plain node for one a version manager may remove", () => {
+    const lasting = link("nodejs");
+    assert.equal(chosen(lasting), lasting);
+    for (const parts of [["nvm", "v24.1.0", "bin"], ["fnm_multishells", "12_34"], ["opt", "node@22", "bin"]]) assert.equal(chosen(link(...parts)), "node", parts.join("/"));
+    assert.equal(nodeCommand({ ...env, PATH: path.join(dir, "bin") }, lasting), "node", "not the one on PATH");
+  });
+
+  it("always uses the copy the installer put in StingyRoute's folder", () => {
+    const own = link("home", "node-v24.24.0");
+    assert.equal(nodeCommand({ ...env, PATH: "" }, own), own);
   });
 });
 
