@@ -427,6 +427,40 @@ describe("Codex CLI subscription passthrough", () => {
     assert.match(res.text, /response\.completed/);
     assert.equal(seen.length, 0);
   });
+
+  // Codex stamps every result with a new id and run time. The shapes below come from Codex 0.180.
+  const stamped = (results, input = 'text(await tools.exec_command({cmd:"npm test"}));') => [
+    { role: "user", content: "go" },
+    ...results.flatMap((output, i) => [
+      { type: "custom_tool_call", call_id: `c${i}`, name: "exec", input },
+      { type: "custom_tool_call_output", call_id: `c${i}`, output },
+    ]),
+  ];
+  const script = (i, output, state = "completed") => [
+    { type: "input_text", text: `Script ${state}\nWall time 0.${i} seconds\nOutput:\n` },
+    { type: "input_text", text: JSON.stringify({ chunk_id: `ab12f${i}`, wall_time_seconds: i / 7, exit_code: 1, original_token_count: 2, output }) },
+  ];
+  const looped = (input) => confirmedCodexLoop(input, { loopThreshold: 3 }).blocked;
+
+  it("sees a loop although Codex gives each result a new id and run time", () => {
+    assert.equal(looped(stamped([1, 2, 3].map((i) => script(i, "1 failed")))), true);
+    assert.equal(looped(stamped([1, 2, 3].map((i) => script(i, `${i} failed`)))), false);
+    const plain = (text) => [1, 2, 3].map((i) => `Chunk ID: ab12f${i}\nWall time: 0.${i} seconds\nProcess exited with code 1\nOutput:\n${text(i)}`);
+    assert.equal(looped(stamped(plain(() => "1 failed"))), true);
+    assert.equal(looped(stamped(plain((i) => `${i} failed`))), false);
+    const wrapped = [1, 2, 3].map((i) => JSON.stringify({ output: "1 failed", metadata: { exit_code: 1, duration_seconds: i / 10 } }));
+    assert.equal(looped(stamped(wrapped)), true);
+  });
+
+  it("never counts waiting as a loop, even when every answer is the same", () => {
+    const same = (text) => [1, 2, 3].map(() => text);
+    assert.equal(looped(stamped(same("Script running with cell ID 4\nWall time 10.0 seconds\nOutput:\n"))), false);
+    assert.equal(looped(stamped(same("Wall time: 10.0 seconds\nProcess running with session ID 7\nOutput:\n"))), false);
+    assert.equal(looped(stamped(same(JSON.stringify({ wall_time_seconds: 10, session_id: 7, output: "" })))), false);
+    for (const input of ['text(await tools.write_stdin({session_id:7,chars:""}));', 'text(await tools.exec_command({cmd:"sleep 30; gh pr checks 5"}));', 'text(await tools.wait_agent({ids:["a"]}));']) {
+      assert.equal(looped(stamped(same("pending"), input)), false, input);
+    }
+  });
 });
 
 describe("Codex CLI passthrough compaction livelock guard", () => {
