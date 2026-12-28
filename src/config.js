@@ -227,6 +227,8 @@ export const DEFAULT_SETTINGS = {
   agentGuard: DEFAULT_AGENT_GUARD,
   agentBudgets: DEFAULT_AGENT_BUDGETS,
   subagentLimits: DEFAULT_SUBAGENT_LIMITS,
+  // Asks npm once a day whether there is a newer version.
+  updateCheck: true,
   runtimes: Object.freeze({ wakeIdleMinutes: DEFAULT_WAKE_IDLE_MINUTES }),
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,

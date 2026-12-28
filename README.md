@@ -24,7 +24,7 @@ Set up StingyRoute on this computer. Read https://raw.githubusercontent.com/Orho
 
 StingyRoute is a local proxy that sits between your AI agents and the model providers you already use. It works with autonomous browser and desktop agents (Freefall, browser-use, Playwright MCP, OpenClaw, OpenHands, Claude Computer Use, OpenAI Responses `computer`) as well as coding agents (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline, Goose, Pi, Aider).
 
-It runs on `127.0.0.1:8787` on your machine, has zero npm dependencies, and sends no telemetry.
+It runs on `127.0.0.1:8787` on your machine, has zero npm dependencies, and sends no telemetry. Once a day it asks npm whether there is a newer version, which you can turn off with `STINGYROUTE_NO_UPDATE_CHECK=1`.
 
 ## Why StingyRoute?
 
@@ -98,7 +98,7 @@ All time
 ## What it covers
 
 - **A budget for each agent.** `npx stingyroute budget researcher 2` gives one agent $2 a day at `http://127.0.0.1:8787/a/researcher`. Pause it, add $1 or see what is left on the dashboard, and get Slack, Discord or webhook alerts at 80%.
-- **Limits for each subagent.** `npx stingyroute budget --subagent-calls 60` stops a Claude Code subagent after 60 tool calls, on a subscription too, and asks it to report what it has. With API keys, `--subagents 0.50` limits what each one may spend. Both are off until you set them.
+- **Limits for each subagent.** `npx stingyroute budget --subagent-calls 60` stops a Claude Code subagent after 60 tool calls, on a subscription too, and asks it to report what it has. With API keys, `--subagents 0.50` limits what each one may spend. `--max-subagents 20` limits how many one session may start. All are off until you set them.
 - **Spend control and loop stops.** A shared daily cap for all other agents, free-first waterfalls with automatic failover, and loop breakers for repeated tool calls, compaction livelocks, and identical computer-use screens.
 - **Computer-use visibility.** Tracks screenshot counts, repeats, estimated image tokens, snapshot sizes, and warns on oversized or mid-session resized screenshots without modifying them.
 - **Cache-safe by default.** Never rewrites already-cached prompt prefixes and passes Claude Code auto-mode checks through unchanged. Optional optimizations (arrival filters, line dedup, screenshot pruning, and DOM/accessibility-tree filtering) stay off until you enable them.

@@ -7,18 +7,18 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { handleHookEvent, subagentStops } from "../src/hook.js";
+import { answerHook, handleHookEvent, subagentStops } from "../src/hook.js";
 import { subagentEdit } from "../src/budget-cli.js";
 import { countToolCall, finishSubagent, mergeSubagentLimits, normalizeSubagentLimits, subagentLimit } from "../src/subagent-limits.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const NONE = { maxUsd: null, maxToolCalls: null, types: {} };
+const NONE = { maxUsd: null, maxToolCalls: null, maxPerSession: null, types: {} };
 
 describe("subagent limit settings", () => {
   it("checks values and drops types without a limit", () => {
     assert.deepEqual(normalizeSubagentLimits(undefined), NONE);
-    assert.deepEqual(normalizeSubagentLimits({ maxToolCalls: 60, types: { Explore: { maxUsd: 1 }, Plan: {}, Old: null } }), { maxUsd: null, maxToolCalls: 60, types: { Explore: { maxUsd: 1, maxToolCalls: null } } });
-    for (const bad of [{ maxUsd: -1 }, { maxToolCalls: 0 }, { maxToolCalls: 1.5 }, { types: [] }, { types: { "a b": {} } }, { types: { constructor: { maxUsd: 1 } } }, { types: { a: { maxUsd: 1 }, A: { maxUsd: 2 } } }, 5]) {
+    assert.deepEqual(normalizeSubagentLimits({ maxToolCalls: 60, types: { Explore: { maxUsd: 1 }, Plan: {}, Old: null } }), { maxUsd: null, maxToolCalls: 60, maxPerSession: null, types: { Explore: { maxUsd: 1, maxToolCalls: null } } });
+    for (const bad of [{ maxUsd: -1 }, { maxToolCalls: 0 }, { maxToolCalls: 1.5 }, { maxPerSession: 0 }, { types: [] }, { types: { "a b": {} } }, { types: { constructor: { maxUsd: 1 } } }, { types: { a: { maxUsd: 1 }, A: { maxUsd: 2 } } }, 5]) {
       assert.throws(() => normalizeSubagentLimits(bad), /subagentLimits/);
     }
   });
@@ -26,7 +26,7 @@ describe("subagent limit settings", () => {
   it("merges one type at a time, whatever its capitals", () => {
     const live = normalizeSubagentLimits({ maxUsd: 1, types: { Explore: { maxUsd: 2, maxToolCalls: 30 }, Plan: { maxUsd: 3 } } });
     assert.deepEqual(mergeSubagentLimits(live, { types: { explore: { maxUsd: null } } }).types, { Plan: { maxUsd: 3, maxToolCalls: null }, explore: { maxUsd: null, maxToolCalls: 30 } });
-    assert.deepEqual(mergeSubagentLimits(live, { maxUsd: null, types: { PLAN: null } }), { maxUsd: null, maxToolCalls: null, types: { Explore: { maxUsd: 2, maxToolCalls: 30 } } });
+    assert.deepEqual(mergeSubagentLimits(live, { maxUsd: null, types: { PLAN: null } }), { maxUsd: null, maxToolCalls: null, maxPerSession: null, types: { Explore: { maxUsd: 2, maxToolCalls: 30 } } });
   });
 
   it("uses the type's own limit first, field by field", () => {
@@ -132,6 +132,67 @@ describe("subagent tool calls in Claude Code", () => {
     assert.equal(countToolCall(entries, { ...one, now: 20_000 }).verdict, null);
   });
 
+  // Like the installed plugin: the settings come from the file.
+  const provider = { id: "m", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", isFree: true };
+  const saveConfig = (subagentLimits) => fs.writeFileSync(path.join(home, "providers.json"), JSON.stringify({ settings: { subagentLimits }, profiles: { auto: { waterfall: ["m"] } }, providers: [provider] }));
+  const answer = async (name, payload = {}) => (await answerHook({ target: "claude", event: name, payload: { session_id: "s1", tool_name: "Bash", tool_input: { command: `echo ${n += 1}` }, ...payload } })).stdout;
+  const sub = { agent_id: "sub-1", agent_type: "Explore" };
+
+  it("keeps the last working limits when the settings file breaks, and warns once", async () => {
+    saveConfig({ maxToolCalls: 1 });
+    await answer("pre-tool", sub);
+    for (const broken of ['{"settings":', JSON.stringify({ settings: { subagentLimits: { maxToolCalls: "60" } }, profiles: { auto: { waterfall: ["m"] } }, providers: [provider] })]) {
+      fs.writeFileSync(path.join(home, "providers.json"), broken);
+      fs.rmSync(path.join(home, "hook-notices.json"), { force: true });
+      const first = await answer("pre-tool", sub);
+      assert.ok(denied(first));
+      assert.match(first.systemMessage, /cannot use its settings.*last settings that worked stay in force/s);
+      assert.equal((await answer("pre-tool")).systemMessage, undefined);
+    }
+    saveConfig({});
+    assert.deepEqual(await answer("pre-tool", sub), {});
+  });
+
+  it("says that limits do not apply when no settings ever worked", async () => {
+    fs.writeFileSync(path.join(home, "providers.json"), "{");
+    assert.match((await answer("session-start")).systemMessage, /your own limits do not/);
+  });
+
+  it("sets a damaged count file aside and goes on", async () => {
+    saveConfig({ maxToolCalls: 1 });
+    fs.writeFileSync(path.join(home, "hook-subagents.json"), "{bad");
+    assert.equal(denied(await answer("pre-tool", sub)), false);
+    assert.ok(denied(await answer("pre-tool", sub)));
+    assert.equal(fs.readFileSync(path.join(home, "hook-subagents.json.damaged"), "utf8"), "{bad");
+  });
+
+  it("tells the caller once that a subagent was ended", async () => {
+    saveConfig({ maxToolCalls: 1 });
+    for (let i = 0; i < 5; i += 1) await answer("pre-tool", sub);
+    assert.equal((await answer("post-tool", { agent_id: "other", tool_response: "x" })).hookSpecificOutput, undefined);
+    const told = await answer("post-tool", { tool_name: "Agent", tool_response: { status: "completed", agentId: "sub-1", content: [] } });
+    assert.match(told.hookSpecificOutput.additionalContext, /ended a subagent.*Explore sub-1 \(limit 1\).*Do not start the same work again/);
+    assert.equal(told.hookSpecificOutput.hookEventName, "PostToolUse");
+    assert.deepEqual(await answer("pre-tool"), {});
+  });
+
+  it("tells a nested caller about its own subagent only", async () => {
+    saveConfig({ maxToolCalls: 1 });
+    for (let i = 0; i < 5; i += 1) await answer("pre-tool", sub);
+    const told = await answer("post-tool", { tool_name: "Agent", agent_id: "parent", tool_response: { agentId: "sub-1" } });
+    assert.match(told.hookSpecificOutput.additionalContext, /sub-1/);
+  });
+
+  it("limits how many subagents one session may start", async () => {
+    saveConfig({ maxPerSession: 2 });
+    const start = (session_id = "s1", extra = {}) => answer("pre-tool", { session_id, tool_name: "Agent", tool_input: { prompt: `${n += 1}` }, ...extra });
+    assert.deepEqual([denied(await start()), denied(await start("s1", sub)), denied(await start())], [false, false, true]);
+    assert.match((await start()).hookSpecificOutput.permissionDecisionReason, /started 2 subagents in the last 24 hours/);
+    assert.equal(denied(await start("s2")), false);
+    assert.equal(denied(await answer("pre-tool")), false);
+    assert.deepEqual(subagentStops().map(({ kind, session, max }) => [kind, session, max]), [["session", "s1", 2]]);
+  });
+
   it("counts calls made at the same moment", async () => {
     fs.writeFileSync(path.join(home, "providers.json"), JSON.stringify({
       settings: { subagentLimits: { maxToolCalls: 3 } }, profiles: { auto: { waterfall: ["m"] } }, providers: [{ id: "m", dialect: "openai", baseUrl: "http://127.0.0.1:9/v1", model: "m", isFree: true }],
@@ -154,6 +215,7 @@ describe("stingyroute budget for subagents", () => {
     assert.equal(edit({}), null);
     assert.deepEqual(edit({ subagents: "0.50", subagentCalls: "60" }), { maxUsd: 0.5, maxToolCalls: 60, types: {} });
     assert.deepEqual(edit({ subagents: "Explore=$1", subagentCalls: "Explore=30" }), { types: { Explore: { maxUsd: 1, maxToolCalls: 30 } } });
+    assert.deepEqual(edit({ maxSubagents: "20" }), { maxPerSession: 20, types: {} });
     assert.deepEqual(edit({ subagentCalls: "off" }), { maxToolCalls: null, types: {} });
     for (const bad of [{ subagentCalls: "0" }, { subagentCalls: "" }, { subagentCalls: "1.5" }, { subagents: "=1" }, { subagents: "x" }, { subagents: "1", total: "2" }, { subagents: "1", _: ["budget", "bob"] }]) assert.throws(() => edit(bad), /Usage/);
   });
@@ -176,7 +238,7 @@ describe("stingyroute budget for subagents", () => {
       assert.match(saved.out, /each subagent +60 tool calls/);
       assert.equal((await run(["--subagents=Explore=0.25"])).code, 0);
       const limits = JSON.parse(fs.readFileSync(path.join(home, "providers.json"), "utf8")).settings.subagentLimits;
-      assert.deepEqual(limits, { maxUsd: null, maxToolCalls: 60, types: { Explore: { maxUsd: 0.25, maxToolCalls: null } } });
+      assert.deepEqual(limits, { maxUsd: null, maxToolCalls: 60, maxPerSession: null, types: { Explore: { maxUsd: 0.25, maxToolCalls: null } } });
       assert.match((await run([])).out, /Subagent limits[\s\S]*Explore +\$0\.25/);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });

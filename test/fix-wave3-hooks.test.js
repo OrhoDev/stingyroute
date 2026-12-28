@@ -300,10 +300,9 @@ describe("fix wave 3 hooks", () => {
 
     fs.rmSync(loopsFile, { force: true });
     fs.writeFileSync(loopsFile, "{broken-loops");
-    assert.throws(
-      () => recordHookLoop("Bash", { command: "npm test" }, config.settings, Date.now(), "bom"),
-      /damaged|JSON|parse/i,
-    );
-    assert.equal(fs.readFileSync(loopsFile, "utf8"), "{broken-loops");
+    // A damaged file must not switch the loop stop off. It is kept aside, and counting goes on.
+    const counts = [1, 2, 3].map(() => recordHookLoop("Bash", { command: "npm test" }, config.settings, Date.now(), "bom").blocked);
+    assert.deepEqual(counts, [false, false, true]);
+    assert.equal(fs.readFileSync(`${loopsFile}.damaged`, "utf8"), "{broken-loops");
   });
 });

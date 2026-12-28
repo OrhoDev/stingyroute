@@ -868,7 +868,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
         supportedVersions: [...MCP_SUPPORTED_VERSIONS],
         capabilities: { tools: {} },
         _meta: {
-          "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.5.0" },
+          "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.5.1" },
         },
         ttlMs: 3600000,
         cacheScope: "public",
@@ -884,7 +884,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
           ? message.params.protocolVersion
           : MCP_DEFAULT_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "stingyroute", version: "1.5.0" },
+        serverInfo: { name: "stingyroute", version: "1.5.1" },
       },
     };
   }

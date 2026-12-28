@@ -187,14 +187,23 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 | --- | --- | --- |
 | `maxUsd` | `null` | Paid API spend allowed to each subagent. `null` is off. |
 | `maxToolCalls` | `null` | Tool calls allowed to each Claude Code subagent. `null` is off. |
+| `maxPerSession` | `null` | Subagents one Claude Code session may start in 24 hours, all types together. |
 | `types.<name>` | none | `maxUsd` and `maxToolCalls` for one subagent type, in any capitals. A field left out uses the general one. |
 
 - `maxUsd` applies in the proxy to every lane of a session except `main` (see Agent guard for lanes), and stops with kind `subagent_budget`. The type is `x-claude-code-agent-type`, `x-openai-subagent` or `x-stingyroute-role`.
 - `maxToolCalls` applies in the Claude Code hooks, by `agent_id`. In-process teammates have one too and are counted. `SubagentStop` resets the count, and so do 30 minutes without a call.
 - `SubagentHandback`, `StructuredOutput`, `SendMessage` and `ReportFindings` are never counted or refused.
 - From 10 calls up, a note is added when a fifth is left. The fourth refused call also returns `continue: false`, which ends that subagent only.
+- `maxPerSession` counts allowed `Agent` calls by `session_id`, nested ones too. Workflow agents make no such call and are not counted.
+- After a subagent is ended, the main agent gets one note at its next tool event. A nested caller gets it with the `Agent` result.
+- When `providers.json` does not load, hooks use `hook-settings.json`, a copy of the last settings that did, and show a `systemMessage` at most every 30 minutes. A damaged tracking file is renamed to `.damaged` and started again.
 - Counts are in `hook-subagents.json` (200 entries, one day). `/api/stats` reports `subagentLimits.limits` and `subagentLimits.stops`.
 - `POST /api/config` merges `types` by name. `null` removes one.
+
+### Update check (`settings.updateCheck`, `src/update-check.js`)
+
+- Default `true`. The plugin's MCP server and `stingyroute start` in a terminal read `https://registry.npmjs.org/stingyroute/latest` at most once a day and keep the version in `update-check.json`.
+- The `SessionStart` hook shows it at most once a day. `STINGYROUTE_NO_UPDATE_CHECK`, `NO_UPDATE_NOTIFIER` and `CI` turn it off.
 
 ### Agent guard (`settings.agentGuard`, `src/agent-guard.js`)
 
