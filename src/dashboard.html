@@ -108,6 +108,12 @@
     .fold > .body { padding: 0 0 12px 22px; }
     .fold-line { color: var(--text-dim); font-size: 13px; min-width: 0; overflow-wrap: anywhere; }
     .chip { padding: 1px 8px; border: 1px solid var(--border-strong); border-radius: 10px; font-size: 12px; }
+    .now { margin-bottom: 18px; display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 320px), 1fr)); gap: 12px; }
+    .now-card { padding: 12px 14px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); overflow-wrap: anywhere; }
+    .now-card.bad { border-color: #8a4b4b; }
+    .now-card.ok { border-color: #4f7a4f; }
+    .now-card p { margin: 4px 0 0; }
+    .now-card .now-label { color: var(--text-muted); }
     .chip.ok { border-color: #4f7a4f; color: #8fbf8f; }
     .chip.bad { border-color: #8a4b4b; color: #e7b4b4; }
     h2 { margin: 0 0 8px; font-size: 15px; font-weight: 400; color: var(--text-muted); }
@@ -317,6 +323,10 @@
       </div>
     </section>
     <div id="overview">
+    <section id="nowSection">
+      <div class="section-head"><h2>Right now</h2></div>
+      <div class="now" id="nowCards"></div>
+    </section>
     <div class="section-head range-bar">
       <div class="section-actions" role="group" aria-label="Usage period">
         <button id="rangeToday" type="button" aria-pressed="true" title="Since 00:00 UTC">Today</button>
@@ -1445,6 +1455,31 @@
         sub.requests ? tokens(sub.offloaded) + " of " + plural(sub.requests, "subagent request") + " offloaded" : ""
       ].filter(Boolean).join(" · ");
     }
+    async function loadNow() {
+      let cards;
+      try {
+        const res = await fetch("/api/now", { headers: authHeaders() });
+        if (!res.ok) throw new Error();
+        cards = (await res.json()).cards;
+      } catch {
+        document.getElementById("nowSection").hidden = true;
+        return;
+      }
+      renderNow(cards);
+    }
+    function renderNow(cards) {
+      document.getElementById("nowSection").hidden = false;
+      document.getElementById("nowCards").replaceChildren(...(cards.length ? cards.map((card) => {
+        const box = el("div", { className: "now-card " + card.text.tone });
+        box.append(el("b", null, card.text.title), el("p", null, card.text.status));
+        for (const [label, text] of card.text.lines) {
+          const line = el("p");
+          line.append(el("span", { className: "now-label" }, label + ": "), text);
+          box.append(line);
+        }
+        return box;
+      }) : [el("p", null, "No agents seen lately. Claude Code sessions show up here with the StingyRoute plugin.")]));
+    }
     function renderFleet(data) {
       const tax = data.prefixTax;
       const fleet = data.fleet || [];
@@ -1983,6 +2018,7 @@
         if (!res.ok) throw new Error("Offline");
         const data = await res.json();
         render(data);
+        loadNow();
         loadBalances().then(() => {
           if (latest) render(latest);
         });

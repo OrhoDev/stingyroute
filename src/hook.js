@@ -13,6 +13,7 @@ import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentL
 import { checkedMessage, noteCall } from "./checked.js";
 import { findProgram } from "./find-binary.js";
 import { exposedSecret, forAgent, forUser, isEnvFile, secretIn } from "./secret-guard.js";
+import { changedBy, noteNow, nowCards } from "./now.js";
 import { copyBefore, hasCopy } from "./undo.js";
 import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, askingNote, beforeCall, canAsk, canChange, holdBack, isUsers, patchFiles, refOf, shellWrites } from "./explain-first.js";
 import { updateNotice } from "./update-check.js";
@@ -498,7 +499,10 @@ function addNotes({ event, payload, config }, result) {
 }
 
 export async function answerHook({ target, event, payload, config = loadHookConfig() }) {
+  // Before the answer, because that notes what was agreed to and which files it now covers.
+  if (event === "post-tool") trackNow({ target, event, payload });
   const result = await handleHookEventWithDigests({ target, event, payload, config });
+  if (event !== "post-tool") trackNow({ target, event, payload }, result.stdout);
   if (target !== "claude") return result;
   try {
     return addNotes({ event, payload, config }, result);
@@ -728,6 +732,46 @@ function explainPopup(payload, { name, input }) {
   return verdict && { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: verdict.decision, permissionDecisionReason: verdict.reason } };
 }
 
+const NOW_FILE = "hook-now.json";
+const entriesOf = (name) => {
+  const { entries } = readTracking(hookHomeFile(name));
+  return Array.isArray(entries) ? entries : [];
+};
+const NOW_EVENTS = new Set(["prompt", "pre-tool", "post-tool", "tool-failed", "stop", "notification", "session-end"]);
+
+// Keeps what "Right now" shows. It must never disturb the agent, so a failure here is only written to the log.
+function trackNow({ target, event, payload }, stdout) {
+  if ((target !== "claude" && target !== "codex") || !NOW_EVENTS.has(event)) return;
+  try {
+    const call = event === "pre-tool" || event === "post-tool" ? identifyHookCall(target, payload) : null;
+    const { session, prompt } = requestOf(payload);
+    const files = event === "post-tool" && call ? changedBy({ tool: call.name, input: call.input, response: payload.tool_response, cwd: payload.cwd }) : [];
+    const about = {
+      session, prompt, target, root: projectOf(payload), event, files, now: Date.now(),
+      tool: call?.name || "", type: String(payload.notification_type || ""), background: Boolean(payload.background_tasks?.length),
+      asks: stdout?.hookSpecificOutput?.permissionDecision === "ask",
+      agreed: files.length ? entriesOf(EXPLAIN_FILE).find((entry) => entry.session === session) || null : null,
+    };
+    // Most calls change nothing here, and then nothing is locked or written.
+    if (noteNow(entriesOf(NOW_FILE), about)) updateStore(NOW_FILE, (entries) => noteNow(entries, about) || entries);
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+  }
+}
+
+// Called by the plugin around its own question, which no hook sees.
+export function noteAsking({ session, cwd, prompt = "", why }) {
+  if (why) updateStore(NOW_FILE, (entries) => {
+    const old = entries.find((entry) => entry.session === session);
+    const noted = noteNow(entries, { session, prompt: old?.prompt || prompt, target: "claude", root: old?.root || cwd, event: "pre-tool", asks: true, now: Date.now() }) || entries;
+    return noted.map((entry) => (entry.session === session ? { ...entry, why } : entry));
+  });
+}
+
+export function readNow({ fleet = [], now = Date.now() } = {}) {
+  return nowCards({ entries: entriesOf(NOW_FILE), explained: entriesOf(EXPLAIN_FILE), checked: entriesOf(CHECKED_FILE), fleet, now, copied: (entry) => Boolean(entry.root) && hasCopy(entry.root, entry) });
+}
+
 const CHECKED_FILE = "hook-checked.json";
 const SECRETS_FILE = "hook-secrets.json";
 // Claude Code may move into a subfolder, so its own name for the project comes first.
@@ -797,12 +841,15 @@ function guardSecret(target, payload, call) {
 }
 
 function noteChecked(payload, failed) {
-  const call = payload.agent_id ? null : identifyHookCall("claude", payload);
+  // A subagent works on the same files, so its changes and checks count as well.
+  const call = identifyHookCall("claude", payload);
   if (!call) return;
   const file = call.input?.file_path || call.input?.notebook_path;
   if (typeof file === "string" && !isUsers(file, payload.cwd)) return;
   const writes = call.name === "Bash" || call.name === "PowerShell" ? shellWrites(call.input?.command, payload.cwd) : false;
-  tryUpdate(CHECKED_FILE, (entries) => noteCall(entries, { ...requestOf(payload), tool: call.name, input: call.input, response: payload.tool_response, failed, writes, now: Date.now() }));
+  const note = (entries) => noteCall(entries, { ...requestOf(payload), tool: call.name, input: call.input, response: payload.tool_response, failed, writes, now: Date.now() });
+  const entries = entriesOf(CHECKED_FILE);
+  if (note(entries) !== entries) tryUpdate(CHECKED_FILE, note);
 }
 
 function checkedNotice(payload) {
@@ -896,7 +943,7 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
   }
   if (event === "session-start" && target === "codex") return config.settings?.explainFirst === true && canAsk(payload) ? startCodex(payload) : { stdout: {}, exitCode: 0 };
   if (event === "tool-failed") {
-    if (target === "claude" && config.settings?.explainFirst === true) noteChecked(payload, true);
+    if (target === "claude") noteChecked(payload, true);
     return { stdout: {}, exitCode: 0 };
   }
   if (event === "subagent-stop") {
@@ -917,7 +964,7 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
   if (target === "claude") {
     noteLoopResult(payload);
     result = claudeOutput(payload, config);
-    if (config.settings?.explainFirst === true) noteChecked(payload, false);
+    noteChecked(payload, false);
     const message = config.settings?.explainFirst === true ? noteExplained(payload) : "";
     if (message) result = { ...result, systemMessage: message };
   }

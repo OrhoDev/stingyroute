@@ -142,7 +142,7 @@ function account(config, turn, usage) {
   if (usage) turn.contextTokens = parts.promptTokens + Math.max(0, parts.completion - (Number(usage.output_tokens_details?.reasoning_tokens) || 0));
   const state = loadState();
   const tokens = { model: provider.model, inputTokens: parts.uncached, cacheReadTokens: parts.cached, cacheWriteTokens: parts.cacheWrite, outputTokens: parts.completion };
-  recordFleetTurn(identity, { ...tokens, anatomy: nativeAnatomy(body) });
+  recordFleetTurn(identity, { ...tokens, costUsd: resolved.costUsd, anatomy: nativeAnatomy(body) });
   recordOutput(state, identity, { ...tokens, isFree, meter }, config);
   recordCompletion(state, {
     isFree,

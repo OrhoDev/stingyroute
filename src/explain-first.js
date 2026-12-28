@@ -41,12 +41,12 @@ const plain = (value, max = 200) => {
   return text.length > max ? `${text.slice(0, max - 1)}…` : text;
 };
 
-function fullPath(file, cwd) {
+export function fullPath(file, cwd) {
   const folder = /[\\/]$/.test(file);
   const resolved = path.resolve(cwd || ".", file).replace(/\\/g, "/");
   return (process.platform === "win32" ? resolved.toLowerCase() : resolved) + (folder && !resolved.endsWith("/") ? "/" : "");
 }
-const covers = (files, file) => files.some((own) => own === file || (own.endsWith("/") && file.startsWith(own)));
+export const covers = (files, file) => files.some((own) => own === file || (own.endsWith("/") && file.startsWith(own)));
 
 // Whether a file belongs to the user, and not to the temporary folder or to Claude itself.
 export const isUsers = (file, cwd) => !isPrivate(fullPath(file, cwd), cwd);

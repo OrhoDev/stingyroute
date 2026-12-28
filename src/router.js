@@ -1761,7 +1761,7 @@ async function routeOnce({ config, body, headers, log, signal, isSidecar = false
       const priced = pricingProvider(provider, config);
       const roi = cacheRoi(priced, usage);
       const cliff = cliffMultipliers(priced, billed.promptTokens || optimized.forwardedTokens);
-      recordFleetTurn(fleet, fleetTurn(provider.model, usage, billed, optimized, offloaded));
+      recordFleetTurn(fleet, { ...fleetTurn(provider.model, usage, billed, optimized, offloaded), costUsd });
       // The vision sidecar is an internal call, not a reply anyone asked for.
       if (!sidecar) {
         const meter = createSplitMeter();
@@ -1985,7 +1985,7 @@ export function finalizeStreamAccounting({ config, result, usage, log }) {
   const priced = pricingProvider(result.provider, config);
   const roi = cacheRoi(priced, parsed);
   const cliff = cliffMultipliers(priced, billed.promptTokens || result.optimized.forwardedTokens);
-  recordFleetTurn(result.fleet, fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded));
+  recordFleetTurn(result.fleet, { ...fleetTurn(result.provider.model, parsed, billed, result.optimized, result.offloaded), costUsd });
   const meter = createSplitMeter();
   if (result.provider.dialect === "gemini") {
     meter.observe(assembled);

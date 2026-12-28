@@ -58,6 +58,9 @@ export const register = (on) => {
     if (!EXPLAIN.test(e.tool)) return next(e);
     const input = e.input ?? e;
     if (typeof input.title !== "string" || !input.title.trim() || !texts(input.changes, 5).length || !texts(input.files, 200).length) return next(e);
+    // For "Right now". The question does not wait for it, and works without it.
+    const asking = { session: await $.session.id(), cwd: await $.session.cwd(), why: "It wants your OK for a change" };
+    Promise.resolve($.process.run(["node", `${$.plugin.root}/src/explain-entry.js`], { stdin: JSON.stringify(asking), timeoutMs: 5000 })).catch(() => {});
     let answer;
     try {
       answer = await $.ui.ask(question(input), { options: [YES, MORE, NO], header: "Your OK" });

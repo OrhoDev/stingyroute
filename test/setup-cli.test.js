@@ -235,7 +235,7 @@ describe("Claude Code plugin files", () => {
 
   it("runs hooks that trim real output", () => {
     const { hooks } = JSON.parse(read("hooks", "hooks.json"));
-    assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PostToolUseFailure", "PreCompact", "PreToolUse", "SessionStart", "Stop", "SubagentStop"]);
+    assert.deepEqual(Object.keys(hooks).sort(), ["Notification", "PostToolUse", "PostToolUseFailure", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "SubagentStop", "UserPromptSubmit"]);
     const { command, args } = hooks.PostToolUse[0].hooks[0];
     assert.equal(command, "node");
     const input = JSON.stringify({

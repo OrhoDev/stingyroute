@@ -92,6 +92,7 @@ export function recordFleetTurn(identity, turn = {}, now = Date.now()) {
     cacheWriteTokens: 0,
     outputTokens: 0,
     offloaded: 0,
+    costUsd: 0,
     anatomy: null,
   };
   rows.delete(key);
@@ -100,6 +101,7 @@ export function recordFleetTurn(identity, turn = {}, now = Date.now()) {
   row.requests += 1;
   for (const name of ["inputTokens", "cacheReadTokens", "cacheWriteTokens", "outputTokens"]) row[name] += Number(turn[name]) || 0;
   if (turn.offloaded) row.offloaded += 1;
+  row.costUsd += Math.max(0, Number(turn.costUsd) || 0);
   row.lastSeenMs = now;
   if (identity.parentAgentId) row.parentAgentId = identity.parentAgentId;
   if (SIDE_CLASSES.has(identity.requestClass)) return;

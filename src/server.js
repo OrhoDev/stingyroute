@@ -19,7 +19,8 @@ import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthro
 import { CODEX_WAIT_TOOLS, responsesRequestToChat, responsesToolMap, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
-import { handleHookEvent, readHookState, subagentStops } from "./hook.js";
+import { handleHookEvent, readHookState, readNow, subagentStops } from "./hook.js";
+import { cardText } from "./now.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { laneKey, noteStall } from "./affinity.js";
 import { confirmedLoop, claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
@@ -1034,6 +1035,12 @@ async function handleProxyRequest(req, res, config, keepWarm) {
         const keyed = config.runtime.proxyApiKey && keysMatch(extractKey(req), config.runtime.proxyApiKey);
         if (!keyed && !isDirectLoopback(req, config)) return json(res, 403, { error: { message: "Session ledger is local-only" } });
         return json(res, 200, { inject: config.settings?.sessionLedgerInject === true, sessions: ledgerSnapshot() });
+      }
+      // Holds project and file names, so it is guarded in the same way.
+      if (req.method === "GET" && pathname === "/api/now") {
+        const keyed = config.runtime.proxyApiKey && keysMatch(extractKey(req), config.runtime.proxyApiKey);
+        if (!keyed && !isDirectLoopback(req, config)) return json(res, 403, { error: { message: "This view is local-only" } });
+        return json(res, 200, { cards: readNow({ fleet: fleetRows() }).map((card) => ({ ...card, text: cardText(card) })) });
       }
       if (req.method === "GET" && pathname === "/api/balances") {
         return json(res, 200, await readOpenRouterBalance(config));
