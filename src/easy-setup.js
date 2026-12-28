@@ -1,9 +1,9 @@
-// `stingyroute setup`: finds what is on this computer, shows the plan, asks once, then does it.
+// `stingyroute setup`: finds what is on this computer, shows the plan, asks, then does it.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { codexSubEnabled } from "./passthrough-codex.js";
-import { detectProviderKeys, enableSubscriptionPassthrough, loadConfig, resolveApiKey } from "./config.js";
+import { detectProviderKeys, enableSubscriptionPassthrough, explainFirstChosen, loadConfig, resolveApiKey, setExplainFirst } from "./config.js";
 import { findBinary, missingInWsl } from "./find-binary.js";
 import { SELF, codexUsesChatgpt, hasManualHooks, pluginState, setupClaude } from "./setup-cli.js";
 
@@ -77,11 +77,21 @@ export async function easySetup({ env = process.env, log = console.log, ask = nu
   const codexReady = codex.ready || Boolean(codex.action && attempt(() => enableSubscriptionPassthrough("codex")));
   ready ||= restart || codexReady;
 
+  // Asked once, and only where the plugin is there to do it. A coding agent running --yes does not decide this for the user.
+  let explains = config.settings?.explainFirst === true;
+  const offer = (restart || claude.ready) && !explains && !explainFirstChosen();
+  if (offer && ask) {
+    const on = await ask("\nShould Claude tell you in plain words what it will change, and wait for your OK, before it changes files? [Y/n] ");
+    if (attempt(() => setExplainFirst(on))) explains = on;
+  }
+
   if (ready) log(todo.length ? "\nDone. What to do now:" : "\nNothing to change. How to use it:");
   if (restart) {
     log("  - Restart Claude Code, or quit and reopen the Claude desktop app. Then use Claude as usual.");
     log('  - To check it, ask Claude: "run echo same three times in a row". The third one should be blocked.');
   } else if (claude.ready) log(`  - Claude Code: use it as usual. See what was saved with: ${SELF} stats`);
+  if (explains && (restart || claude.ready)) log(`  - Claude asks you before it changes files. Turn that off with: ${SELF} explain off`);
+  else if (offer && !ask) log(`  - Optional: Claude can say in plain words what it will change, and wait for your OK. Turn that on with: ${SELF} explain on`);
   if (codexReady) log(`  - Codex: start it with "${SELF} codex" instead of "codex".`);
   if (keys.length || providers.length) log(`  - API keys: run "${SELF} start", then point your agent at http://127.0.0.1:8787`);
   if (!ready && !failed && !claude.note) log(`\nNothing to set up yet. For agents on free providers or API keys, run: ${SELF} connect`);

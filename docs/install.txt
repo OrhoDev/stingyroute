@@ -36,6 +36,9 @@ A. Claude Code with a Claude subscription (Pro, Max, Ultra, Team or Enterprise)
 This shows what it found and what it would change, and changes nothing yet. Show the
 user that plan. If they agree, run:
   npx -y stingyroute setup --yes
+Then ask the user: "Should Claude tell you in plain words what it will change, and wait
+for your OK, before it changes files?" Do not decide this yourself. If they say yes, run:
+  npx -y stingyroute explain on
 If it does not find Claude because only the desktop app is installed, run
 "npx -y stingyroute setup claude" instead.
 This also works with only the Claude desktop app installed. It covers the terminal
