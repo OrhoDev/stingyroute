@@ -804,13 +804,13 @@ describe("audit fixes", () => {
   it("lets paid requests run in parallel, for one agent or several", async () => {
     let active = 0;
     let peak = 0;
-    const handler = (body, res) => {
+    // Holds the first answer back until the second request is there too, however slow the computer is.
+    const handler = async (body, res) => {
       active += 1;
       peak = Math.max(peak, active);
-      setTimeout(() => {
-        active -= 1;
-        jsonOk(res, "ok");
-      }, 100);
+      for (const end = Date.now() + 2000; peak < 2 && Date.now() < end;) await new Promise((resolve) => setTimeout(resolve, 5));
+      active -= 1;
+      jsonOk(res, "ok");
     };
     const upstream = await startMock(async (req, res) => handler(await readReq(req), res));
     const proxy = createProxyServer({
