@@ -212,7 +212,7 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 
 ### Explain first (`settings.explainFirst`, `src/explain-first.js`)
 
-- Default `false`. Claude Code plugin only. While on, the MCP server also lists `explain_change`.
+- Default `false`. Claude Code plugin only. While on, the plugin's MCP server (`src/mcp-entry.js`) also lists `explain_change`. `stingyroute mcp`, which other apps start, never does, because nothing would ask the user there.
 - `PreToolUse` refuses the first `Edit`, `Write` or `NotebookEdit` of a request (`prompt_id`) until `explain_change` was called, and answers `ask` for that call with the popup text. `PostToolUse` of it means that the user agreed. After two refusals without an explanation, the edit itself is sent to the user.
 - In Claude Code 2.1.287 or newer, `hooks/module.js` asks with `$.ui.ask` before the permission prompt and notes a yes through `src/explain-entry.js`. Older versions show the text in the permission prompt.
 - Shell commands that write to the project (`shellWrites`: redirects, `sed -i`, `Set-Content`, `writeFile` and the like) need an explanation too.

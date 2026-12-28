@@ -7,7 +7,6 @@ import os from "node:os";
 import path from "node:path";
 import { afterCall, beforeCall, canAsk, riskOf, shellWrites } from "../src/explain-first.js";
 import { answerHook } from "../src/hook.js";
-import { handleMcpMessage } from "../src/mcp.js";
 import { DEFAULT_SETTINGS } from "../src/config.js";
 import { register } from "../hooks/module.js";
 
@@ -201,9 +200,24 @@ describe("explain first in the plugin", () => {
     assert.ok(!fs.existsSync(path.join(dir, "hook-explain.json")));
   });
 
-  it("offers its tool only while it is on", async () => {
-    const names = async (explainFirst) => (await handleMcpMessage({ jsonrpc: "2.0", id: 1, method: "tools/list" }, { settings: { explainFirst } })).result.tools.map((tool) => tool.name);
-    assert.ok((await names(true)).includes("explain_change"));
-    assert.ok(!(await names(false)).includes("explain_change"));
+  it("offers the tool only in the plugin, where the user is asked before it runs", () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-explain-mcp-"));
+    try {
+      const env = { ...process.env, STINGYROUTE_HOME: home, STINGYROUTE_NO_UPDATE_CHECK: "1" };
+      delete env.STINGYROUTE_PLUGIN;
+      const run = (args, input) => spawnSync(process.execPath, args, { cwd: path.resolve(import.meta.dirname ?? ".", ".."), env, input, encoding: "utf8" });
+      const ask = (args) => run(args, [
+        { jsonrpc: "2.0", id: 1, method: "tools/list" },
+        { jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "explain_change", arguments: EXPLAINED } },
+      ].map((message) => JSON.stringify(message)).join("\n") + "\n").stdout;
+      assert.doesNotMatch(ask(["src/mcp-entry.js"]), /explain_change",|The user agreed/);
+      assert.equal(run(["bin/stingyroute.js", "--port", "18996", "explain", "on"]).status, 0);
+      assert.match(ask(["src/mcp-entry.js"]), /"name":"explain_change"[\s\S]*The user agreed/);
+      const elsewhere = ask(["bin/stingyroute.js", "mcp"]);
+      assert.match(elsewhere, /"name":"delegate_cheap"/);
+      assert.doesNotMatch(elsewhere, /"name":"explain_change"|The user agreed/);
+    } finally {
+      fs.rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
+    }
   });
 });

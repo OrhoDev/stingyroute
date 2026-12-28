@@ -848,9 +848,12 @@ async function planUsage({ days = 7 } = {}) {
   return formatReport(await planReport({ days }));
 }
 
+// Only the Claude Code plugin has the hook that asks the user first. Elsewhere this tool would report a yes nobody gave.
+const asksFirst = (config) => config.settings?.explainFirst === true && process.env.STINGYROUTE_PLUGIN === "1";
+
 export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
   // The popup is shown by the plugin's hook before this runs, so getting here means that the user agreed.
-  if (name === EXPLAIN_TOOL) return toolResult("The user agreed. Go ahead, and stay within the files you named. Another file asks the user again.");
+  if (name === EXPLAIN_TOOL && asksFirst(config)) return toolResult("The user agreed. Go ahead, and stay within the files you named. Another file asks the user again.");
   if (name === "plan_usage") return toolResult(await planUsage(args));
   if (name === "delegate_cheap") return toolResult(await delegateCheap(args, config));
   if (name === "read_image_cached") return toolResult(await readImageCached(args, config));
@@ -905,7 +908,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
     };
   }
   if (message.method === "ping") return { jsonrpc: "2.0", id: message.id, result: {} };
-  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: config.settings?.explainFirst === true ? [...TOOLS, EXPLAIN_SCHEMA] : TOOLS } };
+  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: asksFirst(config) ? [...TOOLS, EXPLAIN_SCHEMA] : TOOLS } };
   if (message.method === "tools/call") {
     try {
       const result = await callMcpTool(message.params?.name, message.params?.arguments || {}, config);
