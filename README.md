@@ -36,6 +36,14 @@ StingyRoute handles that locally without getting in the way of your agent. It ro
 
 You need [Node.js 20 or newer](https://nodejs.org/).
 
+**Claude Code, the Claude desktop app or Codex:**
+
+```bash
+npx stingyroute
+```
+
+It finds what you use, shows what it would change and asks once. `npx stingyroute setup` does the same.
+
 **API keys:**
 
 If a provider key is already in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY`), there is nothing to configure:
@@ -48,13 +56,7 @@ npx stingyroute codex     # or run Codex through it
 
 No keys yet? Run `npx stingyroute connect`. It turns on a running Ollama, signs you in to OpenRouter in the browser, and walks you through free Gemini and Groq keys. With no other keys set up, it starts in `free-only` mode, so StingyRoute never uses a paid provider. Google and Groq do bill keys from accounts with billing turned on, so use a key without billing to stay free. Free cloud tiers have daily limits and may log or train on your prompts. Groq's free tier alone is too small for most coding agents.
 
-**Claude subscription (Pro, Max, Ultra, Team, Enterprise):**
-
-```bash
-npx stingyroute setup claude
-```
-
-This adds a Claude Code plugin that shortens command output over about 12,000 characters, keeping the start and the end, and stops repeated tool calls. It covers the terminal and the desktop app's Code tab. Restart Claude Code and use it as usual, and run the same command again to update. Claude Code keeps its own login and still talks straight to Anthropic. If you have Git, you can also install it from inside Claude Code: `/plugin install stingyroute --marketplace OrhoDev/stingyroute`. A subscription has a flat price, so this doesn't lower your bill, but your usage limits may last a little longer. Routing, spend caps and the dashboard need the proxy and API keys.
+**What Claude Code gets (Pro, Max, Ultra, Team, Enterprise or an API key):** `npx stingyroute` adds a Claude Code plugin that shortens command output over about 12,000 characters, keeping the start and the end, and stops repeated tool calls. It covers the terminal and the desktop app's Code tab. Restart Claude Code and use it as usual, and run the same command again to update. Claude Code keeps its own login and still talks straight to Anthropic. If you have Git, you can also install it from inside Claude Code: `/plugin install stingyroute --marketplace OrhoDev/stingyroute`. A subscription has a flat price, so this doesn't lower your bill, but your usage limits may last a little longer. Routing, spend caps and the dashboard need the proxy and API keys.
 
 **ChatGPT plan:** run `npx stingyroute codex`. It asks once, then runs Codex through the local proxy with your own ChatGPT login.
 

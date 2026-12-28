@@ -27,7 +27,7 @@
     "url": "https://orhodev.github.io/stingyroute/",
     "applicationCategory": "DeveloperApplication",
     "operatingSystem": "Windows, macOS, Linux (Node.js 20 or newer)",
-    "softwareVersion": "1.3.1",
+    "softwareVersion": "1.4.0",
     "license": "https://github.com/OrhoDev/stingyroute/blob/main/LICENSE",
     "codeRepository": "https://github.com/OrhoDev/stingyroute",
     "offers": {
@@ -140,7 +140,16 @@
       <li><b>A local dashboard</b> that shows where the money went. No account, no telemetry.</li>
     </ul>
 
-    <h2>Agents that use API keys (needs <a href="https://nodejs.org/">Node.js 20+</a>)</h2>
+    <h2>Use Claude Code or the Claude desktop app? (needs <a href="https://nodejs.org/">Node.js 20+</a>)</h2>
+    <div class="cmds" style="display:block">
+      <div class="cmd">
+        <pre>npx stingyroute</pre>
+        <button type="button" aria-label="Copy npx stingyroute">Copy</button>
+      </div>
+      <span>Finds Claude, asks once and sets itself up. No API key needed, and your login stays with Claude. It stops loops and shortens long output in Claude Code and the desktop app's Code tab, not in regular Chat. A subscription costs the same, but your limits may last a little longer.</span>
+    </div>
+
+    <h2>Agents that use API keys</h2>
     <div class="cmds">
       <div>
         <div class="cmd">
@@ -185,16 +194,7 @@
       <button type="button" aria-label="Copy the setup prompt for your agent">Copy</button>
     </div>
 
-    <h2>On a Claude subscription?</h2>
-    <div class="cmds one">
-      <div>
-        <div class="cmd">
-          <pre>npx stingyroute setup claude</pre>
-          <button type="button" aria-label="Copy npx stingyroute setup claude">Copy</button>
-        </div>
-        <span>Adds loop stops and shortens long command output in Claude Code and the desktop app's Code tab. Your price stays the same, and your usage limits may last a little longer. It does nothing in regular Chat.</span>
-      </div>
-    </div>
+
 
     <footer style="margin-top:2rem;font-size:.875rem;opacity:.7;text-align:center">Made by <a href="https://hrustemovic.com" rel="author" style="color:inherit">Orhan Hrustemović</a></footer>
   </main>

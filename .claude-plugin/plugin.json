@@ -1,6 +1,6 @@
 {
   "name": "stingyroute",
-  "version": "1.3.1",
+  "version": "1.4.0",
   "description": "Trims bulky tool output and stops repeated tool calls in Claude Code, on a Claude subscription or an API key, without touching your login. Includes an MCP server and a skill for setting up the StingyRoute proxy.",
   "author": {
     "name": "OrhoDev",

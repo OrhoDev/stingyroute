@@ -48,6 +48,18 @@ function claudeCommand(env) {
   return npx ? { file: npx, prefix: ["-y", "@anthropic-ai/claude-code"] } : null;
 }
 
+// "current", "old" or "none", from Claude Code's own list. "none" when it cannot say, because installing again is harmless.
+export function pluginState(env = process.env) {
+  try {
+    const { stdout } = runTool(findBinary("claude", env), ["plugin", "list", "--json"], env, { cwd: os.homedir(), stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 });
+    const plugin = JSON.parse(stdout).find((item) => item.id === PLUGIN_ID && item.enabled !== false);
+    if (!plugin) return "none";
+    return plugin.version === JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version ? "current" : "old";
+  } catch {
+    return "none";
+  }
+}
+
 // Installs the Claude Code plugin through Claude Code itself, or updates it. Claude Code keeps its own login and connection.
 export function setupClaude({ env = process.env, log = console.log, platform = process.platform } = {}) {
   if (hasManualHooks(env)) {

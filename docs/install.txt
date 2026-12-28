@@ -25,7 +25,12 @@ subscription, or Codex with a ChatGPT plan?" For API keys follow C, for Claude A
 for ChatGPT B. If the user only uses regular Chat, say StingyRoute does not help there.
 
 A. Claude Code with a Claude subscription (Pro, Max, Ultra, Team or Enterprise)
-  npx -y stingyroute setup claude
+  npx -y stingyroute setup
+This shows what it found and what it would change, and changes nothing yet. Show the
+user that plan. If they agree, run:
+  npx -y stingyroute setup --yes
+If it does not find Claude because only the desktop app is installed, run
+"npx -y stingyroute setup claude" instead.
 This also works with only the Claude desktop app installed. It covers the terminal
 and local sessions in the desktop app's Code tab, not Chat, Cowork, cloud or WSL.
 In a WSL terminal, Claude Code must be installed inside WSL; the Windows copy does not
