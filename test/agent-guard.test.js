@@ -204,7 +204,7 @@ describe("agent guard", () => {
     }
   });
 
-  it("leaves a hold for a request still in flight retryable", async () => {
+  it("runs next to a request still in flight while the cap has room", async () => {
     let release;
     const answer = paidReply;
     const arrived = new Promise((resolve) => {
@@ -216,9 +216,8 @@ describe("agent guard", () => {
     await start();
     const first = api("s1");
     await arrived;
-    const second = await api("s2");
-    assert.equal(second.status, 429);
-    assert.equal(second.headers["x-should-retry"], undefined);
+    paidReply = answer;
+    assert.equal((await api("s2")).status, 200);
     release();
     assert.equal((await first).status, 200);
   });

@@ -131,6 +131,7 @@
     <section id="quick-start">
       <h2>Quick start with your own API keys and CLI commands</h2>
       <pre><code>npx stingyroute claude   # or: codex, or: start</code></pre>
+      <p>On a Claude subscription, run <code>npx stingyroute setup claude</code> instead. It installs a Claude Code plugin that shortens command output over about 12,000 characters, keeping the start and the end, and stops repeated tool calls. Claude Code already moves very large output (over about 30,000 characters) to a file, so the plugin adds nothing there. Claude Code keeps its own login and talks straight to Anthropic. On a ChatGPT plan, <code>npx stingyroute codex</code> asks once and then uses your own ChatGPT login.</p>
       <p>Or clone the repo and run it from there:</p>
       <pre><code>git clone https://github.com/OrhoDev/stingyroute.git
 cd stingyroute
@@ -168,8 +169,9 @@ node ./bin/stingyroute.js claude</code></pre>
             <tr><td><code>stingyroute connect</code></td><td>Sets up free providers: turns on a running Ollama, signs in to OpenRouter in your browser, and guides you through Gemini and Groq keys. Keys are saved in <code>~/.stingyroute/.env</code>. A new setup with no keys starts in free-only mode</td></tr>
             <tr><td><code>stingyroute init</code></td><td>Interactive key wizard and home-directory config</td></tr>
             <tr><td><code>stingyroute setup &lt;runtime&gt;</code></td><td>Print the settings for <code>opencode</code>, <code>opencode-v1</code>, <code>gemini-cli</code>, <code>cline</code>, <code>openclaw</code>, <code>openhands</code>, <code>goose</code>, <code>pi</code>, <code>aider</code>, <code>freefall</code> or <code>browser-use</code></td></tr>
+            <tr><td><code>stingyroute setup claude</code></td><td>For a Claude subscription: install or update (from a local copy, so Git is not needed) the Claude Code plugin (tool output trimming and loop stops) for the terminal and the desktop app's Code tab. Claude Code keeps its own login and connection</td></tr>
             <tr><td><code>stingyroute setup claude-sub [--local]</code></td><td>Turn on Claude subscription passthrough and print the client settings</td></tr>
-            <tr><td><code>stingyroute setup codex-sub [--local]</code></td><td>Turn on ChatGPT subscription passthrough and print the Codex config</td></tr>
+            <tr><td><code>stingyroute setup codex [--local]</code></td><td>For a ChatGPT plan: turn on subscription passthrough, so <code>stingyroute codex</code> uses your own ChatGPT login. <code>codex-sub</code> is the same command</td></tr>
             <tr><td><code>stingyroute start [--port 8787] [--host 127.0.0.1] [--tunnel] [--local]</code></td><td>Run the proxy</td></tr>
             <tr><td><code>stingyroute [--port 8787] [--local] claude|codex [args...]</code></td><td><a href="#wrappers">Start the proxy if needed and run the CLI through it</a></td></tr>
             <tr><td><code>stingyroute stats</code></td><td>ASCII spend, cache, and free-tier summary</td></tr>
@@ -277,7 +279,7 @@ stingyroute --local codex</code></pre>
 
       <h3>What counts as free</h3>
       <p>A provider marked <code>isFree: true</code> is free only for its configured model, a model listed in optional <code>freeModels</code>, or a local/loopback endpoint. An invented <code>:free</code> suffix is free only when the provider sets <code>allowArbitraryFreeSuffix: true</code>. Free providers also drop client <code>models</code>, <code>route</code>, <code>plugins</code>, <code>provider</code>, <code>transforms</code>, and <code>web_search_options</code> before the request is forwarded.</p>
-      <p>Any other forwarded model is treated as paid: <code>free-only</code> and <code>X-Stingy-Free-Only: 1</code> block it, daily budgets apply, and a missing <code>usage.cost</code> is recorded with <code>costSource: "estimated_unknown_model"</code> at a conservative high rate rather than the default model's price.</p>
+      <p>Any other forwarded model is treated as paid: <code>free-only</code> and <code>X-Stingy-Free-Only: 1</code> block it, daily budgets apply, and a missing <code>usage.cost</code> is estimated at that model's list price. A model StingyRoute has no price for is recorded with <code>costSource: "estimated_unknown_model"</code> at $15 per million input tokens and $75 per million output tokens, so it can reach the daily cap early. Set <code>modelPrices</code> on the provider to use the real price.</p>
 
       <h3>Quotas and logging</h3>
       <p><code>quotaGroup</code> lets several models on one free account share a single rolling quota pool. Free-tier providers marked <code>mayLogOrTrain: true</code> get secret redaction when <code>redactSecretsOnFreeTiers</code> is enabled. That is a best-effort scrub of obvious key patterns, not a guarantee that a prompt is safe to send to a logging tier. The <code>coding</code> profile sets <code>excludeTrainingFree: true</code> so those providers are skipped.</p>
@@ -308,6 +310,7 @@ curl http://127.0.0.1:8787/p/coding/v1/chat/completions -d '{"model":"claude-opu
         <li>today's paid spend for this profile, summed across every agent.</li>
       </ul>
       <p>The cap used is the requested profile's <code>dailyBudgetUsd</code>, not a separate per-agent limit. One agent's spend does not count against a different agent. One profile's spend does not count against a different profile, except that an agent's own total follows that agent when it switches profiles. Example: <code>browser-agent</code> spending $0.25 does not lock <code>browser-agent</code> out of <code>coding</code> while <code>coding</code> allows $1.00, and it does not lock a different agent such as <code>researcher</code>. The same $0.25 does block <code>browser-agent</code> on a profile whose cap is $0.25.</p>
+      <p>Paid requests run side by side while the cap has room for all of them at their highest possible cost: the whole prompt plus <code>max_tokens</code>, or 128,000 output tokens when the request sets no limit. A request that does not fit waits for the others to finish, for up to five times <code>requestTimeoutMs</code>. To run many agents at once, raise the daily budget or set <code>max_tokens</code>.</p>
       <p>When paid providers are skipped for budget and a free provider remains, the request still runs. If nothing remains, the proxy returns HTTP 429 and records a <code>budget_capped</code> row without adding spend.</p>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
@@ -323,7 +326,7 @@ curl http://127.0.0.1:8787/p/coding/v1/chat/completions -d '{"model":"claude-opu
             <tr><td>Codex CLI</td><td>API keys: custom provider with <code>wire_api = "responses"</code>, function tools only. Plus/Pro plan: <a href="#subscriptions">optional local passthrough (advanced)</a></td></tr>
             <tr><td>Cursor / Grok Build</td><td><code>stingyroute start --tunnel</code>, because these editors reject localhost addresses</td></tr>
             <tr><td>OpenBot Desktop</td><td><code>http://127.0.0.1:8787/v1</code> directly. OpenBot Cloud needs <code>--tunnel</code>.</td></tr>
-            <tr><td>Claude Desktop, GitHub Copilot, Antigravity CLI, Gemini CLI</td><td>Hooks and/or the local MCP server (see <a href="#hooks-mcp-clip">Hooks, MCP, and clip</a>)</td></tr>
+            <tr><td>Claude desktop app, GitHub Copilot, Antigravity CLI, Gemini CLI</td><td>Hooks and/or the local MCP server (see <a href="#hooks-mcp-clip">Hooks, MCP, and clip</a>)</td></tr>
           </tbody>
         </table>
       </div>
@@ -525,7 +528,8 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
           <thead><tr><th>Surface</th><th>What works</th></tr></thead>
           <tbody>
             <tr><td>Claude Code</td><td><code>PostToolUse</code> output rewrite and <code>PreToolUse</code> loop deny</td></tr>
-            <tr><td>Claude Desktop</td><td>MCP tools only</td></tr>
+            <tr><td>Claude desktop app, Code tab</td><td>Same as Claude Code, for local sessions. Install it with <code>stingyroute setup claude</code>. Plugins do not load in WSL sessions, and cloud sessions do not see ones installed on your computer</td></tr>
+            <tr><td>Claude desktop app, Chat and Cowork</td><td>MCP tools only</td></tr>
             <tr><td>GitHub Copilot AI Credits</td><td>camelCase <code>modifiedResult</code> rewrite and loop deny</td></tr>
             <tr><td>Cursor / Grok Build</td><td>MCP output rewrite only; built-in Shell and Read stay observe-only</td></tr>
             <tr><td>Codex CLI</td><td><code>PreToolUse</code> loop deny only; Codex rejects <code>updatedToolOutput</code></td></tr>
@@ -537,7 +541,8 @@ env_key = "STINGYROUTE_API_KEY"</code></pre>
         </table>
       </div>
       <p><code>stingyroute hook --target &lt;name&gt; --print-config</code> and <code>stingyroute mcp --print-config</code> print paste-ready snippets. Hook targets are <code>claude</code>, <code>copilot</code>, <code>cursor</code>, <code>codex</code>, <code>antigravity</code>, and <code>gemini-cli</code>. Config still loads from <code>~/.stingyroute/</code> unless <code>--local</code> is passed.</p>
-      <p>The <code>PostToolUse</code> hook compacts <code>git status</code>, <code>git log</code>, <code>grep</code>/<code>rg</code>, <code>ls -l</code>, <code>tree</code>, <code>find</code>, and eslint, tsc, ruff, and clippy output before it enters the transcript. When it drops text, it saves the redacted original as a blob. In Claude Code, reading the same unchanged file again returns a short reference to the earlier read, and the read after that returns the full file. Add the <code>PreCompact</code> hook from <code>--print-config</code> so compaction resets this tracking. Set <code>cliFilters</code> or <code>rereadReferences</code> to <code>false</code> in settings to turn either off. Claude Code runs <code>PostToolUse</code> only for successful tool calls, so output from a failed command is not filtered.</p>
+      <p>The <code>PostToolUse</code> hook compacts <code>git status</code>, <code>git log</code>, <code>grep</code>/<code>rg</code>, <code>ls -l</code>, <code>tree</code>, <code>find</code>, and eslint, tsc, ruff, and clippy output before it enters the transcript. When it drops text, it saves the redacted original as a blob. In Claude Code, reading the same unchanged file again returns a short reference to the earlier read, and the read after that returns the full file. Add the <code>PreCompact</code> hook from <code>--print-config</code> so compaction resets this tracking. Set <code>cliFilters</code> or <code>rereadReferences</code> to <code>false</code> in settings to turn either off. Claude Code runs <code>PostToolUse</code> only for successful tool calls, so output from a failed command is not filtered. Subagent reports are not shortened, and file reads are never altered beyond that unchanged-file reference.</p>
+      <p>The loop stopper denies the third identical call in a row. Each subagent is counted on its own. In Claude Code, a call whose result changed starts the count again, and waiting does not count: <code>TaskOutput</code>, <code>sleep</code>, <code>gh run</code> and <code>gh pr checks</code>.</p>
       <p class="top"><a href="#top">Back to top</a></p>
     </section>
 
@@ -653,7 +658,7 @@ requires_openai_auth = true</code></pre>
           </tbody>
         </table>
       </div>
-      <p>That is <strong>42.0% lower input cost than no proxy</strong> ($0.2454 to $0.1423, or 28.9% with defaults, and 27.7% lower than the same replay with split caching and line dedup off), and up to 60.4% on the <code>api-agent-fleet</code> fixture. The <code>safeguards-passthrough</code> fixture shows 0.0% change, meaning those requests were forwarded byte-identical. Line dedup is off by default, so the 27.7% figure needs it turned on.</p>
+      <p>With default settings that is 28.9% lower input cost than no proxy ($0.2454 to $0.1744), and <strong>all of it comes from one fixture</strong>: <code>api-agent-fleet</code>, Claude API agents that set no cache breakpoints of their own, went from $0.0953 to $0.0244 (74.4% lower). The other fixtures already cache or cannot, and cost the same by default. With line dedup turned on as well, the total is 42.0% lower than no proxy, and 27.7% lower than the same replay with split caching and line dedup off. The <code>safeguards-passthrough</code> fixture shows 0.0% change, meaning those requests were forwarded byte-identical. Line dedup is off by default, so the 27.7% figure needs it turned on.</p>
       <p>The bench also reports uncached input, cache read and cache write tokens, counts unexpected prefix changes (target 0), and subtracts <code>read_blob</code> retrieval tokens and keep-warm ping cost. <code>npm run bench -- --trace &lt;file&gt;</code> prices recorded provider usage. Output and thinking tokens are only reported from a trace. The OpenAI-format fixtures are priced as <code>gpt-6.1-terra</code>.</p>
       <p>Newer opt-in features are replayed one at a time on 33 further small synthetic fixtures, outside the table above. <code>STINGYROUTE_TTL_APPLY=1</code> took the cache-lifetime sessions from $0.3309 to $0.2589 (21.8% lower), and <code>STINGYROUTE_ARRIVAL_FILTERS=1</code> took the build, test and record sessions from $0.2527 to $0.2408 (4.7% lower), after paying for two <code>read_blob</code> retrievals.</p>
       <p>This is a <strong>fixture replay of input cost</strong>, priced at list rates. It is not a live provider bill, it does not measure output tokens, and real sessions will vary. Dollar figures on the dashboard are estimates at API list price, not an invoice. Live provider-bill runs have not been published yet.</p>

@@ -1,0 +1,92 @@
+// One-command setup for people on a subscription. Neither function here reads a login file or token.
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import { ensureHome, stingyHome } from "./config.js";
+import { findBinary } from "./find-binary.js";
+import { buildSpawn } from "./wrapper.js";
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PLUGIN_FILES = [".claude-plugin", "hooks", "skills", "src", "package.json", "providers.json.example", "LICENSE"];
+const PLUGIN_ID = "stingyroute@stingyroute";
+
+// How to spell a command so that it works when pasted: npx leaves nothing called "stingyroute" on PATH.
+export const SELF = /[\\/]_npx[\\/]/.test(fileURLToPath(import.meta.url)) ? "npx stingyroute" : "stingyroute";
+
+function runTool(file, args, env, options = {}) {
+  const target = buildSpawn(file, args, env);
+  return spawnSync(target.command, target.args, { ...target.options, env, windowsHide: true, encoding: "utf8", ...options });
+}
+
+// True when settings.json already runs StingyRoute's hooks. With the plugin as well, every hook would run twice.
+export function hasManualHooks(env = process.env) {
+  const file = path.join(env.CLAUDE_CONFIG_DIR || path.join(os.homedir(), ".claude"), "settings.json");
+  try {
+    const { hooks } = JSON.parse(fs.readFileSync(file, "utf8").replace(/^\uFEFF/, ""));
+    return /stingyroute[^\n]*hook[^\n]*--target[^\n]*claude/i.test(JSON.stringify(hooks || {}));
+  } catch {
+    return false;
+  }
+}
+
+// Claude Code loads the plugin from this folder. A copy, because npx clears its own folder and a GitHub install needs Git.
+function copyPlugin() {
+  ensureHome();
+  const target = path.join(stingyHome(), "claude-plugin");
+  for (const name of PLUGIN_FILES) fs.cpSync(path.join(ROOT, name), path.join(target, name), { recursive: true, force: true });
+  return target;
+}
+
+// The `claude` command, or Anthropic's own npm package when only the desktop app is installed. Both write the user
+// settings that the terminal and the desktop app's Code tab share.
+function claudeCommand(env) {
+  const binary = findBinary("claude", env);
+  if (binary) return { file: binary, prefix: [] };
+  const npx = findBinary("npx", env);
+  return npx ? { file: npx, prefix: ["-y", "@anthropic-ai/claude-code"] } : null;
+}
+
+// Installs the Claude Code plugin through Claude Code itself, or updates it. Claude Code keeps its own login and connection.
+export function setupClaude({ env = process.env, log = console.log } = {}) {
+  if (hasManualHooks(env)) {
+    log("StingyRoute's hooks are already in your Claude Code settings.json, so there is nothing to install.");
+    log("To switch to the plugin, remove those hooks and run this again.");
+    return false;
+  }
+  const claude = claudeCommand(env);
+  if (!claude) throw new Error('Neither "claude" nor "npx" was found on PATH. Install Claude Code (https://code.claude.com/docs/en/setup), then run this again.');
+  if (claude.prefix.length) log('The "claude" command is not on PATH, so this uses Anthropic\'s npm package to set up the desktop app. The first download can take a minute.');
+  // Started through npx itself, this inherits its --package or --call, and the inner npx would then run the wrong thing.
+  const childEnv = Object.fromEntries(Object.entries(env).filter(([name]) => !/^npm_config_(package|call)$/i.test(name)));
+  const steps = [["plugin", "marketplace", "add", copyPlugin()], ["plugin", "install", PLUGIN_ID]];
+  for (const args of steps) {
+    // From the home folder, so that npx cannot pick up a package or .npmrc from the project in the current one.
+    const result = runTool(claude.file, [...claude.prefix, ...args], childEnv, { cwd: os.homedir(), stdio: ["ignore", "inherit", "inherit"], timeout: 300_000 });
+    if (result.error || result.status !== 0) {
+      const next = claude.prefix.length ? "Install Claude Code for the terminal (https://code.claude.com/docs/en/setup)" : 'Update Claude Code with "claude update"';
+      throw new Error(`"claude ${args.join(" ")}" failed${result.error ? `: ${result.error.message}` : ""}. ${next}, then run this again.`);
+    }
+  }
+  log("");
+  log("Done. Restart Claude Code, or quit and reopen the Claude desktop app, then use it as usual.");
+  log("This covers the terminal and local sessions in the desktop app's Code tab, not Chat, Cowork, cloud or WSL sessions.");
+  log("StingyRoute now shortens long command output and stops repeated tool calls. Claude Code still talks straight to");
+  log(`Anthropic, and StingyRoute never sees your login. See what it saved with: ${SELF} stats`);
+  log(`Provider routing, spend caps and the cache dashboard need the proxy, which works with API keys: ${SELF} claude`);
+  log('Check it: ask Claude to "run echo same three times in a row". StingyRoute should block the third one.');
+  log("Update: run this again.");
+  log(`Undo: ${claude.prefix.length ? "npx -y @anthropic-ai/claude-code" : "claude"} plugin uninstall ${PLUGIN_ID}`);
+  return true;
+}
+
+// Asks Codex how it is signed in. Codex's auth file is never opened.
+export function codexUsesChatgpt(binary, env = process.env) {
+  try {
+    const { stdout, stderr } = runTool(binary, ["login", "status"], env, { stdio: ["ignore", "pipe", "pipe"], timeout: 15_000 });
+    return /^Logged in using ChatGPT\b/im.test(`${stdout || ""}\n${stderr || ""}`);
+  } catch {
+    return false;
+  }
+}

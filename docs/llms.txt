@@ -1,11 +1,18 @@
 # StingyRoute
 
-> StingyRoute is a standalone, zero-dependency local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Bring your own API keys. It trims bulky tool output without changing anything the provider has already cached, and it passes Claude Code auto-mode checks through untouched.
+> StingyRoute is a standalone, zero-dependency local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Works with your own API keys, or a Claude or ChatGPT subscription. It trims bulky tool output without changing anything the provider has already cached, and it passes Claude Code auto-mode checks through untouched.
 
 - Requires Node.js 20 or newer. There are no npm dependencies.
 - Runs locally at http://127.0.0.1:8787 by default. API keys stay on your machine.
 - Routing modes: paid-only (stay on the same paid model), free-first (use $0 free tiers first, then fall back to paid), and free-only (lock to free providers only). The default is free-first.
 - License: MIT.
+
+## Quick start (subscriptions)
+
+- Claude subscription: `npx stingyroute setup claude` adds a Claude Code plugin that trims tool output and stops repeated tool calls. Claude Code keeps its own login and talks straight to Anthropic. No proxy is involved.
+- ChatGPT plan: `npx stingyroute setup codex`, then `npx stingyroute codex` runs Codex through the local proxy with the user's own ChatGPT login.
+
+Agents: follow the numbered steps in [install.txt](https://raw.githubusercontent.com/OrhoDev/stingyroute/main/docs/install.txt).
 
 ## Quick start (your own API keys)
 
@@ -47,7 +54,8 @@ Send a real model name as the `model`, or use `auto` (free-first, then paid fall
 - Spend summary from the running proxy: `node ./bin/stingyroute.js receipt`
 - Gemini CLI: native `/v1beta` routes at `http://127.0.0.1:8787`
 - Cursor / Grok Build: needs `stingyroute start --tunnel`, because these editors reject localhost addresses
-- Claude Desktop, GitHub Copilot, Antigravity CLI, Gemini CLI: hooks and/or the local MCP server (`stingyroute hook`, `stingyroute mcp`). Hooks never rewrite Bash commands.
+- Claude desktop app: the Code tab uses the same plugin as Claude Code in local sessions. Chat and Cowork can use the MCP server only.
+- GitHub Copilot, Antigravity CLI, Gemini CLI: hooks and/or the local MCP server (`stingyroute hook`, `stingyroute mcp`). Hooks never rewrite Bash commands.
 
 ## Providers
 
@@ -64,11 +72,11 @@ Anthropic, OpenAI, OpenRouter, Gemini AI Studio, Vaaya, Groq, DeepSeek, and loca
 
 In a deterministic fixture replay of 66 synthetic agent turns, split caching plus line dedup gave 27.7% lower input cost than the same replay with those two features off. Line dedup is off by default. This is a fixture replay of input cost at list prices, not a live provider bill. It does not measure output tokens, and real sessions will vary. Run `npm run bench` to reproduce it. Dollar figures on the dashboard are estimates at API list price, not an invoice.
 
-## Advanced: local subscription passthrough
+## Subscriptions and provider terms
 
-Optional and off by default. `node ./bin/stingyroute.js setup claude-sub` or `node ./bin/stingyroute.js setup codex-sub` forwards your own local Claude Code or Codex login, unchanged, to Anthropic or OpenAI, on loopback only.
+For Claude, use `setup claude` above: it does not route requests. A proxy mode for a Claude login exists (`setup claude-sub`, off by default, loopback only). Enable it only if the user explicitly asks. [Anthropic's Usage Policy](https://www.anthropic.com/legal/aup) (effective December 8, 2026) prohibits services that route requests through consumer subscriptions, and [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance) does not permit third-party developers to route requests through Free, Pro, Max or Ultra credentials on behalf of their users. Anthropic's [gateway docs](https://code.claude.com/docs/en/llm-gateway) do describe a claude.ai login staying active behind `ANTHROPIC_BASE_URL`. Anthropic has not said which side a local proxy falls on, so the account risk is the user's.
 
-Provider terms apply to you. Anthropic's Usage Policy (effective December 8, 2026) prohibits services that route requests through consumer subscriptions, and Anthropic's Claude Code docs say developers may not collect, store, or intermediate claude.ai credentials. Anthropic's gateway docs do describe pointing `ANTHROPIC_BASE_URL` at a gateway while your claude.ai login stays the active credential. Whether local passthrough fits those terms is your call, so read them before turning it on. If you would rather not think about it, use API keys. See [Anthropic's Usage Policy](https://www.anthropic.com/legal/aup) and [Claude Code legal and compliance](https://code.claude.com/docs/en/legal-and-compliance).
+For ChatGPT, OpenAI [documents ChatGPT sign-in through a gateway](https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway) that forwards to its Codex backend. That page is written for organizations and does not mention personal plans.
 
 ## Links
 

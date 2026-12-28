@@ -29,12 +29,13 @@ import { runSync } from "../src/sync.js";
 import { runAddWizard, runModelsCommand } from "../src/add-provider.js";
 import { runCleanMemory } from "../src/clean-memory.js";
 import { routeChat } from "../src/router.js";
-import { runHookCli } from "../src/hook.js";
+import { readHookState, runHookCli } from "../src/hook.js";
 import { runMcpCli } from "../src/mcp.js";
 import { runClipCli } from "../src/clip.js";
 import { parseWrapperArgv, runWrapper } from "../src/wrapper.js";
 import { runReceipt } from "../src/receipt.js";
 import { runConnect } from "../src/connect.js";
+import { setupClaude } from "../src/setup-cli.js";
 
 function parseArgs(argv) {
   const args = { _: [] };
@@ -78,6 +79,11 @@ function parseArgs(argv) {
 
 function printHelp() {
   console.log(`StingyRoute: local spend control, prompt-cache debugging, and computer-use optimization for coding agents
+
+On a subscription:
+  stingyroute setup claude                  Claude Pro or Max: add StingyRoute to Claude Code as a plugin.
+                                            Claude Code keeps its own login and connection
+  stingyroute codex                         ChatGPT plan: run Codex through the proxy (asks once)
 
 Usage (bring your own API keys):
   stingyroute connect [ollama|openrouter|gemini|groq] [--local]
@@ -241,10 +247,11 @@ function codexSubInstructions(origin) {
 
 export function cmdSetup(args) {
   const target = args._[1];
-  const kind = { "claude-sub": "claude", "codex-sub": "codex" }[target];
+  if (target === "claude") return setupClaude();
+  const kind = { "claude-sub": "claude", "codex-sub": "codex", codex: "codex" }[target];
   const snippets = runtimeSnippets(`http://127.0.0.1:${args.port || Number(process.env.PORT) || 8787}`);
   if (Object.hasOwn(snippets, target || "")) return console.log(snippets[target].join("\n"));
-  if (!kind) throw new Error(`Usage: stingyroute setup <claude-sub|codex-sub|${Object.keys(snippets).join("|")}>`);
+  if (!kind) throw new Error(`Usage: stingyroute setup <claude|codex|claude-sub|codex-sub|${Object.keys(snippets).join("|")}>`);
   // Read the shell's own variables before .env adds StingyRoute's provider keys to this process.
   const shellConflicts = CLAUDE_SUB_CONFLICTS.filter((name) => process.env[name]);
   loadDotEnv(process.cwd(), Boolean(args.local));
@@ -252,10 +259,16 @@ export function cmdSetup(args) {
   console.log(`${created ? "Created" : "Updated"} ${file}`);
   console.log(`settings.subscriptionPassthrough.${kind} = true`);
   const origin = `http://127.0.0.1:${Number(process.env.PORT) || 8787}`;
-  const lines = kind === "claude" ? claudeSubInstructions(origin, shellConflicts) : codexSubInstructions(origin);
-  console.log(lines.join("\n"));
-  console.log("\nProvider terms apply to you. Anthropic's Usage Policy (effective December 8, 2026) prohibits services that route requests through consumer subscriptions.");
-  console.log("Read https://www.anthropic.com/legal/aup and https://code.claude.com/docs/en/legal-and-compliance before using subscription passthrough.");
+  if (kind === "claude") {
+    console.log(claudeSubInstructions(origin, shellConflicts).join("\n"));
+    console.log("\nProvider terms apply to you. Anthropic's Usage Policy (effective December 8, 2026) prohibits services that route requests through consumer subscriptions.");
+    console.log("Read https://www.anthropic.com/legal/aup and https://code.claude.com/docs/en/legal-and-compliance before using subscription passthrough.");
+    console.log('The plugin does not route your requests: run "stingyroute setup claude" to use it instead.');
+  } else {
+    console.log("\nSign in to Codex with ChatGPT (codex login), then run:\n  stingyroute codex\n\nTo use plain \"codex\" instead, set it up by hand.");
+    console.log(codexSubInstructions(origin).join("\n"));
+    console.log("\nOpenAI's terms apply to you: https://openai.com/policies/terms-of-use/");
+  }
   const host = String(process.env.HOST || "").trim().toLowerCase();
   if (host && !["127.0.0.1", "localhost", "::1", "[::1]"].includes(host)) {
     console.log(`\nWARNING: HOST=${host}. Subscription passthrough only works when StingyRoute binds to 127.0.0.1.`);
@@ -313,6 +326,9 @@ function cmdStats(args) {
   console.log(`${pad("Memory Sweep Tokens", 28)} ${t.memorySweepTokensSaved || 0}`);
   console.log(`${pad("Schema Tokens Saved", 28)} ${t.schemaTokensSaved || 0}`);
   console.log(`${pad("Tools Pruned", 28)} ${t.toolsPrunedCount || 0}`);
+  const hooks = readHookState();
+  console.log(`${pad("Hook Calls", 28)} ${hooks.hookCallsCount}`);
+  console.log(`${pad("Hook Tokens Saved (est.)", 28)} ${hooks.hookTokensSaved}`);
   if (state.prefixAnatomy) {
     const prefix = state.prefixAnatomy;
     console.log("Prefix Anatomy");

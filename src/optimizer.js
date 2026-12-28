@@ -17,7 +17,7 @@ import {
   jsonUnsafeToRewrite,
   packJsonTables,
   pruneToolsDynamically,
-  sliceText,
+  cutMiddle, sliceText,
   trimOlderNarration,
 } from "./prefix-diet.js";
 import { estimateTokensFromBody, estimateTokensFromText } from "./tokens.js";
@@ -375,9 +375,9 @@ export function optimizeText(text, options = {}) {
     const blobDir = options.blobDir;
     blobId = blobDir ? writeBlob(blobText, blobDir) : null;
     const marker = blobId
-      ? `\n[truncated; blob:${blobId}; use read_blob to inspect]`
-      : "\n[truncated]";
-    next = `${sliceText(next, maxChars)}${marker}`;
+      ? `[truncated; blob:${blobId}; use read_blob to inspect]`
+      : "[truncated]";
+    next = contentKind === "file" ? `${sliceText(next, maxChars)}\n${marker}` : cutMiddle(next, maxChars, marker);
   }
   return {
     text: next,
@@ -931,7 +931,7 @@ export function optimizeRequest(input, provider, settings, profile, runtime = {}
       }
       if (compression === "aggressive" && text.length > (settings.singleToolMaxChars ?? 12000)) {
         const id = spillBlob(blobSafe(original), blobDir, runtime.writeBlobs);
-        text = `${sliceText(text, Number(settings.singleToolMaxChars ?? 12000))}\n[truncated; full raw output saved: blob:${id}]`;
+        text = cutMiddle(text, Number(settings.singleToolMaxChars ?? 12000), `[truncated; full raw output saved: blob:${id}]`);
       }
       if (text === original) return msg;
       return { ...msg, content: replaceToolText(msg.content, text) };
@@ -1170,11 +1170,14 @@ function trimNativeText(text, call, settings, runtime) {
   if (!next.trim() || next.length > text.length) next = text;
   const max = Number(settings?.singleToolMaxChars ?? 12000);
   if (max > 0 && next.length > max) {
-    const kept = sliceText(next, max);
-    const marker = (id) => `\n[truncated; full raw output saved: blob:${id}]`;
+    const file = classifyContentKind(toolName) === "file";
+    const cut = (id) => {
+      const marker = `[truncated; full raw output saved: blob:${id}]`;
+      return file ? `${sliceText(next, max)}\n${marker}` : cutMiddle(next, max, marker);
+    };
     // A cap close to the output size would otherwise make it longer.
-    if (kept.length + marker("0".repeat(16)).length < next.length) {
-      next = `${kept}${marker(spillBlob(text, runtime.blobSpilloverDir || path.join(process.cwd(), "blobs"), runtime.writeBlobs))}`;
+    if (cut("0".repeat(16)).length < next.length) {
+      next = cut(spillBlob(text, runtime.blobSpilloverDir || path.join(process.cwd(), "blobs"), runtime.writeBlobs));
     }
   }
   return next;

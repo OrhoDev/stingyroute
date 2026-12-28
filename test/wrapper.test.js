@@ -268,11 +268,17 @@ describe("wrapper commands", () => {
     const example = JSON.parse(fs.readFileSync(path.join(ROOT, "providers.json.example"), "utf8"));
     fs.writeFileSync(path.join(subHome, ".env"), "PROXY_API_KEY=sr_test\n");
     fs.writeFileSync(path.join(subHome, "providers.json"), JSON.stringify({ ...example, settings: { ...example.settings, subscriptionPassthrough: { claude: true } } }));
-    // The proxy from the first test is still up, so only the child env depends on this config.
-    const result = await runCli(["--port", String(port), "claude"], env({ STINGYROUTE_HOME: subHome }), root);
+    // The proxy from the first test does not have this setting, so it would refuse the login.
+    const stale = await runCli(["--port", String(port), "claude"], env({ STINGYROUTE_HOME: subHome }), root);
+    assert.equal(stale.code, 1);
+    assert.match(stale.stderr, /older setting for your Claude subscription/);
+    const subPort = await freePort();
+    const result = await runCli(["--port", String(subPort), "claude"], env({ STINGYROUTE_HOME: subHome }), root);
+    const pid = Number(result.stderr.match(/pid (\d+)/)?.[1]);
+    if (pid) process.kill(pid);
     assert.equal(result.code, 0, result.stderr);
     assert.equal(received().env.ANTHROPIC_AUTH_TOKEN, null);
-    assert.equal(received().env.ANTHROPIC_BASE_URL, `http://127.0.0.1:${port}`);
+    assert.equal(received().env.ANTHROPIC_BASE_URL, `http://127.0.0.1:${subPort}`);
   });
 
   it("fails clearly when the CLI is missing", async () => {

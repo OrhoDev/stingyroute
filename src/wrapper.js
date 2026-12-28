@@ -3,12 +3,14 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
+import readline from "node:readline/promises";
 import { fileURLToPath } from "node:url";
-import { loadConfig, resolveApiKey, stingyHome, ensureHome, zeroConfigNotice } from "./config.js";
+import { loadConfig, detectProviderKeys, resolveApiKey, stingyHome, ensureHome, zeroConfigNotice, enableSubscriptionPassthrough } from "./config.js";
 import { effectiveRoutingMode, isForwardedModelFree, resolveRoute } from "./router.js";
 import { claudeSubEnabled } from "./passthrough-claude.js";
 import { codexSubEnabled } from "./passthrough-codex.js";
 import { findBinary } from "./find-binary.js";
+import { SELF, codexUsesChatgpt } from "./setup-cli.js";
 
 export { findBinary };
 
@@ -289,6 +291,57 @@ export function fallbackModel(tool, config) {
   return route.providers.some((provider) => isForwardedModelFree(provider, route.forwardModel, usable)) ? "" : "auto";
 }
 
+// The settings of the proxy that is already running, or null when there is none or it will not say.
+async function runningConfig(port, proxyApiKey) {
+  try {
+    const { status, text } = await getHealth(port, proxyApiKey ? { authorization: `Bearer ${proxyApiKey}` } : {}, PROBE_TIMEOUT_MS, "/api/config");
+    const config = status === 200 ? JSON.parse(text) : null;
+    return Array.isArray(config?.providers) && config.settings ? config : null;
+  } catch {
+    return null;
+  }
+}
+
+function noProviderNotice(config, env) {
+  if (config.runtime.zeroConfig) return zeroConfigNotice(config);
+  const keys = detectProviderKeys(env);
+  return keys.length
+    ? `${keys.join(", ")} is set, but providers.json has that provider turned off. Turn it on in the dashboard (${SELF} start), or run: ${SELF} init`
+    : `No provider in providers.json is turned on and has a key. Run "${SELF} connect" for free providers, or "${SELF} init" for your own keys.`;
+}
+
+async function confirm(question) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  try {
+    // Ctrl+C or a closed terminal counts as no.
+    const closed = new Promise((resolve) => rl.once("close", () => resolve("n")));
+    return /^(y|yes|)$/i.test(String(await Promise.race([rl.question(question), closed])).trim());
+  } finally {
+    rl.close();
+  }
+}
+
+// Reached when no provider can serve a request, which is the usual first run for someone on a subscription.
+// Returns true once Codex passthrough is on, otherwise stops with the next step for that CLI.
+export async function offerSubscription({ tool, binary, env, local, config, ask = process.stdin.isTTY && process.stderr.isTTY ? confirm : null }) {
+  if (tool === "claude") {
+    throw fail(`On a Claude subscription? Run: ${SELF} setup claude\nIt adds StingyRoute to Claude Code itself, which keeps using your own login.\n\nUsing API keys instead? ${noProviderNotice(config, env)}`);
+  }
+  if (!codexUsesChatgpt(binary, env)) {
+    throw fail(`On a ChatGPT plan? Sign in with "codex login", then run this again.\n\nUsing API keys instead? ${noProviderNotice(config, env)}`);
+  }
+  const setup = `${SELF} setup codex`;
+  if (!ask) {
+    throw fail(`Codex is signed in with ChatGPT. To run it through StingyRoute on that plan, run: ${setup}\nThen run this again.`);
+  }
+  console.error("Codex is signed in with ChatGPT. StingyRoute can run it on that plan: requests go from this computer");
+  console.error("straight to OpenAI with your own login, which is never saved or logged. OpenAI's terms still apply.");
+  if (!(await ask("Turn this on? [Y/n] "))) throw fail(`Nothing was changed. To turn it on later, run: ${setup}`);
+  const { file } = enableSubscriptionPassthrough("codex", { local });
+  console.error(`Saved in ${file}.`);
+  return true;
+}
+
 export async function runWrapper({ tool, args, local, port }) {
   // Snapshot first: loadConfig copies .env values, including provider keys, into process.env.
   const baseEnv = { ...process.env };
@@ -297,8 +350,22 @@ export async function runWrapper({ tool, args, local, port }) {
   if (port !== undefined && !(Number.isInteger(port) && port > 0 && port < 65536)) {
     throw fail("--port must be a number from 1 to 65535");
   }
-  const config = loadConfig({ port, local });
+  let config = loadConfig({ port, local });
   const { proxyApiKey } = config.runtime;
+  const subOn = (from) => (tool === "claude" ? claudeSubEnabled(from) : codexSubEnabled(from));
+  const up = (await probeHealth(config.runtime.port, proxyApiKey)) === "up";
+  // A proxy that is already running answers with its own config, whatever the files say now.
+  const running = up ? await runningConfig(config.runtime.port, proxyApiKey) : null;
+  if (running && subOn(running) !== subOn(config)) {
+    throw fail(`The StingyRoute proxy on port ${config.runtime.port} is running with an older setting for your ${tool === "claude" ? "Claude" : "ChatGPT"} subscription. Open http://127.0.0.1:${config.runtime.port}/ and switch "${tool === "claude" ? "Claude" : "Codex"} subscription" ${subOn(config) ? "on" : "off"} under Subscriptions, or stop that proxy. Then run this again.`);
+  }
+  const usable = running
+    ? running.providers.some((provider) => provider.enabled !== false && provider.hasKey)
+    : up || config.providers.some((provider) => provider.enabled !== false && resolveApiKey(provider));
+  if (!subOn(config) && !usable && await offerSubscription({ tool, binary, env: baseEnv, local, config })) {
+    config = loadConfig({ port, local });
+    if (up) throw fail(`Now stop the StingyRoute proxy on port ${config.runtime.port}, which was started before this, and run this again.`);
+  }
   const claudeSub = claudeSubEnabled(config);
   const codexSub = codexSubEnabled(config);
   const defaultModel = (tool === "claude" ? claudeSub : codexSub) ? "" : fallbackModel(tool, config);
@@ -306,10 +373,6 @@ export async function runWrapper({ tool, args, local, port }) {
   const target = buildSpawn(binary, launch.args, launch.env);
 
   const zero = config.runtime.zeroConfig;
-  // A proxy that is already running has its own config, so only a fresh start needs keys here.
-  if (zero && !zero.keys.length && (await probeHealth(config.runtime.port, proxyApiKey)) === "down") {
-    throw fail(zeroConfigNotice(config));
-  }
   const proxy = await ensureProxy({ port: config.runtime.port, proxyApiKey, local, env: baseEnv });
   if (proxy.started) {
     console.error(`StingyRoute started in the background on port ${config.runtime.port} (pid ${proxy.pid}, log ${proxy.logFile}).`);

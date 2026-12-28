@@ -512,7 +512,7 @@ describe("ship fixes", () => {
   it("M6 prices unknown paid passthrough at a conservative high rate", () => {
     const providerCfg = {
       id: "openrouter-paid",
-      model: "anthropic/claude-opus-5-5",
+      model: "example/not-in-the-price-list",
       configuredModel: "deepseek/deepseek-v4-flash",
       isFree: false,
       inputCostPer1M: 0.1,
@@ -521,7 +521,13 @@ describe("ship fixes", () => {
     const usage = { prompt: 1_000_000, completion: 1_000_000, promptIncludesCached: false };
     const resolved = resolveCost(providerCfg, usage);
     assert.equal(resolved.costSource, "estimated_unknown_model");
-    assert.equal(resolved.costUsd > 1, true);
+    assert.equal(resolved.costUsd, 90);
+    // A listed model counts at its own list price, so a cheap one does not use up the daily cap early.
+    for (const [model, costUsd] of [["anthropic/claude-opus-5-5", 24], ["claude-haiku-4-5-20251001", 6], ["anthropic/claude-haiku-4.5:free", 6]]) {
+      assert.deepEqual(resolveCost({ ...providerCfg, model }, usage), { costUsd, costSource: "estimated" }, model);
+    }
+    const cached = { prompt: 1_000_000, cached: 1_000_000, completion: 0 };
+    assert.equal(resolveCost({ ...providerCfg, model: "claude-haiku-4-5" }, cached).costUsd, 0.1);
     const cheap = resolveCost({ ...providerCfg, model: "deepseek/deepseek-v4-flash" }, usage);
     assert.equal(cheap.costSource, "estimated");
     assert.equal(cheap.costUsd < resolved.costUsd, true);

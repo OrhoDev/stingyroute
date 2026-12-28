@@ -20,6 +20,12 @@ ls ~/.stingyroute/providers.json            # already configured?
 - If `~/.stingyroute/providers.json` exists, do not rerun `init` without asking, because it offers to overwrite the config.
 - On Windows the folder is `%USERPROFILE%\.stingyroute\`. `STINGYROUTE_HOME` overrides it.
 
+First ask which the user has, then:
+
+- Claude subscription in Claude Code: `npx -y stingyroute setup claude`, then restart Claude Code. If this skill came from the stingyroute plugin, that is already done. No proxy, no `ANTHROPIC_BASE_URL`.
+- ChatGPT plan in Codex: `npx -y stingyroute setup codex`, then the user runs `npx stingyroute codex`.
+- API keys: section 2.
+
 ## 2. Install and configure with the user's API keys
 
 ```bash
@@ -29,7 +35,7 @@ node ./bin/stingyroute.js init
 node ./bin/stingyroute.js start
 ```
 
-- `init` is interactive: it asks for provider API keys and a routing mode, then writes `~/.stingyroute/.env` and `~/.stingyroute/providers.json`. Have the user run it, or get their keys and mode first. Never invent keys.
+- `init` is interactive: it asks for provider API keys and a routing mode, then writes `~/.stingyroute/.env` and `~/.stingyroute/providers.json`. Have the user run it in their own terminal, so keys never appear in the chat. Never invent keys.
 - `start` runs in the foreground, so launch it in the background if you need to keep working. Other options: `--port 8787`, `--host 127.0.0.1`, `--local`.
 - If another process already uses port 8787 (Headroom's proxy defaults to it too), use `--port 8788` or set `PORT`, and update the client URLs to match. Do not kill the other process.
 - Cursor / Grok Build and OpenBot Cloud need `node ./bin/stingyroute.js start --tunnel` (see guardrails).
@@ -63,7 +69,7 @@ node ./bin/stingyroute.js mcp --print-config
 - The hook output starts with the target config file path and a note. Follow that path.
 - Merge the printed snippet into the existing config. Keep the user's other hooks and MCP servers, and never overwrite the whole file.
 - Use an absolute path to the binary for GUI apps such as Claude Desktop.
-- Claude Desktop and OpenCode use MCP only. Codex, Antigravity, and Gemini CLI get loop-breaker hooks, best paired with MCP.
+- The Claude desktop app's Code tab uses the same plugin as Claude Code (`setup claude`). Its Chat and Cowork, and OpenCode, use MCP only. Codex, Antigravity, and Gemini CLI get loop-breaker hooks, best paired with MCP.
 
 ## 4. StingyRoute MCP tools
 

@@ -1,0 +1,12 @@
+{
+  "name": "stingyroute",
+  "description": "StingyRoute for Claude Code",
+  "owner": { "name": "OrhoDev" },
+  "plugins": [
+    {
+      "name": "stingyroute",
+      "source": "./",
+      "description": "Trims bulky tool output and stops repeated tool calls in Claude Code. Works with a Claude subscription or an API key. Claude Code keeps talking straight to Anthropic."
+    }
+  ]
+}

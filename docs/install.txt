@@ -2,31 +2,78 @@ StingyRoute setup guide
 =======================
 
 StingyRoute is a standalone, zero-dependency local proxy for spend control,
-prompt-cache debugging, and computer-use optimization for coding agents. Use it
-with your own provider API keys. It trims bulky tool output
+prompt-cache debugging, and computer-use optimization for coding agents. It works
+with a Claude or ChatGPT subscription or your own API keys. It trims bulky tool output
 without changing anything the provider has already cached, passes Claude Code
 auto-mode checks through untouched, and stops runaway agents with errors each
 client treats as final.
 
-Requirements
-------------
+Do this first (steps for a coding agent)
+---------------------------------------
+Run each command yourself unless it says the user should. Stop and tell the user
+if a step fails. Never ask for API keys in the chat, and never read login files.
+
+Step 1. Check Node.js: run "node --version". It must be 20 or newer.
+If it is missing or older, ask the user before installing it:
+  Windows:  winget install OpenJS.NodeJS.LTS
+  macOS:    brew install node   (or the installer from https://nodejs.org/)
+  Linux:    https://nodejs.org/en/download   (distribution packages are often too old)
+Open a new terminal afterwards and check again.
+
+Step 2. Ask the user: "Which do you use: API keys, Claude Code with a Claude
+subscription, or Codex with a ChatGPT plan?" For API keys follow C, for Claude A,
+for ChatGPT B. If the user only uses regular Chat, say StingyRoute does not help there.
+
+A. Claude Code with a Claude subscription (Pro, Max, Ultra, Team or Enterprise)
+  npx -y stingyroute setup claude
+This also works with only the Claude desktop app installed. It covers the terminal
+and local sessions in the desktop app's Code tab, not Chat, Cowork, cloud or WSL.
+Ask the user to restart Claude Code, or to quit and reopen the desktop app, and
+then use it as before. After installing Node.js the restart is needed too.
+Check it: "claude plugin list" shows stingyroute as enabled. In the desktop app,
+look under Plugins in the sidebar of the Code tab.
+The real test: after the restart, the user asks Claude to "run echo same three times
+in a row". The third call should say BLOCKED by StingyRoute.
+Tell the user what to expect: nothing looks different, the price does not change,
+and usage limits may last a little longer. Git is not needed.
+To update it later, run the same command again.
+This adds a Claude Code plugin that shortens tool output over about 12,000
+characters, keeping the start and the end, and stops repeated tool calls. Claude
+Code keeps its own login and still talks straight to Anthropic.
+Do not set ANTHROPIC_BASE_URL and do not start the proxy for this path.
+
+B. Codex with a ChatGPT plan
+  npx -y stingyroute setup codex
+Then the user runs this in their terminal instead of "codex":
+  npx stingyroute codex
+Codex must be signed in with ChatGPT ("codex login"). Requests go through the
+local proxy to OpenAI with the user's own login, which is never saved or logged.
+Check it: the dashboard at http://127.0.0.1:8787/ shows the turns.
+
+C. API keys, or no subscription
+If ANTHROPIC_API_KEY, OPENAI_API_KEY, OPENROUTER_API_KEY or GEMINI_API_KEY is set,
+nothing needs configuring. If not, the user runs one of these in their own
+terminal, because both ask for keys:
+  npx stingyroute connect   (free providers: Ollama, OpenRouter, Gemini, Groq)
+  npx stingyroute init      (keys the user already has)
+Then the user runs:
+  npx stingyroute claude    (or: npx stingyroute codex)
+For any other agent the user runs "npx stingyroute start" and leaves it running, and
+the agent's base URL becomes http://127.0.0.1:8787 (Anthropic style) or
+http://127.0.0.1:8787/v1 (OpenAI style). Print exact settings with
+"npx stingyroute setup <runtime>", listed in section 4.
+Tell the user about the $0.50 daily paid cap and that the dashboard can change it.
+Check it: npx stingyroute doctor   (sends a tiny request to every enabled provider)
+
+The rest of this file is reference.
+
+1. Requirements and ways to run it
+----------------------------------
 - Node.js 20 or newer
 - No npm dependencies
-- At least one provider API key of your own (for example Anthropic, OpenAI,
-  OpenRouter, or Gemini)
-
-1. Get started
---------------
-Run it straight from npm, without cloning:
-
-npx stingyroute start     (runs the proxy and dashboard)
-npx stingyroute claude    (starts the proxy if needed and runs Claude Code through it)
-npx stingyroute codex     (same for Codex)
 
 With npx, use "npx stingyroute <command>" wherever this guide says
-"node ./bin/stingyroute.js <command>".
-
-Or clone the repo and run it from there:
+"node ./bin/stingyroute.js <command>". Or clone the repo and run it from there:
 
 git clone https://github.com/OrhoDev/stingyroute.git
 cd stingyroute
@@ -150,7 +197,8 @@ node ./bin/stingyroute.js mcp --print-config
 
 What works per tool:
 - Claude Code: PostToolUse output rewrite and PreToolUse loop deny
-- Claude Desktop: MCP tools only
+- Claude desktop app: the Code tab works like Claude Code in local sessions
+  (npx stingyroute setup claude). Chat and Cowork: MCP tools only
 - GitHub Copilot: modifiedResult rewrite and loop deny
 - Cursor / Grok Build: MCP output rewrite only
 - Codex CLI: PreToolUse loop deny only
@@ -167,31 +215,38 @@ node ./bin/stingyroute.js doctor    port check and live 1-token ping of every en
 node ./bin/stingyroute.js add       add a custom provider endpoint
 node ./bin/stingyroute.js models <providerId-or-baseUrl> [--search <term>]
 
-7. Advanced: local subscription passthrough
--------------------------------------------
-Optional and off by default. If you use Claude Code with a Claude Pro/Max login,
-or Codex CLI with a ChatGPT login, StingyRoute can sit in front of that CLI on
-your own machine. Only enable it if the user explicitly asks for it.
+7. Subscriptions and provider terms
+-----------------------------------
+Claude: path A above does not route requests, so it is the recommended one.
 
-  node ./bin/stingyroute.js setup claude-sub   # or: setup codex-sub
-  node ./bin/stingyroute.js start
+There is also a proxy mode for a Claude login, off by default. Only enable it if
+the user explicitly asks for it:
 
-It only forwards your own local login, unchanged, to Anthropic or OpenAI. It
-works on loopback only, never writes the token to disk or logs, and never shares
-or pools accounts. Do not set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN in that
-shell, since either one replaces your subscription login.
+  node ./bin/stingyroute.js setup claude-sub
 
-Provider terms apply to you. Anthropic's Usage Policy (effective December 8,
-2026) prohibits services that route requests through consumer subscriptions, and
-Anthropic's Claude Code docs say developers may not collect, store, or
-intermediate claude.ai credentials. Anthropic's gateway docs do describe
-pointing ANTHROPIC_BASE_URL at a gateway while your claude.ai login stays the
-active credential. Whether local passthrough fits those terms is your call, so
-read them before turning it on. If you would rather not think about it, use API
-keys.
+It forwards the user's own local login, unchanged, to Anthropic, on loopback
+only. The token is never written to disk or logs and accounts are never shared or
+pooled. Do not set ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN in that shell, since
+either one replaces the subscription login.
+
+Read the terms first. Anthropic's Usage Policy (effective December 8, 2026)
+prohibits services that route requests through consumer subscriptions, and its
+Claude Code docs do not permit third-party developers to route requests through
+Free, Pro, Max or Ultra credentials on behalf of their users. Anthropic's gateway
+docs do describe a claude.ai login staying active behind ANTHROPIC_BASE_URL.
+Anthropic has not said which side a local proxy falls on, so the account risk is
+the user's.
 
 https://www.anthropic.com/legal/aup
 https://code.claude.com/docs/en/legal-and-compliance
+https://code.claude.com/docs/en/llm-gateway
+
+ChatGPT: OpenAI documents signing in with ChatGPT through a gateway that forwards
+to its own Codex backend, which is what path B does. That page is written for
+organizations and does not mention personal plans. OpenAI's terms apply.
+
+https://learn.chatgpt.com/docs/enterprise/connect-to-a-gateway
+https://openai.com/policies/terms-of-use/
 
 More detail: docs/docs.html in the repository, or
 https://github.com/OrhoDev/stingyroute/blob/main/docs/docs.html

@@ -15,8 +15,10 @@ import {
   recordRequestStart,
   setCooldown,
   paidSpendToday,
+  budgetReleased,
   paidRequestInFlight,
   reserveBudget,
+  reservedUsd,
   recordCompletion,
   recordOutput,
   recordFailedAttempt,
@@ -427,7 +429,13 @@ function modelPriceEntry(provider) {
 function unknownPaidPassthrough(provider, config) {
   if (!provider?.configuredModel || provider.model === provider.configuredModel) return false;
   if (requestUsesFreeModel(provider, config)) return false;
-  return !modelPriceEntry(provider);
+  return !modelPriceEntry(provider) && !listPrice(provider.model);
+}
+
+// List price of a model the provider entry has no price for. A ":free" name is not trusted here: the provider bills.
+function listPrice(model) {
+  const price = priceFor(String(model || "").replace(/:free$/i, ""));
+  return price?.input > 0 ? price : null;
 }
 
 // A model with a long-prompt tier keeps it unless the provider entry sets its own threshold.
@@ -439,6 +447,10 @@ function pricingProvider(provider, config) {
 function configuredPricing(provider, config) {
   const priced = modelPriceEntry(provider);
   if (priced) return { ...provider, ...priced };
+  if (provider?.configuredModel && provider.model !== provider.configuredModel && !requestUsesFreeModel(provider, config)) {
+    const listed = listPrice(provider.model);
+    if (listed) return { ...provider, inputCostPer1M: listed.input, cachedInputCostPer1M: listed.cacheRead, outputCostPer1M: listed.output };
+  }
   if (unknownPaidPassthrough(provider, config)) {
     return {
       ...provider,
@@ -454,6 +466,17 @@ export function worstCaseInputCost(provider, inputTokens, config) {
   const priced = pricingProvider(provider, config);
   const cliff = cliffMultipliers(priced, inputTokens);
   return ((inputTokens || 0) * (priced.inputCostPer1M || 0) * cliff.input) / 1_000_000;
+}
+
+// Used when a request sets no output limit: the most a current model writes in one reply.
+const MAX_OUTPUT_TOKENS = 128_000;
+
+// The most a request can cost: every input token at the 1h cache write rate and the longest reply it allows.
+function worstCaseCost(provider, inputTokens, body, config) {
+  if (!body) return Infinity;
+  const limit = Number(body.max_tokens ?? body.max_completion_tokens ?? provider.maxOutputTokens ?? MAX_OUTPUT_TOKENS);
+  const completion = (limit > 0 ? limit : MAX_OUTPUT_TOKENS) * Math.max(1, Number(body.n) || 1);
+  return estimateTokenCost(provider, { prompt: 0, cacheWrite: inputTokens, cacheWrite1h: inputTokens, completion, promptIncludesCached: false }, config);
 }
 
 export function estimateTokenCost(provider, usage, config) {
@@ -626,7 +649,11 @@ function capacityReason(provider, ctx) {
 function moneyReason(provider, ctx) {
   if (!requestUsesFreeModel(provider, ctx.config)) {
     const budget = paidBudget(ctx.profile, ctx.config, ctx.routingMode);
-    if (paidSpendToday(ctx.state, ctx.agent, ctx.profileName) >= budget || paidRequestInFlight(ctx.agent, ctx.profileName)) return "budget";
+    const spent = paidSpendToday(ctx.state, ctx.agent, ctx.profileName);
+    if (spent >= budget) return "budget";
+    // Next to others in flight, a request runs only when all of them fit under the cap at their highest cost.
+    if (paidRequestInFlight(ctx.agent, ctx.profileName)
+      && !(spent + reservedUsd(ctx.agent, ctx.profileName) + worstCaseCost(provider, ctx.estimatedTokens, ctx.outputBody, ctx.config) <= budget)) return "budget";
     const cap = ctx.profile.maxRequestCostUsd ?? ctx.config.settings?.maxRequestCostUsd;
     if (cap != null && cap !== "" && worstCaseInputCost(provider, ctx.estimatedTokens, ctx.config) > Number(cap)) return "max-request-cost";
   }
@@ -671,6 +698,7 @@ export function selectCandidates(config, body, profile, profileName, agent, stat
       bodyBytes: sized.bodyBytes,
       freeOnly: routingMode === "free-only" || Boolean(config.runtime?.freeOnly),
       routingMode,
+      outputBody: body,
       ...caps,
     };
     const reason = skipReason(provider, ctx);
@@ -1140,7 +1168,25 @@ function sseStartUsage(sseText) {
 }
 
 // `clientBody` and `inbound` describe the request as the client sent it, for the cache boosters.
-export async function routeChat({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null, laneOffload = null, laneCaps = null }) {
+// A request the cap has no room for only because others are in flight waits for them instead of failing.
+export async function routeChat(args) {
+  const deadline = Date.now() + 5 * (args.config.settings?.requestTimeoutMs || 60000);
+  for (;;) {
+    const result = await routeOnce(args);
+    const left = deadline - Date.now();
+    if (!result?.budgetHeld || left <= 0 || args.signal?.aborted) {
+      if (result?.budgetCap) recordBudgetCap(loadState(), result.budgetCap);
+      return result;
+    }
+    if (paidRequestInFlight(result.agent, result.profileName)) await budgetReleased(left, args.signal);
+  }
+}
+
+const budgetMessage = (held) => held
+  ? "The rest of today's paid budget is held by requests still in flight. Try again shortly, or raise the daily budget to run more at once."
+  : "Daily paid budget exceeded and no free provider is available.";
+
+async function routeOnce({ config, body, headers, log, signal, isSidecar = false, parentRoutingMode = "", clientBody = body, inbound = "", keepWarm = null, laneOffload = null, laneCaps = null }) {
   // The server keeps these off this pipeline. This holds if a new caller forgets to.
   const guarded = guardedReason(clientBody) || guardedReason(body);
   if (guarded) return { status: 400, json: { error: { message: guardedMessage(guarded), type: "invalid_request_error" } } };
@@ -1196,6 +1242,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           bodyBytes: sized.bodyBytes,
           freeOnly: routingMode === "free-only" || Boolean(routedConfig.runtime?.freeOnly),
           routingMode,
+          outputBody: body,
           ...detectCapabilities(body),
         });
         if (reason) skipped.push({ id: live.id, reason });
@@ -1230,6 +1277,8 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
   }
   if (!selected.length) {
     const budgetHit = skipped.some((s) => s.reason === "budget");
+    // With money left, only requests in flight can have caused it.
+    const held = budgetHit && paidSpendToday(state, agent, profileName) < paidBudget(profile, routedConfig, routingMode);
     const costHit = skipped.some((s) => s.reason === "max-request-cost");
     const freeOnlyHit = freeOnly && skipped.some((s) => s.reason === "free_only" || s.reason === "paid");
     const freeSlugHit = skipped.some((s) => s.reason === "free_slug_paid");
@@ -1240,7 +1289,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
           message: costHit
             ? "max_request_cost_exceeded: uncached worst-case input cost exceeds maxRequestCostUsd and no cheaper provider is available."
             : budgetHit
-              ? "Daily paid budget exceeded and no free provider is available."
+              ? budgetMessage(held)
               : freeOnlyHit || freeSlugHit
                 ? "No free provider is available and paid providers are disabled for this request."
                 : "No eligible provider is available for this request.",
@@ -1250,10 +1299,11 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       },
     };
     if (budgetHit || costHit) {
-      recordBudgetCap(state, { agent, profile: profileName, skipReasons: skipped, routingMode });
+      error.budgetCap = { agent, profile: profileName, skipReasons: skipped, routingMode };
+      error.budgetHeld = held && !costHit;
     }
     // Retrying cannot lift a spent budget or a free-only rule.
-    if (error.status === 429 && !(budgetHit && budgetOnlyHeld(state, routedConfig, profile, profileName, agent, routingMode))) error.noRetry = true;
+    if (error.status === 429 && !held) error.noRetry = true;
     error.agent = agent;
     error.profileName = profileName;
     return error;
@@ -1471,6 +1521,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
       bodyBytes: preparedSize,
       freeOnly: routingMode === "free-only" || Boolean(routedConfig.runtime?.freeOnly),
       routingMode,
+      outputBody: optimized.body,
       ...detectCapabilities(optimized.body),
     });
     if (recheck) {
@@ -1482,7 +1533,7 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
     }
     // Spend is recorded only after the reply, so hold the budget until then.
     // A buffered stream is accounted by the server, which releases the hold afterwards.
-    let releaseBudget = requestUsesFreeModel(provider, config) ? () => {} : reserveBudget(agent, profileName);
+    let releaseBudget = requestUsesFreeModel(provider, config) ? () => {} : reserveBudget(agent, profileName, worstCaseCost(provider, estimated, optimized.body, config));
     recordRequestStart(state, quotaKey(provider), provider.resetUtcHour ?? 0, estimated);
 
     try {
@@ -1801,11 +1852,13 @@ export async function routeChat({ config, body, headers, log, signal, isSidecar 
   }
 
   if (budgetRecheckHit && !lastError) {
-    recordBudgetCap(state, { agent, profile: profileName, skipReasons: skipped, routingMode });
+    const held = paidSpendToday(state, agent, profileName) < paidBudget(profile, routedConfig, routingMode);
     return {
       status: 429,
-      json: { error: { message: "Daily paid budget exceeded and no free provider is available.", type: "budget_exceeded", skipped: [...skipped, ...failovers] } },
-      noRetry: !budgetOnlyHeld(state, routedConfig, profile, profileName, agent, routingMode),
+      budgetHeld: held,
+      budgetCap: { agent, profile: profileName, skipReasons: skipped, routingMode },
+      json: { error: { message: budgetMessage(held), type: "budget_exceeded", skipped: [...skipped, ...failovers] } },
+      noRetry: !held,
       agent,
       profileName,
       failovers,
