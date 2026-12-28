@@ -13,7 +13,10 @@ function runSlowly(code) {
   return new Promise((resolve) => {
     const child = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "pipe", "inherit"] });
     let length = 0;
-    setTimeout(() => child.stdout.on("data", (chunk) => { length += chunk.length; }), 400);
+    child.stdout.on("data", (chunk) => { length += chunk.length; });
+    // Paused with a listener attached: Node 20 throws output away when the child exits and nobody listens.
+    child.stdout.pause();
+    setTimeout(() => child.stdout.resume(), 400);
     child.on("close", (status) => resolve({ length, status }));
   });
 }
