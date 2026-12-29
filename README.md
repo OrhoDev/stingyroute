@@ -62,6 +62,8 @@ This is a simulation that we wrote ourselves, not a promise. See [every accident
 
 **With Node.js 20 or newer:** run `npx stingyroute`. Run it again to update.
 
+**From inside Claude Code**, if you have Git: `/plugin install stingyroute --marketplace OrhoDev/stingyroute`. Then turn on the safety net with `npx stingyroute explain on`.
+
 **Without Node.js:** paste one of these into a terminal. It downloads the official Node.js into `~/.stingyroute`, checks it, and does the same setup. It needs no admin rights.
 
 ```powershell
