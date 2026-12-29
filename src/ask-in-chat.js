@@ -74,9 +74,58 @@ function agreedTo(messages) {
     const question = messages[i - 1];
     if (question?.role !== "assistant" || !saysYes(messages[i].content)) return new Set();
     const text = messageText(question.content);
-    return new Set(text.includes(MARK) ? /\[ask ([0-9a-f, ]+)\]\s*$/.exec(text)?.[1].split(", ") : []);
+    return new Set(text.includes(MARK) ? SIGNS.exec(text)?.[1].split(", ") : []);
   }
   return new Set();
+}
+
+// What the model really answered, for each question, so that it is not told that it wrote the question itself.
+const replies = new Map();
+const REPLIES_MAX = 200;
+const SIGNS = /\[ask ([0-9a-f, ]+)\]\s*$/;
+const HELD = "Held back by StingyRoute, the safety proxy between you and the user. This has not run. StingyRoute showed the user the exact call in the chat and asked whether to go ahead. Their next message is the answer. After a yes, make exactly the same call again.";
+const heldBy = (msg) => {
+  if (msg?.role !== "assistant") return null;
+  const text = messageText(msg.content);
+  return text.includes(MARK) ? replies.get(SIGNS.exec(text)?.[1]) || null : null;
+};
+// What the agent had already said in that message, before the question.
+const saidBefore = (msg) => messageText(msg.content).split(MARK)[0].trim();
+// Nine letters and digits is what every provider takes as an id. The place in the history keeps it the same each time.
+const idAt = (i, j) => `h${i.toString(36).padStart(4, "0")}${j.toString(36).padStart(4, "0")}`;
+
+// The history for the model, with its own call and that it was held back in place of each question.
+export function withHeldCalls(messages) {
+  if (!Array.isArray(messages) || !messages.some(heldBy)) return messages;
+  return messages.flatMap((msg, i) => {
+    const reply = heldBy(msg);
+    if (!reply) return [msg];
+    const calls = reply.tool_calls.map((call, j) => ({ ...call, id: idAt(i, j) }));
+    return [{ ...reply, role: "assistant", content: saidBefore(msg) || null, tool_calls: calls }, ...calls.map(({ id }) => ({ role: "tool", tool_call_id: id, content: HELD }))];
+  });
+}
+// The same for a request in Anthropic's own format.
+export function withHeldBlocks(body) {
+  const { messages, thinking } = body;
+  // With thinking on, a call has to come with its signed thinking, which is not kept here.
+  if (!Array.isArray(messages) || (thinking && thinking.type !== "disabled") || !messages.some(heldBy)) return body;
+  let results = [];
+  const next = [];
+  messages.forEach((msg, i) => {
+    const reply = heldBy(msg);
+    if (results.length) {
+      const own = msg.role === "user" ? (typeof msg.content === "string" ? [{ type: "text", text: msg.content }] : msg.content) : [];
+      next.push({ role: "user", content: [...results, ...own] });
+      results = [];
+      if (msg.role === "user") return;
+    }
+    if (!reply) return void next.push(msg);
+    const text = saidBefore(msg);
+    next.push({ role: "assistant", content: [...(text ? [{ type: "text", text }] : []), ...reply.tool_calls.map((call, j) => ({ type: "tool_use", id: idAt(i, j), name: call.function.name, input: parseArgs(call) }))] });
+    results = reply.tool_calls.map((call, j) => ({ type: "tool_result", tool_use_id: idAt(i, j), content: HELD }));
+  });
+  if (results.length) next.push({ role: "user", content: results });
+  return { ...body, messages: next };
 }
 
 // The question to answer with in place of this reply, or "".
@@ -86,9 +135,15 @@ export function questionFor({ session, messages, reply, cwd = "" }) {
   const agreed = agreedTo(messages);
   const held = calls.map((call) => ({ call, sign: signOf(session, call) })).filter(({ sign }) => !agreed.has(sign)).map((item) => ({ ...item, about: concern(item.call, cwd) })).filter(({ about }) => about);
   if (!held.length) return "";
+  const signs = held.map(({ sign }) => sign).join(", ");
+  const message = reply.choices[0].message;
+  if (!replies.has(signs) && message?.tool_calls?.every((item) => item?.function?.name)) {
+    replies.set(signs, message);
+    while (replies.size > REPLIES_MAX) replies.delete(replies.keys().next().value);
+  }
   const parts = held.map(({ about: { why, what } }) => {
     const text = plain(what);
     return `${plain(why)}${text ? `\n\n\`\`\`\n${text.slice(0, SHOW_MAX)}\n\`\`\`${text.length > SHOW_MAX ? `\nThis is not all of it: ${text.length - SHOW_MAX} more characters are not shown.` : ""}` : ""}`;
   });
-  return `${MARK}. Nothing has happened yet.\n\n${parts.join("\n\n")}\n\nReply "yes" to go ahead, or say what to do instead.\n\n[ask ${held.map(({ sign }) => sign).join(", ")}]`;
+  return `${MARK}. Nothing has happened yet.\n\n${parts.join("\n\n")}\n\nReply "yes" to go ahead, or say what to do instead.\n\n[ask ${signs}]`;
 }

@@ -9,7 +9,7 @@ import path from "node:path";
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "stingy-chat-"));
 process.env.STINGYROUTE_HOME = path.join(dir, "home");
-const { questionFor, saysYes } = await import("../src/ask-in-chat.js");
+const { questionFor, saysYes, withHeldBlocks, withHeldCalls } = await import("../src/ask-in-chat.js");
 const { resetWatch } = await import("../src/agent-watch.js");
 const { DEFAULT_SETTINGS, validateConfig } = await import("../src/config.js");
 const { createProxyServer } = await import("../src/server.js");
@@ -44,6 +44,21 @@ describe("the question", () => {
     assert.equal(question(call("edit", { filePath: "src/pay.js", oldString: STRIPE, newString: "process.env.KEY" })), "", "taking a key out is fine");
     assert.equal(question(call("apply_patch", { input: `*** Begin Patch\n*** Update File: src/pay.js\n-const key = "${STRIPE}"\n+const key = env.KEY\n*** End Patch` })), "");
     assert.equal(question(call("write_to_file", { path: ".env", content: `KEY=${STRIPE}` })), "");
+  });
+  it("gives every held call its own id, the same each time, and leaves other history alone", () => {
+    const text = question(RM);
+    const history = [user("clean up"), says(text), user("no"), says("ok"), user("now do"), says(text), user("yes")];
+    const told = withHeldCalls(history);
+    assert.deepEqual(told.map((msg) => msg.role), ["user", "assistant", "tool", "user", "assistant", "user", "assistant", "tool", "user"]);
+    assert.notEqual(told[1].tool_calls[0].id, told[6].tool_calls[0].id);
+    assert.match(told[1].tool_calls[0].id, /^[a-z0-9]{9}$/);
+    assert.deepEqual(withHeldCalls(history), told);
+    const plainHistory = [user("a"), says("b"), says("StingyRoute asks first [ask 0123456789abcdef]")];
+    assert.equal(withHeldCalls(plainHistory), plainHistory);
+    const thinking = { thinking: { type: "enabled", budget_tokens: 2000 }, messages: history };
+    assert.equal(withHeldBlocks(thinking), thinking);
+    const blocks = withHeldBlocks({ messages: history }).messages;
+    assert.deepEqual(blocks.map((msg) => msg.role), ["user", "assistant", "user", "assistant", "user", "assistant", "user"]);
   });
   it("shows the whole command, or says that it does not", () => {
     assert.match(question(call("bash", { command: `echo ${"a".repeat(3000)}; rm -rf src` })), /more characters are not shown/);
@@ -101,6 +116,7 @@ describe("through the proxy", () => {
   let upstream;
   let port;
   let settings;
+  let sent;
   const log = console.log;
   const listen = (server) => new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server.address().port)));
   const close = (server) => new Promise((resolve) => { server.closeAllConnections(); server.close(resolve); });
@@ -118,7 +134,8 @@ describe("through the proxy", () => {
       const chunks = [];
       req.on("data", (chunk) => chunks.push(chunk));
       req.on("end", () => {
-        const { stream } = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        sent = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        const { stream } = sent;
         const usage = { prompt_tokens: 10, completion_tokens: 5 };
         res.writeHead(200, { "content-type": stream ? "text/event-stream" : "application/json" });
         if (req.url.endsWith("/messages")) return res.end(stream ? CLAUDE.map((event) => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join("") : JSON.stringify({ ...CLAUDE[0].message, content: [{ type: "text", text: "Cleaning." }, { type: "tool_use", id: "c1", name: "execute_command", input: { command: "rm -rf src" } }], stop_reason: "tool_use" }));
@@ -181,6 +198,16 @@ describe("through the proxy", () => {
       assert.match(cards[0].text.status, /^NEEDS YOU: It needs your OK/);
       const text = stream && target[1] === "native" ? `Cleaning.\n${asked}` : asked;
       assert.ok(!holds(await send(target, [user("clean up"), says(text), user("yes")], stream)), "the call goes through");
+      const history = JSON.stringify(sent.messages);
+      assert.doesNotMatch(history, /asks first/, "the model is not told that it wrote the question");
+      assert.match(history, /Held back by StingyRoute/);
+      if (target[1] === "native") {
+        assert.deepEqual(sent.messages.map((msg) => [msg.role, [msg.content].flat().map((block) => block.type || "text").join()]), [["user", "text"], ["assistant", stream ? "text,tool_use" : "tool_use"], ["user", "tool_result,text"]]);
+        assert.equal(sent.messages[1].content.at(-1).id, sent.messages[2].content[0].tool_use_id);
+      } else {
+        assert.deepEqual(sent.messages.map((msg) => msg.role), ["user", "assistant", "tool", "user"]);
+        assert.equal(sent.messages[1].tool_calls[0].id, sent.messages[2].tool_call_id);
+      }
       assert.ok(holds(await send(target, [user("clean up"), says(text), user("no, keep it")], stream)));
     });
   }

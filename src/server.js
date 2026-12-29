@@ -22,7 +22,7 @@ import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, hooksAsk, readHookState, readNow, subagentStops } from "./hook.js";
 import { cardText } from "./now.js";
 import { watchAgent, watchedAgents } from "./agent-watch.js";
-import { questionFor } from "./ask-in-chat.js";
+import { questionFor, withHeldBlocks, withHeldCalls } from "./ask-in-chat.js";
 import { copyFirst } from "./agent-copy.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { laneKey, noteStall } from "./affinity.js";
@@ -432,6 +432,11 @@ function sessionIdOf(headers, body) {
   return typeof id === "string" ? id : "";
 }
 
+const withHeld = (body) => {
+  const messages = withHeldCalls(body.messages);
+  return messages === body.messages ? body : { ...body, messages };
+};
+
 // The question for the user that goes out in place of a risky reply, or "". A failure here must not let the call through.
 function askInChat(config, identity, messages, reply, cwd = "") {
   if (config.settings?.askInChat !== true) return "";
@@ -605,7 +610,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   try {
   try {
     const inbound = anthropic && !onUnavailable ? "anthropic" : "";
-    const args = { config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound, keepWarm, unsupported, live };
+    const args = { config, body: withHeld(openaiBody), headers, log: stream ? null : logLine, signal: abort.signal, clientBody: anthropic ? withHeldBlocks(parsed) : parsed, inbound, keepWarm, unsupported, live };
     // An offloaded subscription turn (onUnavailable) is not API-key traffic, and already has its own target.
     result = await routeWithLanePolicies(args, onUnavailable ? {} : req.headers);
   } catch (err) {
@@ -862,7 +867,7 @@ async function handleResponses(req, res, config) {
   try {
   // The chat body has no prompt_cache_key, so hand it on for the session view.
   const headers = typeof parsed.prompt_cache_key === "string" ? { ...req.headers, "x-stingy-conversation": parsed.prompt_cache_key } : req.headers;
-  result = await routeWithLanePolicies({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound: "responses" }, req.headers);
+  result = await routeWithLanePolicies({ config, body: withHeld(openaiBody), headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound: "responses" }, req.headers);
   // routeChat records spend for any upstream attempt, including client aborts.
   // A fully buffered stream is only accounted below, so account it here if the client already left.
   if (abort.signal.aborted) {
