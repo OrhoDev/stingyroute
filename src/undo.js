@@ -21,7 +21,14 @@ const inside = (folder, file) => {
 };
 
 function storeOf(root) {
-  const key = process.platform === "win32" ? root.toLowerCase() : root;
+  // A folder opened through a link is the same project.
+  let real = root;
+  try {
+    real = fs.realpathSync(root);
+  } catch {
+    // The folder is gone, so its name has to do.
+  }
+  const key = process.platform === "win32" ? real.toLowerCase() : real;
   return path.join(stingyHome(), "undo", crypto.createHash("sha256").update(key).digest("hex").slice(0, 16));
 }
 const packFile = (store, pack) => path.join(store, `${pack}.pack`);

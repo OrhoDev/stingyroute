@@ -1,7 +1,7 @@
 {
   "name": "stingyroute",
-  "version": "1.8.0",
-  "description": "Zero-dependency local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Bring your own API keys.",
+  "version": "1.9.0",
+  "description": "A safety net for building with AI. See what Claude Code or Codex will change, know if it was tested, and undo it if it's wrong. Also a local proxy with budgets for API keys.",
   "type": "module",
   "bin": {
     "stingyroute": "./bin/stingyroute.js"
@@ -9,6 +9,7 @@
   "scripts": {
     "test": "node --test",
     "bench": "node ./bench/run.js",
+    "accidents": "node ./bench/accidents.js",
     "start": "node ./bin/stingyroute.js start"
   },
   "engines": {
@@ -34,6 +35,7 @@
     "assets/logo.svg",
     "start-stingyroute.bat",
     "docs/index.html",
+    "docs/accidents.html",
     "docs/docs.html",
     "docs/install.txt",
     "docs/llms.txt",

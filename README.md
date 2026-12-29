@@ -5,45 +5,66 @@
 <h1 align="center">StingyRoute</h1>
 
 <p align="center">
-  StingyRoute keeps your AI agents in check. See what they are about to change, stop them when they get stuck, and limit what they spend.<br />
-  It is free, open source and runs on your own computer.
+  <b>A safety net for building with AI.</b><br />
+  See what will change. Know if it was tested. Undo it if it's wrong.
 </p>
 
 <p align="center">
-  <b>Node.js 20+</b> &nbsp;·&nbsp; <b>0 npm dependencies</b> &nbsp;·&nbsp; <b>MIT</b>
+  Free and open source &nbsp;·&nbsp; Runs on your own computer &nbsp;·&nbsp; Works with Claude Code and Codex
 </p>
-
-Want your agent to set it up? Paste this into Claude Code, Codex or any coding agent:
-
-```text
-Set up StingyRoute on this computer. Read https://raw.githubusercontent.com/OrhoDev/stingyroute/main/docs/install.txt and follow its steps. Ask me whether I use API keys, a Claude subscription or a ChatGPT plan. Ask before you install anything else, never ask me to paste keys into this chat, and tell me how to check that it works.
-```
-
-## What is StingyRoute?
-
-StingyRoute is a local proxy that sits between your AI agents and the model providers you already use. It works with autonomous browser and desktop agents (Freefall, browser-use, Playwright MCP, OpenClaw, OpenHands, Claude Computer Use, OpenAI Responses `computer`) as well as coding agents (Claude Code, Codex CLI, Gemini CLI, OpenCode, Cline, Goose, Pi, Aider).
-
-It runs on `127.0.0.1:8787` on your machine, has zero npm dependencies, and sends no telemetry. Once a day it asks npm whether there is a newer version, which you can turn off with `STINGYROUTE_NO_UPDATE_CHECK=1`.
-
-## Why StingyRoute?
-
-API-based agents fail in quiet, expensive ways. A browser agent gets stuck clicking the same screen twenty times in a row, a noisy build log inflates every following turn, or an aggressive compressor rewrites earlier messages and silently busts your prompt cache.
-
-StingyRoute handles that locally without getting in the way of your agent. It routes cheap turns to free tiers first if you want, caps daily paid spend per agent, stops stuck loops before the next request is billed, and shows where your tokens, screenshots, and tool calls actually went on a local dashboard.
-
-## Quick start
-
-You need [Node.js 20 or newer](https://nodejs.org/). If you don't have it, the installer below brings its own copy.
-
-**Claude Code, the Claude desktop app or Codex:**
 
 ```bash
 npx stingyroute
 ```
 
-It finds what you use, shows what it would change and asks first. `npx stingyroute setup` does the same.
+It finds what you use, shows what it would set up and asks first. Say yes when it asks about changes: that turns on the safety net.
 
-No Node.js? Paste one of these into a terminal instead. It downloads the official Node.js into `~/.stingyroute`, checks it, and then does the same setup. It needs no admin rights and does not change your PATH.
+## What you get
+
+**See what will change.** Before your agent changes files, it tells you in plain words what will be different, and waits for your OK:
+
+```text
+Claude wants to: Customers can cancel a booking
+
+  - A cancel button appears next to each booking.
+  - The time slot opens up again for others.
+
+Hard to undo: no
+
+› Go ahead   Explain more   Stop
+```
+
+It also asks before things that are hard to take back, such as deleting a folder, wiping a database or putting a new version online.
+
+**Know if it was tested.** When Claude Code finishes, one line says whether anything was run to check the last change, or **NOT TESTED**. It goes by what really ran, not by what Claude says.
+
+**Undo it if it's wrong.** Say "undo that", or run `npx stingyroute undo`. Your files go back to how they were before the request, including files that a command deleted. It covers the files in your project. It can't bring back an online database or unsend an email.
+
+It also stops agents that repeat themselves, including browser and desktop agents that are stuck on the same screen. It keeps many kinds of secret keys out of your code, and shortens very long output.
+
+## Does it work?
+
+We staged 45 accidents and 19 harmless actions, and publish the misses too:
+
+| | Result |
+|---|---|
+| Damaged or deleted files put back | 15 of 17 |
+| Risky online commands: asked first | 12 of 14 |
+| Loops stopped | 3 of 4 |
+| Stuck browser or desktop agents stopped | 3 of 4 |
+| Secret keys kept out of code | 2 of 3 |
+| Spending limits held | 3 of 3 |
+| Harmless actions interrupted | 0 of 19 |
+
+This is a simulation that we wrote ourselves, not a promise. See [every accident, what got through and how it was measured](docs/accidents.html), or run it with `npm run accidents` in a copy of this repository.
+
+## Set it up
+
+**With Node.js 20 or newer:** run `npx stingyroute`. Run it again to update.
+
+**From inside Claude Code**, if you have Git: `/plugin install stingyroute --marketplace OrhoDev/stingyroute`. Then turn on the safety net with `npx stingyroute explain on`.
+
+**Without Node.js:** paste one of these into a terminal. It downloads the official Node.js into `~/.stingyroute`, checks it, and does the same setup. It needs no admin rights.
 
 ```powershell
 irm https://orhodev.github.io/stingyroute/install.ps1 | iex      # Windows, in PowerShell
@@ -53,39 +74,45 @@ irm https://orhodev.github.io/stingyroute/install.ps1 | iex      # Windows, in P
 curl -fsSL https://orhodev.github.io/stingyroute/install.sh | sh    # macOS, Linux, WSL
 ```
 
-**API keys:**
+**Or let your agent do it.** Paste this into Claude Code, Codex or any coding agent:
 
-If a provider key is already in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY`), there is nothing to configure:
-
-```bash
-npx stingyroute start     # run the proxy and dashboard
-npx stingyroute claude    # start the proxy if needed and run Claude Code through it
-npx stingyroute codex     # or run Codex through it
+```text
+Set up StingyRoute on this computer. Read https://raw.githubusercontent.com/OrhoDev/stingyroute/main/docs/install.txt and follow its steps. Ask me whether I use API keys, a Claude subscription or a ChatGPT plan. Ask before you install anything else, never ask me to paste keys into this chat, and tell me how to check that it works.
 ```
 
-Don't want to start it every time? `npx stingyroute background on` runs it in the background and starts it when you sign in to your computer. `background off` stops that.
+Then:
 
-No keys yet? Run `npx stingyroute connect`. It turns on a running Ollama, signs you in to OpenRouter in the browser, and walks you through free Gemini and Groq keys. With no other keys set up, it starts in `free-only` mode, so StingyRoute never uses a paid provider. Google and Groq do bill keys from accounts with billing turned on, so use a key without billing to stay free. Free cloud tiers have daily limits and may log or train on your prompts. Groq's free tier alone is too small for most coding agents.
+- **Claude Code:** restart it and use it as usual. This works in the terminal and in the desktop app's Code tab, not in Chat or Cowork.
+- **Codex:** the first time, type `/hooks` and trust the StingyRoute hooks. Codex does not show the "tested" line.
 
-**Know what will change before it changes:** say yes when setup asks, or run `npx stingyroute explain on`. Claude Code then tells you in plain words what it is about to do and which files it will touch, and waits for your OK. Turn it off any time with `npx stingyroute explain off`. See [Explain first](docs/docs.html#explain).
+Too many questions? `npx stingyroute explain off` turns off the questions, the tested line and undo together. `explain on` brings them back.
 
-**What Claude Code gets (Pro, Max, Ultra, Team, Enterprise or an API key):** `npx stingyroute` adds a Claude Code plugin that shortens command output over about 12,000 characters, keeping the start and the end, and stops repeated tool calls. It covers the terminal and the desktop app's Code tab. Restart Claude Code and use it as usual, and run the same command again to update. Claude Code keeps its own login and still talks straight to Anthropic. If you have Git, you can also install it from inside Claude Code: `/plugin install stingyroute --marketplace OrhoDev/stingyroute`. A subscription has a flat price, so this doesn't lower your bill, but your usage limits may last a little longer. Routing, spend caps and the dashboard need the proxy and API keys.
+Your login stays with Claude Code or Codex. StingyRoute sends no telemetry. Once a day it asks npm whether there is a newer version, which you can turn off with `STINGYROUTE_NO_UPDATE_CHECK=1`.
 
-**What Codex gets (a ChatGPT plan or an API key):** `npx stingyroute` adds a Codex plugin that stops repeated tool calls and asks before changes if you turned that on. Start `codex` as usual. The first time, type `/hooks` and trust the StingyRoute hooks, because Codex runs no hooks before you do. Codex keeps its own login and talks straight to OpenAI. For the dashboard and the prompt cache as well, run Codex through the proxy with `npx stingyroute codex`.
+## Advanced: API keys, budgets and other agents
 
-Or clone the repo and run it from there:
+If you pay per use with API keys, StingyRoute can also run as a local proxy between your agents and Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Vaaya or Ollama. It has no npm dependencies.
 
 ```bash
-git clone https://github.com/OrhoDev/stingyroute.git
-cd stingyroute
-node ./bin/stingyroute.js start
+npx stingyroute start          # run the proxy and dashboard on 127.0.0.1:8787
+npx stingyroute claude         # run Claude Code through it, or: npx stingyroute codex
+npx stingyroute background on  # keep it running and start it with your computer
+npx stingyroute connect        # no keys yet? sign in to OpenRouter, or add free Gemini and Groq keys
 ```
 
-With no `providers.json`, StingyRoute builds its config in memory from your environment keys and starts with a `$0.50` daily paid budget. Run `node ./bin/stingyroute.js init` to save a config, add providers, or switch between `free-first`, `free-only`, and `paid-only` routing.
+Keys in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` or `GEMINI_API_KEY`) are found by themselves, with a `$0.50` daily limit until you change it. Free cloud tiers have daily limits and may log or train on your prompts.
 
-For other agents, print the exact config with `node ./bin/stingyroute.js setup <runtime>`: `freefall`, `browser-use`, `opencode`, `opencode-v1`, `gemini-cli`, `cline`, `openclaw`, `openhands`, `goose`, `pi`, or `aider`.
+- **A budget for each agent.** `npx stingyroute budget researcher 2` gives one agent $2 a day at `http://127.0.0.1:8787/a/researcher`. Pause it, add $1 or see what is left on the dashboard, and get Slack, Discord or webhook alerts at 80%.
+- **See where a Claude plan goes.** `npx stingyroute usage` shows how much went on re-reading long conversations, breaks, models and tools, from the files on your computer. It also shows whether your limits still last as long as they did, or fill up faster for the same work. The plugin also tells you when a conversation has become long, because every reply reads all of it again.
+- **Limits for each subagent.** `npx stingyroute budget --subagent-calls 60` stops a Claude Code subagent after 60 tool calls, on a subscription too, and asks it to report what it has. With API keys, `--subagents 0.50` limits what each one may spend. `--max-subagents 20` limits how many one session may start. All are off until you set them.
+- **Spend control and loop stops.** A shared daily cap for all other agents, free-first waterfalls with automatic failover, and loop breakers for repeated tool calls, compaction livelocks, and identical computer-use screens.
+- **Computer-use visibility.** Tracks screenshot counts, repeats, estimated image tokens, snapshot sizes, and warns on oversized or mid-session resized screenshots without modifying them.
+- **Cache-safe by default.** Never rewrites already-cached prompt prefixes and passes Claude Code auto-mode checks through unchanged. Optional optimizations (arrival filters, line dedup, screenshot pruning, and DOM/accessibility-tree filtering) stay off until you enable them.
+- **Providers.** Works with Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Vaaya, and local Ollama.
 
-Run `node ./bin/stingyroute.js receipt` anytime for a quick spend summary from the running proxy:
+For other agents, `npx stingyroute setup <runtime>` prints the exact config: `freefall`, `browser-use`, `opencode`, `opencode-v1`, `gemini-cli`, `cline`, `openclaw`, `openhands`, `goose`, `pi` or `aider`. If port 8787 is taken, `npx stingyroute doctor` tells you.
+
+`npx stingyroute receipt` prints a short spend summary:
 
 ```text
 All time
@@ -96,27 +123,12 @@ All time
   Loops blocked (all time)                                32
 ```
 
-**Port 8787 taken?** Run `node ./bin/stingyroute.js doctor` to check, then start with `--port 8788` or set `PORT`.
-
-## What it covers
-
-- **A budget for each agent.** `npx stingyroute budget researcher 2` gives one agent $2 a day at `http://127.0.0.1:8787/a/researcher`. Pause it, add $1 or see what is left on the dashboard, and get Slack, Discord or webhook alerts at 80%.
-- **See where a Claude plan goes.** `npx stingyroute usage` shows how much went on re-reading long conversations, breaks, models and tools, from the files on your computer. It also shows whether your limits still last as long as they did, or fill up faster for the same work. The plugin also tells you when a conversation has become long, because every reply reads all of it again.
-- **Limits for each subagent.** `npx stingyroute budget --subagent-calls 60` stops a Claude Code subagent after 60 tool calls, on a subscription too, and asks it to report what it has. With API keys, `--subagents 0.50` limits what each one may spend. `--max-subagents 20` limits how many one session may start. All are off until you set them.
-- **Spend control and loop stops.** A shared daily cap for all other agents, free-first waterfalls with automatic failover, and loop breakers for repeated tool calls, compaction livelocks, and identical computer-use screens.
-- **Computer-use visibility.** Tracks screenshot counts, repeats, estimated image tokens, snapshot sizes, and warns on oversized or mid-session resized screenshots without modifying them.
-- **Cache-safe by default.** Never rewrites already-cached prompt prefixes and passes Claude Code auto-mode checks through unchanged. Optional optimizations (arrival filters, line dedup, screenshot pruning, and DOM/accessibility-tree filtering) stay off until you enable them.
-- **Providers.** Works with Anthropic, OpenAI, OpenRouter, Gemini, DeepSeek, Groq, Vaaya, and local Ollama.
-
 ## Docs
 
-Full documentation, benchmarks, security details, and advanced options live in the docs:
-
-- Agent / LLM overview: [docs/llms.txt](docs/llms.txt)
-- Agent install guide: [docs/install.txt](docs/install.txt)
-- Landing page: [docs/index.html](docs/index.html)
-- Full documentation: [docs/docs.html](docs/docs.html)
-- Architecture and provider reference: [REFERENCE.md](REFERENCE.md)
+- [Full documentation](docs/docs.html)
+- [Accident test: what is caught and what is not](docs/accidents.html)
+- [Architecture and provider reference](REFERENCE.md)
+- For agents: [install guide](docs/install.txt) and [overview](docs/llms.txt)
 
 Made by [Orhan Hrustemović](https://hrustemovic.com).
 

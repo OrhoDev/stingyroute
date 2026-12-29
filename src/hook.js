@@ -8,7 +8,8 @@ import { DEFAULT_SETTINGS, atomicWriteJson, ensureHome, loadConfig, stingyHome }
 import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText, redactSecrets } from "./optimizer.js";
 import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
-import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
+import { SNAPSHOT_TEXT, filterDomText, outlinePage } from "./dom-filter.js";
+import { forgetRead, forgetSession, observeRead, readTarget, screenTarget } from "./reread.js";
 import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
 import { checkedMessage, noteCall, withChanged } from "./checked.js";
 import { findProgram } from "./find-binary.js";
@@ -16,6 +17,7 @@ import { exposedSecret, forAgent, forUser, isEnvFile, secretIn } from "./secret-
 import { changedBy, noteNow, nowCards } from "./now.js";
 import { changedSince, copyBefore, hasCopy } from "./undo.js";
 import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, askingNote, beforeCall, canAsk, canChange, holdBack, isUsers, patchFiles, refOf, shellWrites } from "./explain-first.js";
+import { BLIND_REPEATS, BROWSER_TOOL, near, screenAction, showsScreen } from "./screen-actions.js";
 import { updateNotice } from "./update-check.js";
 import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
 
@@ -232,7 +234,8 @@ function canonicalInput(value) {
   }
 }
 
-function loopReason(count) {
+function loopReason({ count, turns }) {
+  if (turns) return `BLOCKED by StingyRoute: the same two tool calls took turns ${count} times and nothing changed. Change approach.`;
   return `BLOCKED by StingyRoute: identical tool call repeated ${count} times. Change approach.`;
 }
 
@@ -294,14 +297,25 @@ function isWaiting(name, input) {
 function noteLoopResult(payload) {
   const call = identifyHookCall("claude", payload);
   if (!call) return;
-  const hash = loopHash(call.name, call.input);
-  const result = crypto.createHash("sha256").update(JSON.stringify(payload.tool_response ?? payload.tool_output ?? null)).digest("hex").slice(0, 16);
+  const screen = screenAction(call.name, call.input);
+  const hash = loopHash(call.name, screen?.input ?? call.input);
+  const answer = payload.tool_response ?? payload.tool_output ?? payload.error ?? null;
+  // "Clicked at 512, 300" says nothing about the screen, so every such answer counts as the same.
+  const blind = Boolean(screen) && !showsScreen(answer);
+  const text = blind ? "" : JSON.stringify(answer);
+  const short = (value) => crypto.createHash("sha256").update(value).digest("hex").slice(0, 16);
+  const result = short(text);
+  // How long a run took says nothing about progress. Test runners print it as "1.2 ms" or as "duration_ms 1.2".
+  const settled = short(text.replace(/\\[nrt]/g, " ").replace(/\bduration(?:_ms)?\b[\s:=]*\d+(?:\.\d+)?|\b\d+(?:\.\d+)?\s?(?:ms|s|sec|seconds?|m|min|minutes?)\b/g, ""));
   const scope = loopScope(payload);
   updateStore("hook-loops.json", (entries) => {
     const last = entries.findLast((entry) => String(entry.scope || "") === scope);
-    if (last?.hash !== hash) return entries;
-    if (last.count > 1 && last.previous && last.previous !== result) last.count = 1;
+    if (last?.hash !== hash || !near(last.place, screen?.at)) return entries;
+    if (last.count > 1 && last.previous && last.previous !== settled) last.count = 1;
     last.result = result;
+    if (blind) last.blind = true;
+    else delete last.blind;
+    last.settled = settled;
     return entries;
   });
 }
@@ -333,13 +347,24 @@ export function loopScope(payload = {}) {
   return body.agent_id ? `${scope}\n${body.agent_id}` : scope;
 }
 
+const sameCall = (a, b) => a.hash === b.hash && near(a.place, b.place);
+
+// Two calls that take turns, each with the same result every time. Returns how often this one would now have run, or 0.
+function takingTurns(entries, call, threshold) {
+  const rounds = Math.max(3, threshold, entries.slice(-2).every((entry) => entry.blind) ? BLIND_REPEATS : 0);
+  const past = entries.slice(-2 * (rounds - 1));
+  if (past.length < 2 * (rounds - 1) || !sameCall(past.at(-2), call) || sameCall(past.at(-1), call)) return 0;
+  return past.every((entry, i) => entry.settled && (i < 2 || (sameCall(entry, past[i - 2]) && entry.settled === past[i - 2].settled))) ? rounds : 0;
+}
+
 export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.now(), scope = "") {
   ensureHome();
   const file = hookHomeFile("hook-loops.json");
   return withHookLock(hookHomeFile("hook-loops.json.lock"), () => {
     const parsed = readTracking(file);
     const entries = (Array.isArray(parsed.entries) ? parsed.entries : []).filter((entry) => now - Number(entry.at || 0) <= LOOP_TTL_MS);
-    const hash = loopHash(toolName, toolInput);
+    const screen = screenAction(toolName, toolInput);
+    const call = { hash: loopHash(toolName, screen?.input ?? toolInput), ...(screen?.at ? { place: screen.at } : {}) };
     const threshold = settings.loopThreshold ?? 3;
     if (!threshold || allowlisted(toolName, settings.loopAllowlist)) {
       atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
@@ -348,10 +373,14 @@ export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.no
     // Streaks belong to one session, so another session's calls neither extend nor reset them.
     const last = entries.findLast((entry) => String(entry.scope || "") === scope);
     let count = 1;
-    if (last && last.hash === hash) count = Number(last.count || 0) + 1;
-    entries.push({ hash, count, at: now, scope, ...(count > 1 && last.result ? { previous: last.result } : {}) });
+    if (last && sameCall(last, call)) count = Number(last.count || 0) + 1;
+    const turns = takingTurns(entries.filter((entry) => String(entry.scope || "") === scope), call, threshold);
+    // Without a sign of what an action did, a few repeats are ordinary work, such as scrolling.
+    const limit = screen && (count === 1 || last.blind || !last.result) ? Math.max(BLIND_REPEATS, threshold) : threshold;
+    entries.push({ ...call, count, at: now, scope, ...(count > 1 && last.settled ? { previous: last.settled } : {}) });
     atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
-    return { blocked: count >= threshold, count };
+    if (count < limit && turns) return { blocked: true, count: turns, turns: true };
+    return { blocked: count >= limit, count };
   });
 }
 
@@ -361,9 +390,26 @@ function meaningful(rawChars, savedChars, redacted) {
   return rawChars > 0 && savedChars / rawChars >= 0.05;
 }
 
+// A web page as a browser tool gives it. Cutting out its middle would hide the button the agent is looking for, so a page
+// loses clutter instead, and a long one its long texts too. HTML loses its scripts and styles, and can still be cut.
+function optimizePage(text, toolName, config, blobDir) {
+  if (!BROWSER_TOOL.test(toolName)) return null;
+  const clean = redactSecrets(text);
+  const filtered = filterDomText(clean);
+  if (!SNAPSHOT_TEXT.test(clean) && filtered === clean) return null;
+  const max = config.settings?.singleToolMaxChars ?? 12000;
+  const outline = max > 0 && filtered.length > max ? outlinePage(clean) : null;
+  const short = outline && outline.length < filtered.length * 0.9
+    ? `${outline}\n[StingyRoute left out empty levels and the ends of long texts. Every button, link and field is here. Full page: blob:${writeBlob(clean, blobDir)}; use read_blob to inspect]`
+    : filtered;
+  return { text: short, whole: SNAPSHOT_TEXT.test(clean), redacted: clean !== text };
+}
+
 function optimizeString(text, toolName, config, command = "") {
   const blobDir = config.runtime?.blobSpilloverDir || path.join(stingyHome(), "blobs");
-  const filtered = config.settings?.cliFilters === false ? null : filterCliOutput(text, { toolName, command });
+  const page = optimizePage(text, toolName, config, blobDir);
+  if (page?.whole) return { text: page.text, redacted: page.redacted, rawChars: text.length, savedChars: Math.max(0, text.length - page.text.length) };
+  const filtered = page ? { text: page.text, lossy: true } : config.settings?.cliFilters === false ? null : filterCliOutput(text, { toolName, command });
   let input = filtered ? filtered.text : text;
   if (filtered?.lossy) input += `\n[StingyRoute compacted this output; full raw output saved: blob:${writeBlob(redactSecrets(text), blobDir)}]`;
   const optimized = optimizeText(input, {
@@ -618,6 +664,30 @@ function slimValue(value, toolName, config, stats, command = "") {
   return next;
 }
 
+// A screenshot that is the same as the one before it. The words around it stay.
+function sameScreen(payload, config) {
+  const raw = payload.tool_response;
+  if (config.settings?.rereadReferences === false || !BROWSER_TOOL.test(payload.tool_name || "") || !Array.isArray(raw)) return null;
+  const images = raw.filter((part) => part?.type === "image");
+  const target = screenTarget(payload, images);
+  if (!target) return null;
+  let same;
+  try {
+    same = updateRereads((entries) => observeRead(entries, target));
+  } catch {
+    return null;
+  }
+  if (!same) return null;
+  const note = { type: "text", text: "[StingyRoute: the screen is exactly the same as in your previous screenshot, so nothing visible has changed. Take another screenshot to see it in full.]" };
+  let noted = false;
+  return raw.flatMap((part) => {
+    if (part?.type !== "image") return [part];
+    if (noted) return [];
+    noted = true;
+    return [note];
+  });
+}
+
 function claudeOutput(payload, config) {
   const toolName = payload.tool_name || payload.toolName || "";
   const raw = payload.tool_response ?? payload.tool_output;
@@ -627,7 +697,9 @@ function claudeOutput(payload, config) {
   // File contents stay exact. A placeholder in place of a key could be written back over the real one.
   if (/^(Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit)$/.test(toolName)) return {};
   const stats = { rawChars: 0, savedChars: 0, redacted: false };
-  const cleaned = slimValue(raw, toolName, config, stats, commandOf(payload.tool_input));
+  const unchanged = sameScreen(payload, config);
+  const cleaned = slimValue(unchanged || raw, toolName, config, stats, commandOf(payload.tool_input));
+  if (unchanged) return { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: cleaned }, _stats: stats };
   // Claude Code already saved this output to a file and sends only a short preview, so trimming saves nothing.
   if (raw.persistedOutputPath) stats.savedChars = 0;
   if (!meaningful(stats.rawChars, stats.savedChars, stats.redacted)) return {};
@@ -943,13 +1015,16 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
       if (problem) return { stdout: { ...(popup || allowed), systemMessage: problem }, exitCode: 0 };
       return { stdout: refused || held ? denyPayload(target, refused || held) : popup || allowed, exitCode: 0 };
     }
-    const denied = denyPayload(target, loopReason(loop.count));
+    const denied = denyPayload(target, loopReason(loop));
     if (target === "gemini-cli") return denied;
     return { stdout: denied, exitCode: 0 };
   }
   if (event === "session-start" && target === "codex") return config.settings?.explainFirst === true && canAsk(payload) ? startCodex(payload) : { stdout: {}, exitCode: 0 };
   if (event === "tool-failed") {
-    if (target === "claude") noteChecked(payload, true);
+    if (target === "claude") {
+      noteLoopResult(payload);
+      noteChecked(payload, true);
+    }
     return { stdout: {}, exitCode: 0 };
   }
   if (event === "subagent-stop") {

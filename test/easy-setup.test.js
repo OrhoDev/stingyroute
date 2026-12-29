@@ -104,7 +104,7 @@ describe("easy setup", () => {
     add("codex", "node");
     const extra = { CLAUDE_CONFIG_DIR: path.join(dir, "none") };
     assert.equal(await setup((question) => !/desktop app/.test(question), extra), true);
-    assert.ok(asked.some((question) => /Should Codex tell you/.test(question)));
+    assert.ok(asked.some((question) => /Codex tells you in plain words/.test(question)));
     const before = codexAdds().length;
     fs.mkdirSync(env.CODEX_HOME);
     fs.writeFileSync(path.join(env.CODEX_HOME, "hooks.json"), '{"hooks":{"PreToolUse":[{"hooks":[{"command":"stingyroute hook --target codex pre-tool"}]}]}}');
@@ -201,7 +201,7 @@ describe("easy setup", () => {
     const yes = run("setup", "--yes");
     assert.equal(yes.status, 0, yes.stderr);
     assert.equal(changes().length, 1);
-    assert.match(yes.stdout, /Optional:[^\n]*explain on/, "a coding agent leaves this choice to the user");
+    assert.match(yes.stdout, /Recommended, ask the user first:[^\n]*explain on/, "a coding agent leaves this choice to the user");
     assert.equal(fs.existsSync(path.join(env.STINGYROUTE_HOME, "providers.json")), false);
     assert.match(run().stdout, /Usage/, "without a terminal, no command still prints the help");
   });

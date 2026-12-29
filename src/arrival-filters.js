@@ -5,6 +5,7 @@
 // later resend of the same output gets the identical replacement. An older result that has no record was already
 // forwarded in full, so it is never touched.
 import fs from "node:fs";
+import { SNAPSHOT_TEXT } from "./dom-filter.js";
 import path from "node:path";
 import crypto from "node:crypto";
 import { carriesSafeguards, guardedReason } from "./auto-mode.js";
@@ -243,7 +244,6 @@ const ALREADY_FILTERED = /\[truncated(?:\]|; blob:|; full raw output saved:| old
 
 // Browser snapshots are left whole. Every ref is a target for the next action ([ref=e2] in Playwright, [ref_2] from
 // Anthropic read_page), and a Playwright diff section only reads correctly with all of its lines.
-const SNAPSHOT_TEXT = /\[ref(?:=[A-Za-z0-9]+|_\d+)\]|["']ref["']?\s*:\s*["'](?:ref_\d+|[a-z]*\d*e\d+)["']|Snapshot changes since r\d+|^\s*#{0,6}\s*Snapshot r\d+|^### Snapshot\b/m;
 
 const blobIdOf = (text) => crypto.createHash("sha256").update(text).digest("hex").slice(0, 16);
 
