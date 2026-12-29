@@ -108,6 +108,36 @@ describe("two calls that take turns", () => {
     fs.rmSync(path.join(home, "hook-loops.json"));
     assert.equal(run(turns(12, (i) => [i % 2 ? "npm test" : "npm run build"])), -1);
   });
+  // One screen action, and what the tool answers.
+  const act = (tool, input, answer) => {
+    const about = { tool_name: tool, tool_input: input };
+    if (send("pre-tool", about).hookSpecificOutput?.permissionDecision === "deny") return "stopped";
+    send("post-tool", { ...about, tool_response: answer });
+    return "";
+  };
+  const runScreen = (steps) => { fs.rmSync(path.join(home, "hook-loops.json"), { force: true }); return steps.findIndex((step) => act(...step)); };
+  const say = (text) => [{ type: "text", text }];
+  const show = (id) => [{ type: "image", source: { type: "base64", media_type: "image/png", data: `${id}` } }];
+  it("judges a screen action by the screen, and not by an answer that says nothing", () => {
+    const pages = (i) => say(`### Page\n${"- button Next\n".repeat(30)}${i}`);
+    // Playwright answers a click with the page itself.
+    assert.equal(runScreen(turns(12, () => ["mcp__playwright__browser_click", { ref: "e4" }, pages(1)])), 2);
+    assert.equal(runScreen(turns(12, (i) => ["mcp__playwright__browser_click", { ref: "e4" }, pages(i)])), -1);
+    assert.equal(runScreen(turns(12, () => ["mcp__playwright__browser_press_key", { key: "Tab" }, say("Pressed")])), -1);
+    assert.equal(runScreen(turns(12, (i) => ["mcp__computer-use__key", { text: i % 2 ? "space" : "Tab" }, say("ok")])), -1, "Tab and Space through checkboxes");
+    assert.equal(runScreen(turns(40, () => ["mcp__computer-use__left_click", { coordinate: [5, 5] }, say("ok")])), 14, "never looking does not go on for ever");
+    assert.notEqual(runScreen(turns(60, (i) => ["mcp__computer-use__key", { text: i % 2 ? "space" : "Tab" }, say("ok")])), -1);
+  });
+  it("does not take clicks on different things for the same click", () => {
+    const at = (x, y) => ["mcp__computer-use__left_click", { coordinate: [x, y] }, say("ok")];
+    const look = ["mcp__computer-use__screenshot", {}, show(1)];
+    assert.equal(runScreen(turns(12, (i) => (i % 2 ? look : at(100, 100 + i * 20)))), -1);
+    assert.equal(runScreen(turns(12, (i) => (i % 2 ? look : at(100, 100 + i)))), 4);
+  });
+  it("still stops the same look at the same page, and other tools, at the third time", () => {
+    assert.equal(runScreen(turns(5, () => ["mcp__playwright__browser_snapshot", {}, say("empty")])), 2);
+    assert.equal(runScreen(turns(5, () => ["Read", { file_path: "/a", action: "click" }, say("x")])), 2);
+  });
   it("counts each session on its own", () => {
     assert.equal(run(turns(8, (i) => [i % 2 ? "npm test" : "npm run build", "same", { session: i % 4 < 2 ? "a" : "b" }])), -1);
   });

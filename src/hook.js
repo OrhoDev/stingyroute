@@ -16,6 +16,7 @@ import { exposedSecret, forAgent, forUser, isEnvFile, secretIn } from "./secret-
 import { changedBy, noteNow, nowCards } from "./now.js";
 import { changedSince, copyBefore, hasCopy } from "./undo.js";
 import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, askingNote, beforeCall, canAsk, canChange, holdBack, isUsers, patchFiles, refOf, shellWrites } from "./explain-first.js";
+import { BLIND_REPEATS, near, screenAction, showsScreen } from "./screen-actions.js";
 import { updateNotice } from "./update-check.js";
 import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
 
@@ -295,16 +296,22 @@ function isWaiting(name, input) {
 function noteLoopResult(payload) {
   const call = identifyHookCall("claude", payload);
   if (!call) return;
-  const hash = loopHash(call.name, call.input);
-  const text = JSON.stringify(payload.tool_response ?? payload.tool_output ?? payload.error ?? null);
+  const screen = screenAction(call.name, call.input);
+  const hash = loopHash(call.name, screen?.input ?? call.input);
+  const answer = payload.tool_response ?? payload.tool_output ?? payload.error ?? null;
+  // "Clicked at 512, 300" says nothing about the screen, so every such answer counts as the same.
+  const blind = Boolean(screen) && !showsScreen(answer);
+  const text = blind ? "" : JSON.stringify(answer);
   const short = (value) => crypto.createHash("sha256").update(value).digest("hex").slice(0, 16);
   const result = short(text);
   const scope = loopScope(payload);
   updateStore("hook-loops.json", (entries) => {
     const last = entries.findLast((entry) => String(entry.scope || "") === scope);
-    if (last?.hash !== hash) return entries;
+    if (last?.hash !== hash || !near(last.place, screen?.at)) return entries;
     if (last.count > 1 && last.previous && last.previous !== result) last.count = 1;
     last.result = result;
+    if (blind) last.blind = true;
+    else delete last.blind;
     // How long a run took says nothing about progress.
     last.settled = short(text.replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|sec|seconds?|m|min|minutes?)\b/g, ""));
     return entries;
@@ -338,12 +345,14 @@ export function loopScope(payload = {}) {
   return body.agent_id ? `${scope}\n${body.agent_id}` : scope;
 }
 
+const sameCall = (a, b) => a.hash === b.hash && near(a.place, b.place);
+
 // Two calls that take turns, each with the same result every time. Returns how often this one would now have run, or 0.
-function takingTurns(entries, hash, threshold) {
-  const rounds = Math.max(3, threshold);
+function takingTurns(entries, call, threshold) {
+  const rounds = Math.max(3, threshold, entries.slice(-2).every((entry) => entry.blind) ? BLIND_REPEATS : 0);
   const past = entries.slice(-2 * (rounds - 1));
-  if (past.length < 2 * (rounds - 1) || past[0].hash !== hash || past[1].hash === hash) return 0;
-  return past.every((entry, i) => entry.settled && entry.hash === past[i % 2].hash && entry.settled === past[i % 2].settled) ? rounds : 0;
+  if (past.length < 2 * (rounds - 1) || !sameCall(past.at(-2), call) || sameCall(past.at(-1), call)) return 0;
+  return past.every((entry, i) => entry.settled && (i < 2 || (sameCall(entry, past[i - 2]) && entry.settled === past[i - 2].settled))) ? rounds : 0;
 }
 
 export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.now(), scope = "") {
@@ -352,7 +361,8 @@ export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.no
   return withHookLock(hookHomeFile("hook-loops.json.lock"), () => {
     const parsed = readTracking(file);
     const entries = (Array.isArray(parsed.entries) ? parsed.entries : []).filter((entry) => now - Number(entry.at || 0) <= LOOP_TTL_MS);
-    const hash = loopHash(toolName, toolInput);
+    const screen = screenAction(toolName, toolInput);
+    const call = { hash: loopHash(toolName, screen?.input ?? toolInput), ...(screen?.at ? { place: screen.at } : {}) };
     const threshold = settings.loopThreshold ?? 3;
     if (!threshold || allowlisted(toolName, settings.loopAllowlist)) {
       atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
@@ -361,12 +371,14 @@ export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.no
     // Streaks belong to one session, so another session's calls neither extend nor reset them.
     const last = entries.findLast((entry) => String(entry.scope || "") === scope);
     let count = 1;
-    if (last && last.hash === hash) count = Number(last.count || 0) + 1;
-    const turns = takingTurns(entries.filter((entry) => String(entry.scope || "") === scope), hash, threshold);
-    entries.push({ hash, count, at: now, scope, ...(count > 1 && last.result ? { previous: last.result } : {}) });
+    if (last && sameCall(last, call)) count = Number(last.count || 0) + 1;
+    const turns = takingTurns(entries.filter((entry) => String(entry.scope || "") === scope), call, threshold);
+    // Without a sign of what an action did, a few repeats are ordinary work, such as scrolling.
+    const limit = screen && (count === 1 || last.blind || !last.result) ? Math.max(BLIND_REPEATS, threshold) : threshold;
+    entries.push({ ...call, count, at: now, scope, ...(count > 1 && last.result ? { previous: last.result } : {}) });
     atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
-    if (count < threshold && turns) return { blocked: true, count: turns, turns: true };
-    return { blocked: count >= threshold, count };
+    if (count < limit && turns) return { blocked: true, count: turns, turns: true };
+    return { blocked: count >= limit, count };
   });
 }
 

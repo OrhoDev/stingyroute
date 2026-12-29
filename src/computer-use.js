@@ -17,6 +17,7 @@ import { imageCacheKey, imageSourceFromPart, isInlineImageSource, sha256Hex } fr
 import { compactionMarker } from "./loop-guard.js";
 import { sliceText } from "./prefix-diet.js";
 import { redactSecrets } from "./redact.js";
+import { BROWSER_TOOL } from "./screen-actions.js";
 
 export const LANE_MAX = 500;
 const PRUNED_MAX = 1000;
@@ -26,7 +27,6 @@ const NO_READ_BLOB_MAX_CHARS = 48000;
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
 
-const BROWSER_TOOL = /(?:^|__|\.)computer(?:_use)?$|computer[_-]use|browser|screenshot|playwright|puppeteer|chrome|devtools/i;
 const RESULT_ITEMS = new Set(["function_call_output", "custom_tool_call_output", "computer_call_output"]);
 const CALL_ITEMS = new Set(["function_call", "custom_tool_call", "computer_call"]);
 // OpenAI's code-execution computer use harness. Only their images count, their text is never filtered.

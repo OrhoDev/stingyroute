@@ -40,20 +40,21 @@ It also asks before things that are hard to take back, such as deleting a folder
 
 **Undo it if it's wrong.** Say "undo that", or run `npx stingyroute undo`. Your files go back to how they were before the request, including files that a command deleted. It covers the files in your project. It can't bring back an online database or unsend an email.
 
-It also stops agents that repeat themselves, keeps many kinds of secret keys out of your code, and shortens very long output.
+It also stops agents that repeat themselves, including browser and desktop agents that are stuck on the same screen. It keeps many kinds of secret keys out of your code, and shortens very long output.
 
 ## Does it work?
 
-We staged 41 accidents and 14 harmless actions, and publish the misses too:
+We staged 45 accidents and 19 harmless actions, and publish the misses too:
 
 | | Result |
 |---|---|
 | Damaged or deleted files put back | 15 of 17 |
 | Risky online commands: asked first | 12 of 14 |
 | Loops stopped | 3 of 4 |
+| Stuck browser or desktop agents stopped | 3 of 4 |
 | Secret keys kept out of code | 2 of 3 |
 | Spending limits held | 3 of 3 |
-| Harmless actions interrupted | 0 of 14 |
+| Harmless actions interrupted | 0 of 19 |
 
 This is a simulation that we wrote ourselves, not a promise. See [every accident, what got through and how it was measured](docs/accidents.html), or run it with `npm run accidents` in a copy of this repository.
 
