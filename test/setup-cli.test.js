@@ -7,7 +7,7 @@ import { spawn, spawnSync } from "node:child_process";
 import net from "node:net";
 import { fileURLToPath } from "node:url";
 import { PROVIDER_KEY_NAMES, loadConfig } from "../src/config.js";
-import { codexUsesChatgpt, hasManualHooks, nodeCommand, setupClaude } from "../src/setup-cli.js";
+import { codexNode, codexUsesChatgpt, hasManualHooks, nodeCommand, setupClaude } from "../src/setup-cli.js";
 import { handleHookEvent } from "../src/hook.js";
 import { optimizeNativeAnthropicTrailing } from "../src/optimizer.js";
 import { offerSubscription } from "../src/wrapper.js";
@@ -235,7 +235,7 @@ describe("Claude Code plugin files", () => {
 
   it("runs hooks that trim real output", () => {
     const { hooks } = JSON.parse(read("hooks", "hooks.json"));
-    assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "PreCompact", "PreToolUse", "SessionStart", "Stop", "SubagentStop"]);
+    assert.deepEqual(Object.keys(hooks).sort(), ["Notification", "PostToolUse", "PostToolUseFailure", "PreCompact", "PreToolUse", "SessionEnd", "SessionStart", "Stop", "SubagentStop", "UserPromptSubmit"]);
     const { command, args } = hooks.PostToolUse[0].hooks[0];
     assert.equal(command, "node");
     const input = JSON.stringify({
@@ -324,5 +324,14 @@ describe("agent setup prompt", () => {
     const guide = read("docs", "install.txt");
     for (const text of ["node --version", "setup claude", "setup codex", "stingyroute connect"]) assert.ok(guide.includes(text), text);
     assert.ok(guide.indexOf("setup claude") < guide.indexOf("claude-sub"));
+  });
+});
+
+describe("the command for Codex hooks", () => {
+  it("reads the same in PowerShell, cmd and sh, also with spaces", () => {
+    assert.equal(codexNode("C:\\nodejs\\node.exe", "win32"), "C:\\nodejs\\node.exe");
+    assert.equal(codexNode("C:\\Program Files\\node.exe", "win32"), 'cmd /d /c call "C:\\Program Files\\node.exe"');
+    assert.equal(codexNode("/Users/a b/node", "darwin"), '"/Users/a b/node"');
+    assert.equal(codexNode("C:\\a & b\\node.exe", "win32"), "node");
   });
 });

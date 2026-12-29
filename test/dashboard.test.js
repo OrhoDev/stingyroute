@@ -44,7 +44,7 @@ function boot() {
     querySelectorAll: () => [],
   };
   const pending = () => new Promise(() => {});
-  const render = new Function("document", "fetch", "setInterval", "localStorage", "prompt", "navigator", script + "\nreturn render;")(
+  const render = new Function("document", "fetch", "setInterval", "localStorage", "prompt", "navigator", script + "\nrender.now = renderNow;\nreturn render;")(
     document, pending, () => 0, { getItem: () => null }, () => null, {},
   );
   const $ = (id) => {
@@ -90,6 +90,15 @@ describe("dashboard rendering", () => {
     assert.equal($("bustFold").open, true);
     render({ cacheBusts: [] });
     assert.equal($("bustFold").open, false);
+  });
+
+  it("shows a card for each agent, and names from a project only as text", () => {
+    const { render, $ } = boot();
+    render.now([]);
+    assert.match($("nowCards").textContent, /No agents seen lately/);
+    render.now([{ text: { title: "<img src=x> · Claude", status: "NEEDS YOU", tone: "bad", lines: [["Changed", "1 file: a.js"]] } }]);
+    assert.equal($("nowCards").textContent, "<img src=x> · ClaudeNEEDS YOUChanged: 1 file: a.js");
+    assert.equal($("nowCards").children[0].className, "now-card bad");
   });
 
   it("summarizes the prefix tax and counts sessions, not agent rows", () => {

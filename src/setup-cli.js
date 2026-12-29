@@ -137,3 +137,70 @@ export function codexUsesChatgpt(binary, env = process.env) {
     return false;
   }
 }
+
+const codexHome = (env) => env.CODEX_HOME || path.join(os.homedir(), ".codex");
+const VERSION = () => JSON.parse(fs.readFileSync(path.join(ROOT, "package.json"), "utf8")).version;
+const CODEX_FILES = ["src", "package.json", "providers.json.example", "LICENSE"];
+const CODEX_EVENTS = { SessionStart: "session-start", UserPromptSubmit: "prompt", PreToolUse: "pre-tool", PermissionRequest: "asking", Stop: "stop", SessionEnd: "session-end" };
+
+// True when StingyRoute's hooks were added to Codex by hand. With the plugin as well, every hook would run twice.
+export function hasManualCodexHooks(env = process.env) {
+  return ["hooks.json", "config.toml"].some((name) => {
+    try {
+      return /stingyroute[^\n]*hook[^\n]*--target[^\n]*codex/i.test(fs.readFileSync(path.join(codexHome(env), name), "utf8"));
+    } catch {
+      return false;
+    }
+  });
+}
+
+// Codex runs hooks in PowerShell, cmd or sh, and this has to read the same in all of them. PowerShell takes a quoted path
+// at the start for plain text, so a path with spaces goes through cmd.
+export function codexNode(file, platform = process.platform) {
+  if (/^[\w:\\/.-]+$/.test(file)) return file;
+  if (/["$`%&^!\n]/.test(file)) return "node";
+  return platform === "win32" ? `cmd /d /c call "${file}"` : `"${file}"`;
+}
+
+// A folder that Codex can install from, with the plugin inside.
+export function writeCodexPlugin(env = process.env) {
+  const found = nodeCommand(env);
+  const node = codexNode(found);
+  if (node === "node" && !findBinary("node", env)) throw new Error("Codex could not find Node.js. Install it from https://nodejs.org, then run this again.");
+  ensureHome();
+  const market = path.join(stingyHome(), "codex-plugin");
+  const plugin = path.join(market, "plugin");
+  fs.rmSync(plugin, { recursive: true, force: true });
+  for (const name of CODEX_FILES) fs.cpSync(path.join(ROOT, name), path.join(plugin, name), { recursive: true });
+  const write = (file, data) => {
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(data, null, 2) + "\n");
+  };
+  const { name, version, author, homepage, license } = JSON.parse(fs.readFileSync(path.join(ROOT, ".claude-plugin", "plugin.json"), "utf8"));
+  write(path.join(market, ".agents", "plugins", "marketplace.json"), { name: "stingyroute", plugins: [{ name, source: { source: "local", path: "./plugin" }, policy: { installation: "AVAILABLE", authentication: "ON_INSTALL" }, category: "Productivity" }] });
+  write(path.join(plugin, ".codex-plugin", "plugin.json"), { name, version, description: "Asks before Codex changes files, in plain words, and stops repeated tool calls.", author, homepage, license, hooks: "./hooks/hooks.json", mcpServers: "./.mcp.json" });
+  // Codex does not pass its whole environment on to MCP servers.
+  write(path.join(plugin, ".mcp.json"), { mcpServers: { stingyroute: { command: found, args: ["./src/codex-mcp.js"], cwd: ".", ...(env.STINGYROUTE_HOME ? { env: { STINGYROUTE_HOME: stingyHome() } } : {}) } } });
+  write(path.join(plugin, "hooks", "hooks.json"), { hooks: Object.fromEntries(Object.entries(CODEX_EVENTS).map(([event, arg]) => [event, [{ hooks: [{ type: "command", command: `${node} "\${PLUGIN_ROOT}/src/codex-entry.js" ${arg}`, timeout: event === "SessionEnd" ? 3 : 30 }] }]])) });
+  return market;
+}
+
+// "current", "old" or "none", from Codex's own list.
+export function codexPluginState(binary, env = process.env) {
+  try {
+    const { stdout } = runTool(binary, ["plugin", "list", "--json"], env, { cwd: os.homedir(), stdio: ["ignore", "pipe", "ignore"], timeout: 20_000 });
+    const data = JSON.parse(stdout);
+    const plugin = (Array.isArray(data) ? data : data.installed || data.plugins || []).find((item) => (item.pluginId || item.id) === PLUGIN_ID && item.installed !== false && item.enabled !== false);
+    return !plugin ? "none" : plugin.version === VERSION() ? "current" : "old";
+  } catch {
+    return "none";
+  }
+}
+
+// Installs the plugin through Codex itself, or updates it. Codex keeps its own login and connection.
+export function setupCodex(binary, env = process.env) {
+  for (const args of [["plugin", "marketplace", "add", writeCodexPlugin(env)], ["plugin", "add", PLUGIN_ID]]) {
+    const result = runTool(binary, args, env, { cwd: os.homedir(), stdio: ["ignore", "pipe", "pipe"], timeout: 60_000 });
+    if (result.error || result.status !== 0) throw new Error(`"codex ${args.join(" ")}" failed: ${(result.error?.message || result.stderr || result.stdout || "").trim().split("\n").at(-1)}. Update Codex with "codex update", then run this again.`);
+  }
+}

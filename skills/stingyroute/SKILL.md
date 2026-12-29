@@ -23,7 +23,8 @@ ls ~/.stingyroute/providers.json            # already configured?
 First ask which the user has, then:
 
 - Claude subscription in Claude Code: `npx -y stingyroute setup claude`, then restart Claude Code. If this skill came from the stingyroute plugin, that is already done. No proxy, no `ANTHROPIC_BASE_URL`.
-- ChatGPT plan in Codex: `npx -y stingyroute setup codex`, then the user runs `npx stingyroute codex`.
+- Codex, also on a ChatGPT plan: `npx -y stingyroute setup --yes` adds a Codex plugin. The user starts `codex` as usual and trusts the hooks once with `/hooks`; never do that for them.
+- API keys without starting the proxy by hand: `npx -y stingyroute background on`. Ask first, because it adds a startup item and saves provider keys from the environment in `~/.stingyroute/.env`.
 - API keys: section 2.
 
 ## 2. Install and configure with the user's API keys

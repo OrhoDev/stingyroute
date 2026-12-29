@@ -396,7 +396,7 @@ function record(config, turn, reported) {
   meter.observeUsage(reported);
   noteClientRequest(headers, body);
   const sizes = { model: redactLogText(provider.model), inputTokens: Math.max(0, prompt - cached), cacheReadTokens: cached, cacheWriteTokens: 0, outputTokens: completion };
-  recordFleetTurn(fleet, sizes);
+  recordFleetTurn(fleet, { ...sizes, costUsd });
   recordOutput(state, fleet, { ...sizes, isFree: Boolean(provider.isFree), meter }, config);
   const shadow = shadowFor({ runtime: config.runtime, providers: config.providers, model: requestedModel, rawTokens: prompt + stripped, promptTokens: prompt, cacheReadTokens: cached, outputTokens: completion });
   recordCompletion(state, {

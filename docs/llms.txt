@@ -10,7 +10,8 @@
 ## Quick start (subscriptions)
 
 - Claude subscription: `npx stingyroute setup claude` adds a Claude Code plugin that trims tool output and stops repeated tool calls. Claude Code keeps its own login and talks straight to Anthropic. No proxy is involved.
-- ChatGPT plan: `npx stingyroute setup codex`, then `npx stingyroute codex` runs Codex through the local proxy with the user's own ChatGPT login.
+- Codex, also on a ChatGPT plan: `npx stingyroute` adds a Codex plugin. The user then starts `codex` as usual and trusts the hooks once with `/hooks`. Only for the dashboard and prompt cache: `npx stingyroute setup codex`, then `npx stingyroute codex` runs Codex through the local proxy.
+- API keys: `npx stingyroute background on` keeps the proxy running and starts it with the computer. Ask the user first.
 
 Agents: follow the numbered steps in [install.txt](https://raw.githubusercontent.com/OrhoDev/stingyroute/main/docs/install.txt).
 

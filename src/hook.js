@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { spawnSync } from "node:child_process";
 import { stdin } from "node:process";
 import { fileURLToPath } from "node:url";
 import { DEFAULT_SETTINGS, atomicWriteJson, ensureHome, loadConfig, stingyHome } from "./config.js";
@@ -9,7 +10,12 @@ import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
 import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
 import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
-import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, beforeCall, canAsk } from "./explain-first.js";
+import { checkedMessage, noteCall, withChanged } from "./checked.js";
+import { findProgram } from "./find-binary.js";
+import { exposedSecret, forAgent, forUser, isEnvFile, secretIn } from "./secret-guard.js";
+import { changedBy, noteNow, nowCards } from "./now.js";
+import { changedSince, copyBefore, hasCopy } from "./undo.js";
+import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, askingNote, beforeCall, canAsk, canChange, holdBack, isUsers, patchFiles, refOf, shellWrites } from "./explain-first.js";
 import { updateNotice } from "./update-check.js";
 import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
 
@@ -479,7 +485,7 @@ function addNotes({ event, payload, config }, result) {
   const messages = [];
   if (config.problem && (event === "session-start" || event === "pre-tool") && problemDue()) messages.push(config.problem);
   if (event === "session-start") messages.push(updateNotice({ settings: config.settings, daily: true }), config.settings?.longChatWarning > 0 ? resumeNotice(payload) : "");
-  if (event === "stop") messages.push(longChatNotice(payload, config.settings));
+  if (event === "stop") messages.push(config.settings?.explainFirst === true ? checkedNotice(payload) : "", longChatNotice(payload, config.settings));
   const systemMessage = messages.filter(Boolean).join("\n");
   const starts = event === "session-start" && config.settings?.explainFirst === true && canAsk(payload);
   const note = starts ? SESSION_NOTE : event === "pre-tool" || event === "post-tool" ? takeEndedNote(payload) : "";
@@ -493,7 +499,10 @@ function addNotes({ event, payload, config }, result) {
 }
 
 export async function answerHook({ target, event, payload, config = loadHookConfig() }) {
+  // Before the answer, because that notes what was agreed to and which files it now covers.
+  if (event === "post-tool") trackNow({ target, event, payload });
   const result = await handleHookEventWithDigests({ target, event, payload, config });
+  if (event !== "post-tool") trackNow({ target, event, payload }, result.stdout);
   if (target !== "claude") return result;
   try {
     return addNotes({ event, payload, config }, result);
@@ -723,9 +732,168 @@ function explainPopup(payload, { name, input }) {
   return verdict && { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: verdict.decision, permissionDecisionReason: verdict.reason } };
 }
 
+const NOW_FILE = "hook-now.json";
+const entriesOf = (name) => {
+  const { entries } = readTracking(hookHomeFile(name));
+  return Array.isArray(entries) ? entries : [];
+};
+const NOW_EVENTS = new Set(["prompt", "asking", "pre-tool", "post-tool", "tool-failed", "stop", "notification", "session-end"]);
+
+// Keeps what "Right now" shows. It must never disturb the agent, so a failure here is only written to the log.
+function trackNow({ target, event, payload }, stdout) {
+  if ((target !== "claude" && target !== "codex") || !NOW_EVENTS.has(event)) return;
+  try {
+    const call = event === "pre-tool" || event === "post-tool" ? identifyHookCall(target, payload) : null;
+    const { session, prompt } = requestOf(payload);
+    const files = event === "post-tool" && call ? changedBy({ tool: call.name, input: call.input, response: payload.tool_response, cwd: payload.cwd }) : [];
+    const about = {
+      session, prompt, target, root: projectOf(payload), event, files, now: Date.now(),
+      tool: call?.name || "", type: String(payload.notification_type || ""), background: Boolean(payload.background_tasks?.length),
+      asks: stdout?.hookSpecificOutput?.permissionDecision === "ask",
+      agreed: files.length ? entriesOf(EXPLAIN_FILE).find((entry) => entry.session === session) || null : null,
+    };
+    // Most calls change nothing here, and then nothing is locked or written.
+    if (noteNow(entriesOf(NOW_FILE), about)) updateStore(NOW_FILE, (entries) => noteNow(entries, about) || entries);
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+  }
+}
+
+// Called by the plugin around its own question, which no hook sees.
+export function noteAsking({ session, cwd, prompt = "", why }) {
+  if (why) updateStore(NOW_FILE, (entries) => {
+    const old = entries.find((entry) => entry.session === session);
+    const noted = noteNow(entries, { session, prompt: old?.prompt || prompt, target: "claude", root: old?.root || cwd, event: "pre-tool", asks: true, now: Date.now() }) || entries;
+    return noted.map((entry) => (entry.session === session ? { ...entry, why } : entry));
+  });
+}
+
+export function readNow({ fleet = [], now = Date.now() } = {}) {
+  return nowCards({ entries: entriesOf(NOW_FILE), explained: entriesOf(EXPLAIN_FILE), checked: entriesOf(CHECKED_FILE), fleet, now, copied: (entry) => Boolean(entry.root) && hasCopy(entry.root, entry) });
+}
+
+const CHECKED_FILE = "hook-checked.json";
+const SECRETS_FILE = "hook-secrets.json";
+// Claude Code may move into a subfolder, so its own name for the project comes first.
+const projectOf = (payload) => process.env.CLAUDE_PROJECT_DIR || payload.cwd || "";
+const requestOf = (payload) => ({ session: loopSession(payload), prompt: String(payload.prompt_id || payload.turn_id || "") });
+
+// Saves the project before the first call of a request that could change it. Returns a message when that failed.
+function saveCopy(payload, tool) {
+  if (!canChange(tool) || !projectOf(payload)) return "";
+  try {
+    const { session, prompt } = requestOf(payload);
+    const entries = readTracking(hookHomeFile(EXPLAIN_FILE)).entries;
+    const agreed = (Array.isArray(entries) ? entries : []).find((entry) => entry.session === session && (entry.prompt === null || entry.prompt === prompt));
+    return copyBefore({ root: projectOf(payload), session, prompt, title: agreed?.title || "" });
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+    return "";
+  }
+}
+
+// The keys that this call would show to others, or null.
+function findExposed({ name, input }, cwd) {
+  const command = String(Array.isArray(input?.command) ? input.command.join("\n") : input?.command || "");
+  if (name === "apply_patch") {
+    // The added lines, file by file.
+    for (const part of command.split(/^(?=\*\*\* (?:Add|Update) File: )/m)) {
+      const [file] = patchFiles(part);
+      const found = file && isUsers(file, cwd) && exposedSecret(file, part.split("\n").filter((line) => line.startsWith("+")).map((line) => line.slice(1)).join("\n"));
+      if (found) return found;
+    }
+    return null;
+  }
+  const file = input?.file_path || input?.notebook_path;
+  if (typeof file === "string") {
+    const text = [input.content, input.new_string, input.new_source, ...(Array.isArray(input.edits) ? input.edits.map((edit) => edit?.new_string) : [])].filter((item) => typeof item === "string").join("\n");
+    return isUsers(file, cwd) ? exposedSecret(file, text) : null;
+  }
+  if (name !== "Bash" && name !== "PowerShell") return null;
+  if (/\bgit\s+add\b[^|;&\n]*\s(?:-A\b|--all\b|\.(?:\s|$|\/)|\S*\.env)/.test(command)) {
+    const git = findProgram("git");
+    for (const env of git && cwd ? fs.readdirSync(cwd).filter(isEnvFile) : []) {
+      const kind = secretIn(fs.readFileSync(path.join(cwd, env), "utf8"));
+      if (kind && spawnSync(git, ["check-ignore", "-q", "--", env], { cwd, timeout: 3000, windowsHide: true }).status === 1) return { kind, file: env, name: "", added: true };
+    }
+  }
+  const target = shellWrites(command, cwd) && />{1,2}\s*["']?([^\s"'|;&<>]+)/.exec(command)?.[1];
+  return target && isUsers(target, cwd) ? exposedSecret(target, command) : null;
+}
+
+// Claude is told how to do it better first. When it tries the same again, the user decides.
+function guardSecret(target, payload, call) {
+  try {
+    const found = findExposed(call, payload.cwd);
+    if (!found) return null;
+    const key = [loopSession(payload), found.file, found.kind, found.name].join("|");
+    let again = false;
+    updateStore(SECRETS_FILE, (entries) => {
+      again = entries.some((entry) => entry.key === key);
+      return [...entries.filter((entry) => entry.key !== key && Date.now() - entry.at < 86400000), { key, at: Date.now() }].slice(-100);
+    });
+    if (again && target === "claude" && canAsk(payload)) return { hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "ask", permissionDecisionReason: forUser(found, payload.cwd) } };
+    return denyPayload(target, found.added ? `StingyRoute: ${found.file} holds ${found.kind}, and git would save it with the code, where others may read it. Add ${found.file} to .gitignore first. If git already has it, run "git rm --cached ${found.file}", and tell the user to replace the key if the code was ever shared.` : forAgent(found, payload.cwd));
+  } catch (err) {
+    process.stderr.write(`${err.message}\n`);
+    return null;
+  }
+}
+
+function noteChecked(payload, failed) {
+  // A subagent works on the same files, so its changes and checks count as well.
+  const call = identifyHookCall("claude", payload);
+  if (!call) return;
+  const file = call.input?.file_path || call.input?.notebook_path;
+  if (typeof file === "string" && !isUsers(file, payload.cwd)) return;
+  const writes = call.name === "Bash" || call.name === "PowerShell" ? shellWrites(call.input?.command, payload.cwd) : false;
+  const note = (entries) => noteCall(entries, { ...requestOf(payload), tool: call.name, input: call.input, response: payload.tool_response, failed, writes, now: Date.now() });
+  const entries = entriesOf(CHECKED_FILE);
+  if (note(entries) !== entries) tryUpdate(CHECKED_FILE, note);
+}
+
+function checkedNotice(payload) {
+  // Work in the background is not over yet, and nobody reads this in a background run.
+  if (payload.agent_id || payload.background_tasks?.length || !canAsk(payload)) return "";
+  const saved = readTracking(hookHomeFile(CHECKED_FILE)).entries;
+  let entries = Array.isArray(saved) ? saved : [];
+  try {
+    if (projectOf(payload)) entries = withChanged(entries, requestOf(payload), changedSince(projectOf(payload), requestOf(payload)), projectOf(payload));
+  } catch {
+    // Too large to look through in time: what the calls named still counts.
+  }
+  const message = checkedMessage(entries, requestOf(payload));
+  return message && projectOf(payload) && hasCopy(projectOf(payload), requestOf(payload)) ? `${message} To go back, say: "Undo that."` : message;
+}
+
 // The user agreed in the plugin's own question, which does not know the id of the request.
 export function noteAgreed({ session, cwd, input }) {
   updateStore(EXPLAIN_FILE, (entries) => afterCall(entries, { session: String(session || ""), prompt: null, tool: EXPLAIN_TOOL, input, cwd, now: Date.now() }).entries);
+}
+
+// Codex: where the held back session of a ref works, or null.
+export function heldBack(ref) {
+  const entries = readTracking(hookHomeFile(EXPLAIN_FILE)).entries;
+  const entry = (Array.isArray(entries) ? entries : []).find((item) => refOf(item.session) === ref);
+  return entry ? { session: entry.session, cwd: entry.cwd } : null;
+}
+
+function holdCodex(payload, { name, input }) {
+  if (!canAsk(payload)) return "";
+  let reason = "";
+  tryUpdate(EXPLAIN_FILE, (entries) => {
+    const judged = holdBack(entries, { session: loopSession(payload), prompt: String(payload.turn_id || ""), tool: name, input, cwd: payload.cwd, now: Date.now() });
+    reason = judged.reason;
+    return judged.entries;
+  });
+  return reason;
+}
+
+// Codex learns the ref when the session starts, so that it can ask before its first change.
+function startCodex(payload) {
+  const session = loopSession(payload);
+  tryUpdate(EXPLAIN_FILE, (entries) => (entries.some((entry) => entry.session === session) ? entries : [...entries, { session, cwd: payload.cwd, files: [], refused: 0, at: Date.now() }].slice(-100)));
+  return { stdout: { hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: askingNote(session) } }, exitCode: 0 };
 }
 
 function noteExplained(payload) {
@@ -761,16 +929,28 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
     }
     const allowed = limited?.warn ? { hookSpecificOutput: { hookEventName: "PreToolUse", additionalContext: limited.warn } } : {};
     if (isWaiting(identified.name, identified.input)) return { stdout: allowed, exitCode: 0 };
-    const loop = recordHookLoop(identified.name, identified.input, config.settings || DEFAULT_SETTINGS, Date.now(), loopScope(payload));
+    const refused = target === "claude" ? denySubagentStart(payload, identified.name, config.settings) : "";
+    const explains = !refused && config.settings?.explainFirst === true;
+    const secret = explains && (target === "claude" || target === "codex") ? guardSecret(target, payload, identified) : null;
+    const popup = secret || (explains && target === "claude" ? explainPopup(payload, identified) : null);
+    const held = !secret && explains && target === "codex" ? holdCodex(payload, identified) : "";
+    // A change that was held back did not run, so it does not count against the same change after the user's yes.
+    const heldBackCall = held || popup?.hookSpecificOutput?.permissionDecision === "deny" || popup?.decision === "block";
+    const loop = recordHookLoop(heldBackCall ? `${identified.name} (held back)` : identified.name, identified.input, config.settings || DEFAULT_SETTINGS, Date.now(), loopScope(payload));
     if (persistMetrics) persistHookMetrics({ calls: 1, tokensSaved: 0 });
     if (!loop.blocked) {
-      const refused = target === "claude" ? denySubagentStart(payload, identified.name, config.settings) : "";
-      const popup = !refused && target === "claude" && config.settings?.explainFirst === true ? explainPopup(payload, identified) : null;
-      return { stdout: refused ? denyPayload(target, refused) : popup || allowed, exitCode: 0 };
+      const problem = explains && !refused && !heldBackCall && (target === "claude" || target === "codex") ? saveCopy(payload, identified.name) : "";
+      if (problem) return { stdout: { ...(popup || allowed), systemMessage: problem }, exitCode: 0 };
+      return { stdout: refused || held ? denyPayload(target, refused || held) : popup || allowed, exitCode: 0 };
     }
     const denied = denyPayload(target, loopReason(loop.count));
     if (target === "gemini-cli") return denied;
     return { stdout: denied, exitCode: 0 };
+  }
+  if (event === "session-start" && target === "codex") return config.settings?.explainFirst === true && canAsk(payload) ? startCodex(payload) : { stdout: {}, exitCode: 0 };
+  if (event === "tool-failed") {
+    if (target === "claude") noteChecked(payload, true);
+    return { stdout: {}, exitCode: 0 };
   }
   if (event === "subagent-stop") {
     if (payload?.agent_id && fs.existsSync(hookHomeFile(SUBAGENT_FILE))) updateStore(SUBAGENT_FILE, (entries) => finishSubagent(entries, loopScope(payload)));
@@ -790,6 +970,7 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
   if (target === "claude") {
     noteLoopResult(payload);
     result = claudeOutput(payload, config);
+    noteChecked(payload, false);
     const message = config.settings?.explainFirst === true ? noteExplained(payload) : "";
     if (message) result = { ...result, systemMessage: message };
   }
@@ -910,9 +1091,10 @@ export function printHookConfig(target) {
     },
     codex: {
       path: "~/.codex/hooks.json",
-      note: "Codex rejects updatedToolOutput. Use the PreToolUse loop breaker only, and trust the hook with /hooks.",
+      note: "Codex rejects updatedToolOutput. Use the PreToolUse loop breaker only, and trust the hook with /hooks. SessionStart is for \"stingyroute explain on\", which also needs the MCP server.",
       config: {
         hooks: {
+          SessionStart: [{ hooks: [{ type: "command", command: hookCliCommand(target, "session-start") }] }],
           PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: hookCliCommand(target, "pre-tool") }] }],
         },
       },

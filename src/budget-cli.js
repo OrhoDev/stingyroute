@@ -130,6 +130,14 @@ export async function runExplainCli(args) {
     : "Explain first is off.");
 }
 
+// The proxy adds spend and agents without hooks. Without it, the hooks' own notes are enough.
+export async function runNowCli(args) {
+  const config = loadConfig({ port: args.port, local: args.local });
+  const live = await running(config, "/api/now").catch(() => null);
+  const { printCards } = await import("./now.js");
+  printCards(Array.isArray(live?.cards) ? live.cards : (await import("./hook.js")).readNow());
+}
+
 export async function runBudgetCli(args) {
   const config = loadConfig({ port: args.port, local: args.local });
   if (args.testAlert) {

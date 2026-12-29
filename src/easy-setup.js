@@ -2,10 +2,10 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { codexSubEnabled } from "./passthrough-codex.js";
-import { detectProviderKeys, enableSubscriptionPassthrough, explainFirstChosen, loadConfig, resolveApiKey, setExplainFirst } from "./config.js";
+import { backgroundChosen, backgroundOn, noteBackgroundChoice, saveEnvKeys, turnBackgroundOn } from "./background.js";
+import { detectProviderKeys, explainFirstChosen, loadConfig, resolveApiKey, setExplainFirst } from "./config.js";
 import { findBinary, missingInWsl } from "./find-binary.js";
-import { SELF, codexUsesChatgpt, hasManualHooks, pluginState, setupClaude } from "./setup-cli.js";
+import { SELF, codexPluginState, hasManualCodexHooks, hasManualHooks, pluginState, setupClaude, setupCodex } from "./setup-cli.js";
 
 const INSTALL_CLAUDE = "https://code.claude.com/docs/en/setup";
 
@@ -25,20 +25,21 @@ async function claudePlan({ env, log, ask }) {
   return {};
 }
 
-function codexPlan(env, config) {
+function codexPlan(env) {
   const binary = findBinary("codex", env);
   if (!binary) return {};
-  if (!codexUsesChatgpt(binary, env)) return { found: "Codex, not signed in with ChatGPT" };
-  if (codexSubEnabled(config)) return { found: "Codex: already set up for your ChatGPT plan", ready: true, codex: true };
-  return { found: "Codex, signed in with ChatGPT", action: `Codex: let "${SELF} codex" use your ChatGPT plan. Requests go from this computer straight to OpenAI, whose terms apply`, codex: true };
+  if (hasManualCodexHooks(env)) return { found: "Codex: StingyRoute's hooks are already in its settings", ready: true };
+  const state = codexPluginState(binary, env);
+  if (state === "current") return { found: "Codex: already set up", ready: true, binary };
+  return { found: "Codex", binary, action: state === "old" ? "Codex: update the StingyRoute plugin" : "Codex: add the StingyRoute plugin. It stops repeated tool calls. Your login stays with Codex" };
 }
 
 // Resolves to true when something is set up at the end. Without `ask` and without `yes` it only shows the plan.
-export async function easySetup({ env = process.env, log = console.log, ask = null, yes = false } = {}) {
+export async function easySetup({ env = process.env, log = console.log, ask = null, yes = false, startup = {} } = {}) {
   log("Looking for Claude Code, Codex and API keys...");
   const claude = await claudePlan({ env, log, ask });
   const config = loadConfig();
-  const codex = codexPlan(env, config);
+  const codex = codexPlan(env);
   const keys = detectProviderKeys(env);
   const providers = config.runtime.zeroConfig ? [] : config.providers.filter((provider) => provider.enabled !== false && resolveApiKey(provider)).map((provider) => provider.id);
   for (const plan of [claude, codex]) if (plan.found) log(`  Found ${plan.found}`);
@@ -74,15 +75,34 @@ export async function easySetup({ env = process.env, log = console.log, ask = nu
     }
   };
   if (claude.action) restart = attempt(() => setupClaude({ env, log: () => {} }));
-  const codexReady = codex.ready || Boolean(codex.action && attempt(() => enableSubscriptionPassthrough("codex")));
+  const codexAdded = Boolean(codex.action && attempt(() => setupCodex(codex.binary, env)));
+  const codexReady = codex.ready || codexAdded;
   ready ||= restart || codexReady;
 
   // Asked once, and only where the plugin is there to do it. A coding agent running --yes does not decide this for the user.
   let explains = config.settings?.explainFirst === true;
-  const offer = (restart || claude.ready) && !explains && !explainFirstChosen();
+  const offer = (restart || claude.ready || codexReady) && !explains && !explainFirstChosen();
   if (offer && ask) {
-    const on = await ask("\nShould Claude tell you in plain words what it will change, and wait for your OK, before it changes files? [Y/n] ");
+    const on = await ask(`\nShould ${claude.found ? "Claude" : "Codex"} tell you in plain words what it will change, and wait for your OK, before it changes files? [Y/n] `);
     if (attempt(() => setExplainFirst(on))) explains = on;
+  }
+
+  // Only agents with API keys need the proxy, so nobody else is asked. An existing startup item is brought up to date.
+  let background = backgroundOn({ env, ...startup });
+  const proxied = keys.length || providers.length;
+  if (proxied && ask && !background && !backgroundChosen()) {
+    if (await ask("\nShould StingyRoute run in the background and start with your computer, so agents with API keys can always reach it? This keeps your API keys in its folder on this computer. [Y/n] ")) background = "new";
+    else attempt(() => noteBackgroundChoice(false));
+  }
+  if (background) {
+    try {
+      if (background === "new") saveEnvKeys(env);
+      await turnBackgroundOn({ port: config.runtime.port, env, ...startup });
+    } catch (err) {
+      failed = true;
+      background = false;
+      log(`\n${err.message}`);
+    }
   }
 
   if (ready) log(todo.length ? "\nDone. What to do now:" : "\nNothing to change. How to use it:");
@@ -90,10 +110,13 @@ export async function easySetup({ env = process.env, log = console.log, ask = nu
     log("  - Restart Claude Code, or quit and reopen the Claude desktop app. Then use Claude as usual.");
     log('  - To check it, ask Claude: "run echo same three times in a row". The third one should be blocked.');
   } else if (claude.ready) log(`  - Claude Code: use it as usual. See what was saved with: ${SELF} stats`);
-  if (explains && (restart || claude.ready)) log(`  - Claude asks you before it changes files. Turn that off with: ${SELF} explain off`);
-  else if (offer && !ask) log(`  - Optional: Claude can say in plain words what it will change, and wait for your OK. Turn that on with: ${SELF} explain on`);
-  if (codexReady) log(`  - Codex: start it with "${SELF} codex" instead of "codex".`);
-  if (keys.length || providers.length) log(`  - API keys: run "${SELF} start", then point your agent at http://127.0.0.1:8787`);
+  if (codexAdded) {
+    log('  - Codex: start it as usual. The first time, type "/hooks" and trust the StingyRoute hooks. Codex asks for that again after an update.');
+  } else if (codexReady) log("  - Codex: use it as usual.");
+  if (explains && (restart || claude.ready || codexReady)) log(`  - ${claude.found && codexReady ? "Claude and Codex ask" : claude.found ? "Claude asks" : "Codex asks"} you before changing files. Turn that off with: ${SELF} explain off`);
+  else if (offer && !ask) log(`  - Optional: ${claude.found ? "Claude" : "Codex"} can say in plain words what it will change, and wait for your OK. Turn that on with: ${SELF} explain on`);
+  if (background) log(`  - API keys: StingyRoute runs in the background. Point your agent at http://127.0.0.1:${config.runtime.port}. Turn that off with: ${SELF} background off`);
+  else if (proxied) log(`  - API keys: run "${SELF} start", then point your agent at http://127.0.0.1:${config.runtime.port}`);
   if (!ready && !failed && !claude.note) log(`\nNothing to set up yet. For agents on free providers or API keys, run: ${SELF} connect`);
   return ready && !failed;
 }

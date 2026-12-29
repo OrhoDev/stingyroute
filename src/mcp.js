@@ -11,7 +11,9 @@ import { writeBlob } from "./blobs.js";
 import { findProgram } from "./find-binary.js";
 import { BLOB_MODES, sliceBlob } from "./blob-slice.js";
 import { lookupCachedImage, storeCachedImage, sha256Hex } from "./image-cache.js";
-import { EXPLAIN_SCHEMA, EXPLAIN_TOOL } from "./explain-first.js";
+import crypto from "node:crypto";
+import { ANSWERS, ASKING_SCHEMA, EXPLAIN_SCHEMA, EXPLAIN_TOOL, UNDO_SCHEMA, UNDO_TOOL, askingText, canExplain } from "./explain-first.js";
+import { heldBack, noteAgreed } from "./hook.js";
 import { formatReport, planReport } from "./plan-report.js";
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif"]);
@@ -851,9 +853,65 @@ async function planUsage({ days = 7 } = {}) {
 // Only the Claude Code plugin has the hook that asks the user first. Elsewhere this tool would report a yes nobody gave.
 const asksFirst = (config) => config.settings?.explainFirst === true && process.env.STINGYROUTE_PLUGIN === "1";
 
+// Codex: the hook holds changes back, and this server asks the user itself.
+// Since revision 2026-07-28 an app says who it is in every request, before that once in "initialize".
+let greeted = null;
+function clientOf(message) {
+  const meta = message.params?._meta;
+  const name = (meta?.["io.modelcontextprotocol/clientInfo"] || greeted?.clientInfo)?.name;
+  const current = meta?.["io.modelcontextprotocol/clientCapabilities"];
+  const forms = (current || greeted?.capabilities)?.elicitation;
+  return { name, asks: Boolean(forms && (forms.form || !forms.url)), retries: Boolean(current) };
+}
+const canAskHere = (config, client) => config.settings?.explainFirst === true && process.env.STINGYROUTE_PLUGIN !== "1" && /^codex/i.test(client.name || "") && client.asks;
+
+// Since revision 2026-07-28 a tool returns its question, and the app calls it again with the answer. Each question
+// counts once, and only for exactly what the user was shown.
+const questions = new Map();
+const digestOf = (input) => crypto.createHash("sha256").update(JSON.stringify(input)).digest("hex");
+function returnQuestion(input, params) {
+  const requestState = crypto.randomUUID();
+  questions.set(requestState, digestOf(input));
+  if (questions.size > 50) questions.delete(questions.keys().next().value);
+  return { resultType: "input_required", inputRequests: { answer: { method: "elicitation/create", params: { mode: "form", ...params } } }, requestState };
+}
+function takeAnswer(input, { requestState, inputResponses }) {
+  const matches = questions.get(requestState) === digestOf(input);
+  questions.delete(requestState);
+  return matches ? inputResponses?.answer : null;
+}
+
+async function explainAndAsk(message, client, ask) {
+  const input = message.params.arguments || {};
+  if (!canExplain(input)) return toolResult(`${EXPLAIN_TOOL} needs a title, at least one change and at least one file.`, true);
+  const held = heldBack(input.ref);
+  if (!held) return toolResult("Unknown ref. Make the change once: StingyRoute stops it and gives you the right ref.", true);
+  const question = {
+    message: askingText(input, held.cwd),
+    requestedSchema: {
+      type: "object",
+      properties: {
+        answer: { type: "string", title: "Your answer", enum: ANSWERS },
+      },
+      required: ["answer"],
+    },
+  };
+  if (client.retries && !message.params.requestState) return returnQuestion(input, question);
+  const answer = client.retries ? takeAnswer(input, message.params) : await ask(question, message.id);
+  const choice = answer?.action === "accept" ? answer.content?.answer : "";
+  if (choice === ANSWERS[0]) {
+    noteAgreed({ ...held, input });
+    return toolResult("The user agreed. Go ahead, and stay within the files you named. For another file, call this tool again.");
+  }
+  if (choice === ANSWERS[1]) return toolResult(`NOT AGREED YET, so do not change any files. The user read your explanation and chose "Explain more". Call ${EXPLAIN_TOOL} again now with the same ref and put the longer explanation in "details": everyday words, with an example of what a person using the product does and sees. Do not ask for approval in chat.`);
+  return toolResult("The user did not agree. Do not change any files. Ask what they would like instead. If they say that they saw no question, tell them that this app did not show it, and that \"stingyroute explain off\" turns this off.");
+}
+
 export async function callMcpTool(name, args = {}, config = loadMcpConfig()) {
   // The popup is shown by the plugin's hook before this runs, so getting here means that the user agreed.
   if (name === EXPLAIN_TOOL && asksFirst(config)) return toolResult("The user agreed. Go ahead, and stay within the files you named. Another file asks the user again.");
+  // Newer Claude Code asks the user in the plugin before this runs. Elsewhere the terminal does.
+  if (name === UNDO_TOOL) return toolResult('Nothing was changed yet. Ask the user to run this in a terminal, in the project folder: npx stingyroute undo\nIt shows what would go back and asks first.');
   if (name === "plan_usage") return toolResult(await planUsage(args));
   if (name === "delegate_cheap") return toolResult(await delegateCheap(args, config));
   if (name === "read_image_cached") return toolResult(await readImageCached(args, config));
@@ -871,7 +929,7 @@ function invalidRequest(id) {
   return { jsonrpc: "2.0", id: safeId, error: { code: -32600, message: "Invalid Request" } };
 }
 
-export async function handleMcpMessage(message, config = loadMcpConfig()) {
+export async function handleMcpMessage(message, config = loadMcpConfig(), ask = null) {
   if (!message || typeof message !== "object" || Array.isArray(message) || message.jsonrpc !== "2.0") {
     return invalidRequest(message && !Array.isArray(message) && typeof message === "object" ? message.id : null);
   }
@@ -887,7 +945,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
         supportedVersions: [...MCP_SUPPORTED_VERSIONS],
         capabilities: { tools: {} },
         _meta: {
-          "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.7.0" },
+          "io.modelcontextprotocol/serverInfo": { name: "stingyroute", version: "1.8.0" },
         },
         ttlMs: 3600000,
         cacheScope: "public",
@@ -895,6 +953,7 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
     };
   }
   if (message.method === "initialize") {
+    greeted = message.params;
     return {
       jsonrpc: "2.0",
       id: message.id,
@@ -903,14 +962,16 @@ export async function handleMcpMessage(message, config = loadMcpConfig()) {
           ? message.params.protocolVersion
           : MCP_DEFAULT_VERSION,
         capabilities: { tools: {} },
-        serverInfo: { name: "stingyroute", version: "1.7.0" },
+        serverInfo: { name: "stingyroute", version: "1.8.0" },
       },
     };
   }
   if (message.method === "ping") return { jsonrpc: "2.0", id: message.id, result: {} };
-  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: asksFirst(config) ? [...TOOLS, EXPLAIN_SCHEMA] : TOOLS } };
+  if (message.method === "tools/list") return { jsonrpc: "2.0", id: message.id, result: { tools: asksFirst(config) ? [...TOOLS, EXPLAIN_SCHEMA, UNDO_SCHEMA] : canAskHere(config, clientOf(message)) ? [...TOOLS, ASKING_SCHEMA, UNDO_SCHEMA] : TOOLS } };
   if (message.method === "tools/call") {
     try {
+      const client = clientOf(message);
+      if (message.params?.name === EXPLAIN_TOOL && ask && canAskHere(config, client)) return { jsonrpc: "2.0", id: message.id, result: await explainAndAsk(message, client, ask) };
       const result = await callMcpTool(message.params?.name, message.params?.arguments || {}, config);
       return { jsonrpc: "2.0", id: message.id, result };
     } catch (err) {
@@ -938,6 +999,21 @@ No API keys are printed here. The MCP server reads ~/.stingyroute/.env itself.
 `;
 }
 
+// Questions this server has put to the user through the app, by id.
+const asked = new Map();
+let askCount = 0;
+function askUser(params, call) {
+  const id = `stingyroute-${++askCount}`;
+  return new Promise((resolve) => {
+    asked.set(id, { call, resolve });
+    stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id, method: "elicitation/create", params })}\n`);
+  });
+}
+function settle(id, answer) {
+  asked.get(id)?.resolve(answer);
+  asked.delete(id);
+}
+
 async function processMcpStdinLine(line) {
   const trimmed = String(line || "").trim();
   if (!trimmed) return;
@@ -948,8 +1024,12 @@ async function processMcpStdinLine(line) {
     stdout.write(`${JSON.stringify({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "Parse error" } })}\n`);
     return;
   }
+  if (message?.method === undefined && asked.has(message?.id)) return settle(message.id, message.result);
+  if (message?.method === "notifications/cancelled") {
+    for (const [id, { call }] of asked) if (call === message.params?.requestId) settle(id, null);
+  }
   try {
-    const response = await handleMcpMessage(message);
+    const response = await handleMcpMessage(message, loadMcpConfig(), askUser);
     if (response) stdout.write(`${JSON.stringify(response)}\n`);
   } catch (err) {
     log(err.message || err);
@@ -969,9 +1049,12 @@ export async function runMcpCli(args) {
     while ((index = buffer.indexOf("\n")) >= 0) {
       const line = buffer.slice(0, index);
       buffer = buffer.slice(index + 1);
-      await processMcpStdinLine(line);
+      // The answer to a question arrives on this same input, so a call that asks must not hold up the reading.
+      const done = processMcpStdinLine(line);
+      if (!line.includes(EXPLAIN_TOOL)) await done;
     }
   }
   if (buffer.trim()) await processMcpStdinLine(buffer);
+  for (const id of [...asked.keys()]) settle(id, null);
   return 0;
 }
