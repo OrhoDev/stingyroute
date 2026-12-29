@@ -110,7 +110,7 @@ export function nowCards({ entries = [], explained = [], checked = [], copied = 
       id: entry.session.slice(0, 8), project: path.basename(entry.root.replace(/\\/g, "/")), agent: entry.agent || agentName(turns[0]?.client),
       state: quiet ? "quiet" : entry.state, why: entry.state === "waiting" ? NEEDS_OK : "", sinceMs: Math.max(0, entry.state === "working" && !quiet ? now - entry.startedAt : quietFor),
       agreed: "", earlier: "", files: list(entry.files).map((file) => rel(entry.root, file)), extra: [], tested: entry.tested, check: entry.check,
-      changed: Boolean(entry.files.length || entry.unnamed), spentUsd: turns.reduce((sum, row) => sum + (Number(row.costUsd) || 0), 0), undo: false,
+      changed: Boolean(entry.files.length || entry.unnamed), spentUsd: turns.reduce((sum, row) => sum + (Number(row.costUsd) || 0), 0), undo: copied(entry), undoBy: "command", noUndo: entry.noUndo || "",
     });
   }
   // The rest is known only by the number of requests.
@@ -157,7 +157,8 @@ export function cardText(card) {
   if (card.tested) lines.push(["Tested", { no: "not since the last change", yes: `yes, ${card.check} passed after the last change`, ran: `${card.check} ran after the last change, and showed no failure`, failed: `the last check FAILED (${card.check})` }[card.tested]]);
   if (card.requests) lines.push(["Requests", String(card.requests)]);
   if (card.spentUsd > 0) lines.push(["Spent", `about $${card.spentUsd < 0.01 ? card.spentUsd.toFixed(4) : card.spentUsd.toFixed(2)} since the proxy started`]);
-  if (card.undo && card.changed) lines.push(["To go back", 'say "undo that" to the agent, or run "stingyroute undo" in the project folder']);
+  if (card.noUndo) lines.push(["Undo", `not possible. ${one(card.noUndo)}`]);
+  else if (card.undo && card.changed) lines.push(["To go back", `${card.undoBy === "command" ? "" : 'say "undo that" to the agent, or '}run "stingyroute undo" in the project folder`]);
   return { title: card.project ? `${one(card.project)} · ${card.agent}` : `${card.agent} ${card.id}`, status, tone: card.state === "waiting" || card.tested === "failed" ? "bad" : card.state === "working" ? "ok" : "", lines };
 }
 

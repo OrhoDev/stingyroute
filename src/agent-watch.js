@@ -1,6 +1,7 @@
 // What an agent without StingyRoute's hooks is doing, read from the requests it sends through the proxy: the files it
 // changed, whether anything was run after that, and whether it is still working. The rules are those of the plugin.
 // Held in memory only, and nothing here changes a request. It holds file names and commands, never prompts or replies.
+import crypto from "node:crypto";
 import { checkedMessage, noteCall } from "./checked.js";
 import { shellWrites } from "./explain-first.js";
 import { WRITE_NAME, exitCode, readEnvironment } from "./ledger.js";
@@ -67,26 +68,32 @@ export function readWork(messages, cwd = "") {
 }
 
 // Call it with the request, and again with the answer. An answer without tool calls means that it is finished.
+// Returns what is known, or null.
 export function watchAgent(identity, { headers, messages, tools, reply, asks = false, now = Date.now() }) {
   // Requests without tools are titles and summaries, and helpers belong to the agent that started them.
-  if (!identity?.session || identity.agentId || ["auxiliary", "compaction"].includes(identity.requestClass) || !Array.isArray(messages) || !tools?.length) return;
+  if (!identity?.session || identity.agentId || ["auxiliary", "compaction"].includes(identity.requestClass) || !Array.isArray(messages) || !tools?.length) return null;
   try {
     const old = seen.get(identity.session);
     let next = old;
     if (!reply || !old) {
-      const env = { cwd: old?.root || "", branch: "" };
-      if (!env.cwd) readEnvironment(env, messages);
+      // Two chats that begin with the same words look like one session, so the folder is read again each time.
+      const env = { cwd: "", branch: "" };
+      readEnvironment(env, messages);
+      env.cwd ||= old?.root || "";
       const turn = messages.filter((msg) => msg?.role === "user").length;
-      next = { session: identity.session, root: env.cwd, agent: clientName(headers) || old?.agent || "", turn, startedAt: old && old.turn === turn && old.state !== "done" ? old.startedAt : now, ...readWork(messages, env.cwd) };
+      const same = old && old.turn === turn && old.root === env.cwd && recentAssistantCalls(messages).length > 0;
+      next = { session: identity.session, root: env.cwd, prompt: same ? old.prompt : crypto.randomUUID(), noUndo: same ? old.noUndo : "", agent: clientName(headers) || old?.agent || "", turn, startedAt: old && old.turn === turn && old.state !== "done" ? old.startedAt : now, ...readWork(messages, env.cwd) };
     }
     next = { ...next, at: now, state: asks ? "waiting" : reply && !extractResponseToolCalls(reply).length ? "done" : "working" };
     seen.delete(identity.session);
     seen.set(identity.session, next);
     while (seen.size > MAX) seen.delete(seen.keys().next().value);
+    return next;
   } catch {
     // The view must never disturb the agent.
+    return null;
   }
 }
 
 export const watchedAgents = () => [...seen.values()];
-export const folderOf = (session) => seen.get(session)?.root || "";
+export const watched = (session) => seen.get(session) || null;

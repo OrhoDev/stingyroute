@@ -126,7 +126,7 @@ async function runAgentsAskCli(args) {
   if (live) await running(config, "/api/config", edit);
   else saveLiveConfig(config, edit);
   console.log(want === "on"
-    ? "Agents that use the proxy now ask in their chat before something that is hard to undo, or that would expose a key. Reply yes to go ahead.\nAn agent that runs with nobody watching stops at that question.\nNot covered yet: Gemini's own format, computer use, and direct subscription or OpenAI connections."
+    ? "Agents that use the proxy now ask in their chat before something that is hard to undo, or that would expose a key. Reply yes to go ahead.\nYour project is copied before they change it, so \"stingyroute undo\" can bring it back. That needs an agent on this computer that names its project folder.\nAn agent that runs with nobody watching stops at that question.\nNot covered yet: Gemini's own format, computer use, and direct subscription or OpenAI connections."
     : "Other agents no longer ask.");
 }
 

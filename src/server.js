@@ -21,8 +21,9 @@ import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, hooksAsk, readHookState, readNow, subagentStops } from "./hook.js";
 import { cardText } from "./now.js";
-import { folderOf, watchAgent, watchedAgents } from "./agent-watch.js";
+import { watchAgent, watchedAgents } from "./agent-watch.js";
 import { questionFor } from "./ask-in-chat.js";
+import { copyFirst } from "./agent-copy.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { laneKey, noteStall } from "./affinity.js";
 import { confirmedLoop, claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
@@ -432,11 +433,18 @@ function sessionIdOf(headers, body) {
 }
 
 // The question for the user that goes out in place of a risky reply, or "". A failure here must not let the call through.
-function askInChat(config, identity, messages, reply) {
+function askInChat(config, identity, messages, reply, cwd = "") {
   if (config.settings?.askInChat !== true) return "";
   const session = identity?.session || "";
-  const question = questionFor({ session: `${session}|${identity?.agentId || ""}`, messages, reply, cwd: folderOf(session) });
+  const question = questionFor({ session: `${session}|${identity?.agentId || ""}`, messages, reply, cwd });
   return question && !hooksAsk(session, config.settings) ? question : "";
+}
+
+// Copies the project before the first change of a request, so that it can be undone. An agent on another computer names
+// folders that mean nothing here.
+async function copyBeforeChange(req, config, entry, reply) {
+  if (config.settings?.askInChat !== true || !entry || !isDirectLoopback(req, config) || hooksAsk(entry.session, config.settings)) return;
+  await copyFirst(entry, reply);
 }
 
 function sendBlocked(res, model, message, { anthropic, stream }) {
@@ -580,7 +588,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   // An offloaded side request belongs to a session that is watched elsewhere.
   const identity = onUnavailable ? null : fleetIdentity(headers, openaiBody);
   const watch = (reply, asks) => watchAgent(identity, { headers, messages: loopMessages, tools: openaiBody.tools, reply, asks });
-  watch();
+  const started = watch();
   const replyModel = responseModel || parsed.model;
   // An offloaded side request is not this session's own conversation.
   if (!onUnavailable) {
@@ -633,9 +641,10 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     }
     const loop = checkResponseLoop(loopMessages, result.json, config.settings);
     if (loop.blocked && onUnavailable) return fallBack();
-    const question = loop.blocked || onUnavailable ? "" : askInChat(config, identity, loopMessages, result.json);
+    const question = loop.blocked || onUnavailable ? "" : askInChat(config, identity, loopMessages, result.json, started?.root);
     watch(loop.blocked ? {} : result.json, Boolean(question));
     if (question) return sendBlocked(res, replyModel, question, { anthropic, stream });
+    if (!loop.blocked) await copyBeforeChange(req, config, started, result.json);
     if (loop.blocked) {
       noteStall(laneKey(parsed, headers));
       recordLoopBlock(loadState());
@@ -690,9 +699,10 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(loopMessages, assembled, config.settings);
   if (loop.blocked && onUnavailable) return fallBack();
-  const question = loop.blocked || onUnavailable ? "" : askInChat(config, identity, loopMessages, assembled);
+  const question = loop.blocked || onUnavailable ? "" : askInChat(config, identity, loopMessages, assembled, started?.root);
   watch(loop.blocked ? {} : assembled, Boolean(question));
   if (question) return live?.started ? live.block(question) : sendBlocked(res, replyModel, question, { anthropic, stream });
+  if (!loop.blocked) await copyBeforeChange(req, config, started, assembled);
   if (loop.blocked) {
     noteStall(laneKey(parsed, headers));
     recordLoopBlock(loadState());
@@ -845,7 +855,7 @@ async function handleResponses(req, res, config) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
     res.end(streamChatToResponsesSse(blocked, parsed.model || openaiBody.model));
   };
-  watch();
+  const started = watch();
   const ledger = observeSessionLedger(openaiBody.messages, config, ledgerMeta(req, parsed));
   openaiBody = injectLedger(openaiBody, ledger, { enabled: config.settings?.sessionLedgerInject === true });
   let result;
@@ -877,9 +887,10 @@ async function handleResponses(req, res, config) {
       return json(res, result.status, result.json);
     }
     const loop = checkResponseLoop(loopMessages, result.json, loopSettings);
-    const question = loop.blocked ? "" : askInChat(config, identity, loopMessages, result.json);
+    const question = loop.blocked ? "" : askInChat(config, identity, loopMessages, result.json, started?.root);
     watch(loop.blocked ? {} : result.json, Boolean(question));
     if (question) return sendQuestion(question);
+    if (!loop.blocked) await copyBeforeChange(req, config, started, result.json);
     if (loop.blocked) {
       noteStall(laneKey(parsed, req.headers));
       recordLoopBlock(loadState());
@@ -915,9 +926,10 @@ async function handleResponses(req, res, config) {
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(loopMessages, assembled, loopSettings);
-  const question = loop.blocked ? "" : askInChat(config, identity, loopMessages, assembled);
+  const question = loop.blocked ? "" : askInChat(config, identity, loopMessages, assembled, started?.root);
   watch(loop.blocked ? {} : assembled, Boolean(question));
   if (question) return sendQuestion(question);
+  if (!loop.blocked) await copyBeforeChange(req, config, started, assembled);
   if (loop.blocked) {
     noteStall(laneKey(parsed, req.headers));
     recordLoopBlock(loadState());
