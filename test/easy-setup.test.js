@@ -163,6 +163,23 @@ describe("easy setup", () => {
     assert.match(said(), /explain off/);
   });
 
+  it("offers questions in chat only for API keys, once, and off unless the user types yes", async () => {
+    const key = { ANTHROPIC_API_KEY: "[REDACTED_SECRET]" };
+    const about = (question) => /ask in their chat/.test(question);
+    const saved = () => JSON.parse(fs.readFileSync(path.join(env.STINGYROUTE_HOME, "providers.json"), "utf8")).settings.askInChat;
+    await setup(false);
+    assert.equal(asked.filter(about).length, 0);
+    await setup(false, key);
+    assert.match(asked.find(about), /\[y\/N\] $/);
+    assert.equal(saved(), false);
+    await setup(about, key);
+    assert.equal(asked.filter(about).length, 1, "a no is not asked again");
+    fs.rmSync(path.join(env.STINGYROUTE_HOME, "providers.json"));
+    await setup(about, key);
+    assert.equal(saved(), true);
+    assert.match(said(), /explain agents off/);
+  });
+
   it("does not ask about explaining when the plugin could not be added", async () => {
     add("claude");
     await setup(true, { FAKE_EXIT: "1" });

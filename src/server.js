@@ -19,9 +19,10 @@ import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthro
 import { CODEX_WAIT_TOOLS, responsesRequestToChat, responsesToolMap, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
-import { handleHookEvent, readHookState, readNow, subagentStops } from "./hook.js";
+import { handleHookEvent, hooksAsk, readHookState, readNow, subagentStops } from "./hook.js";
 import { cardText } from "./now.js";
-import { watchAgent, watchedAgents } from "./agent-watch.js";
+import { folderOf, watchAgent, watchedAgents } from "./agent-watch.js";
+import { questionFor } from "./ask-in-chat.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { laneKey, noteStall } from "./affinity.js";
 import { confirmedLoop, claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
@@ -430,6 +431,14 @@ function sessionIdOf(headers, body) {
   return typeof id === "string" ? id : "";
 }
 
+// The question for the user that goes out in place of a risky reply, or "". A failure here must not let the call through.
+function askInChat(config, identity, messages, reply) {
+  if (config.settings?.askInChat !== true) return "";
+  const session = identity?.session || "";
+  const question = questionFor({ session: `${session}|${identity?.agentId || ""}`, messages, reply, cwd: folderOf(session) });
+  return question && !hooksAsk(session, config.settings) ? question : "";
+}
+
 function sendBlocked(res, model, message, { anthropic, stream }) {
   if (stream) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -569,7 +578,8 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   }
 
   // An offloaded side request belongs to a session that is watched elsewhere.
-  const watch = (reply) => (onUnavailable ? null : watchAgent(fleetIdentity(headers, openaiBody), { headers, messages: loopMessages, tools: openaiBody.tools, reply }));
+  const identity = onUnavailable ? null : fleetIdentity(headers, openaiBody);
+  const watch = (reply, asks) => watchAgent(identity, { headers, messages: loopMessages, tools: openaiBody.tools, reply, asks });
   watch();
   const replyModel = responseModel || parsed.model;
   // An offloaded side request is not this session's own conversation.
@@ -622,8 +632,10 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
       return json(res, result.status, result.json);
     }
     const loop = checkResponseLoop(loopMessages, result.json, config.settings);
-    watch(loop.blocked ? {} : result.json);
     if (loop.blocked && onUnavailable) return fallBack();
+    const question = loop.blocked || onUnavailable ? "" : askInChat(config, identity, loopMessages, result.json);
+    watch(loop.blocked ? {} : result.json, Boolean(question));
+    if (question) return sendBlocked(res, replyModel, question, { anthropic, stream });
     if (loop.blocked) {
       noteStall(laneKey(parsed, headers));
       recordLoopBlock(loadState());
@@ -677,8 +689,10 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(loopMessages, assembled, config.settings);
-  watch(loop.blocked ? {} : assembled);
   if (loop.blocked && onUnavailable) return fallBack();
+  const question = loop.blocked || onUnavailable ? "" : askInChat(config, identity, loopMessages, assembled);
+  watch(loop.blocked ? {} : assembled, Boolean(question));
+  if (question) return live?.started ? live.block(question) : sendBlocked(res, replyModel, question, { anthropic, stream });
   if (loop.blocked) {
     noteStall(laneKey(parsed, headers));
     recordLoopBlock(loadState());
@@ -823,7 +837,14 @@ async function handleResponses(req, res, config) {
     return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
   }
 
-  const watch = (reply) => watchAgent(fleetIdentity(req.headers, { messages: openaiBody.messages, prompt_cache_key: parsed.prompt_cache_key }), { headers: req.headers, messages: loopMessages, tools: openaiBody.tools, reply });
+  const identity = fleetIdentity(req.headers, { messages: openaiBody.messages, prompt_cache_key: parsed.prompt_cache_key });
+  const watch = (reply, asks) => watchAgent(identity, { headers: req.headers, messages: loopMessages, tools: openaiBody.tools, reply, asks });
+  const sendQuestion = (question) => {
+    const blocked = openaiBlockedJson(openaiBody.model, question);
+    if (!stream) return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    res.end(streamChatToResponsesSse(blocked, parsed.model || openaiBody.model));
+  };
   watch();
   const ledger = observeSessionLedger(openaiBody.messages, config, ledgerMeta(req, parsed));
   openaiBody = injectLedger(openaiBody, ledger, { enabled: config.settings?.sessionLedgerInject === true });
@@ -856,7 +877,9 @@ async function handleResponses(req, res, config) {
       return json(res, result.status, result.json);
     }
     const loop = checkResponseLoop(loopMessages, result.json, loopSettings);
-    watch(loop.blocked ? {} : result.json);
+    const question = loop.blocked ? "" : askInChat(config, identity, loopMessages, result.json);
+    watch(loop.blocked ? {} : result.json, Boolean(question));
+    if (question) return sendQuestion(question);
     if (loop.blocked) {
       noteStall(laneKey(parsed, req.headers));
       recordLoopBlock(loadState());
@@ -892,7 +915,9 @@ async function handleResponses(req, res, config) {
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(loopMessages, assembled, loopSettings);
-  watch(loop.blocked ? {} : assembled);
+  const question = loop.blocked ? "" : askInChat(config, identity, loopMessages, assembled);
+  watch(loop.blocked ? {} : assembled, Boolean(question));
+  if (question) return sendQuestion(question);
   if (loop.blocked) {
     noteStall(laneKey(parsed, req.headers));
     recordLoopBlock(loadState());

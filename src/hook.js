@@ -840,6 +840,9 @@ export function noteAsking({ session, cwd, prompt = "", why }) {
   });
 }
 
+// Whether the plugin itself asks in this session.
+export const hooksAsk = (session, settings) => settings?.explainFirst === true && entriesOf(NOW_FILE).some((entry) => entry.session === session);
+
 export function readNow({ fleet = [], watched = [], now = Date.now() } = {}) {
   return nowCards({ entries: entriesOf(NOW_FILE), explained: entriesOf(EXPLAIN_FILE), checked: entriesOf(CHECKED_FILE), fleet, watched, now, copied: (entry) => Boolean(entry.root) && hasCopy(entry.root, entry) });
 }

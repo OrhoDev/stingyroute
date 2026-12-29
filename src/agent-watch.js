@@ -9,6 +9,7 @@ import { SHELL_TOOLS, extractResponseToolCalls, messageText, parseArgs, pathsOf,
 const MAX = 50;
 const FILES_MAX = 200;
 const MORE_SHELLS = new Set(["execute_bash", "run_shell_command", "run_in_terminal", "run_terminal_command", "run_bash", "local_shell"]);
+export const isShell = (name) => SHELL_TOOLS.has(name) || MORE_SHELLS.has(name);
 const NOT_FILES = /todo|memory|task|plan/;
 const CLIENTS = [["opencode", "OpenCode"], ["cline", "Cline"], ["roo", "Roo Code"], ["kilo", "Kilo Code"], ["goose", "Goose"], ["openhands", "OpenHands"], ["aider", "Aider"], ["openclaw", "OpenClaw"], ["crush", "Crush"], ["qwen", "Qwen Code"], ["codex", "Codex"], ["claude-cli", "Claude"]];
 const seen = new Map();
@@ -17,7 +18,7 @@ export function resetWatch() {
   seen.clear();
 }
 
-const nameOf = (call) => String(call?.function?.name || call?.name || "").split("__").pop().toLowerCase();
+export const nameOf = (call) => String(call?.function?.name || call?.name || "").split("__").pop().toLowerCase();
 
 function clientName(headers) {
   const named = String(headers?.["x-stingy-agent"] || "").trim();
@@ -42,7 +43,7 @@ export function readWork(messages, cwd = "") {
     const text = messageText(result.content);
     const code = exitCode(text);
     const about = { session: "s", prompt: "p", now: 1 };
-    if (SHELL_TOOLS.has(name) || MORE_SHELLS.has(name)) {
+    if (isShell(name)) {
       const command = shellCommand(args);
       const before = entries[0]?.check;
       entries = noteCall(entries, { ...about, tool: "Bash", input: { command }, response: text, failed: result.is_error === true || (code !== null && code !== 0), writes: shellWrites(command, cwd) });
@@ -66,7 +67,7 @@ export function readWork(messages, cwd = "") {
 }
 
 // Call it with the request, and again with the answer. An answer without tool calls means that it is finished.
-export function watchAgent(identity, { headers, messages, tools, reply, now = Date.now() }) {
+export function watchAgent(identity, { headers, messages, tools, reply, asks = false, now = Date.now() }) {
   // Requests without tools are titles and summaries, and helpers belong to the agent that started them.
   if (!identity?.session || identity.agentId || ["auxiliary", "compaction"].includes(identity.requestClass) || !Array.isArray(messages) || !tools?.length) return;
   try {
@@ -78,7 +79,7 @@ export function watchAgent(identity, { headers, messages, tools, reply, now = Da
       const turn = messages.filter((msg) => msg?.role === "user").length;
       next = { session: identity.session, root: env.cwd, agent: clientName(headers) || old?.agent || "", turn, startedAt: old && old.turn === turn && old.state !== "done" ? old.startedAt : now, ...readWork(messages, env.cwd) };
     }
-    next = { ...next, at: now, state: reply && !extractResponseToolCalls(reply).length ? "done" : "working" };
+    next = { ...next, at: now, state: asks ? "waiting" : reply && !extractResponseToolCalls(reply).length ? "done" : "working" };
     seen.delete(identity.session);
     seen.set(identity.session, next);
     while (seen.size > MAX) seen.delete(seen.keys().next().value);
@@ -88,3 +89,4 @@ export function watchAgent(identity, { headers, messages, tools, reply, now = Da
 }
 
 export const watchedAgents = () => [...seen.values()];
+export const folderOf = (session) => seen.get(session)?.root || "";

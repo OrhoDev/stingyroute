@@ -108,7 +108,7 @@ export function nowCards({ entries = [], explained = [], checked = [], copied = 
     const quiet = entry.state === "working" && quietFor > QUIET_MS;
     cards.push({
       id: entry.session.slice(0, 8), project: path.basename(entry.root.replace(/\\/g, "/")), agent: entry.agent || agentName(turns[0]?.client),
-      state: quiet ? "quiet" : entry.state, why: "", sinceMs: Math.max(0, entry.state === "working" && !quiet ? now - entry.startedAt : quietFor),
+      state: quiet ? "quiet" : entry.state, why: entry.state === "waiting" ? NEEDS_OK : "", sinceMs: Math.max(0, entry.state === "working" && !quiet ? now - entry.startedAt : quietFor),
       agreed: "", earlier: "", files: list(entry.files).map((file) => rel(entry.root, file)), extra: [], tested: entry.tested, check: entry.check,
       changed: Boolean(entry.files.length || entry.unnamed), spentUsd: turns.reduce((sum, row) => sum + (Number(row.costUsd) || 0), 0), undo: false,
     });
