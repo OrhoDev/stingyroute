@@ -21,6 +21,7 @@ import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
 import { handleHookEvent, readHookState, readNow, subagentStops } from "./hook.js";
 import { cardText } from "./now.js";
+import { watchAgent, watchedAgents } from "./agent-watch.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { laneKey, noteStall } from "./affinity.js";
 import { confirmedLoop, claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
@@ -29,7 +30,7 @@ import { handleNativeResponses, planNativeResponses } from "./native-responses.j
 import { observeCompaction, observeSessionLedger, spliceJson } from "./passthrough-common.js";
 import { injectLedger, ledgerSnapshot } from "./ledger.js";
 import { redactLogText } from "./redact.js";
-import { fleetRows, prefixTax } from "./fleet.js";
+import { fleetIdentity, fleetRows, prefixTax } from "./fleet.js";
 import { noteClientRequest, noteUpstreamRequest, runWithDiagnostics } from "./mcp-bloat.js";
 import { savingsSummary, shadowBasis } from "./pricing.js";
 import { autoOffloadActive, computePace } from "./pace.js";
@@ -567,6 +568,9 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     return sendBlocked(res, openaiBody.model, history.message, { anthropic, stream });
   }
 
+  // An offloaded side request belongs to a session that is watched elsewhere.
+  const watch = (reply) => (onUnavailable ? null : watchAgent(fleetIdentity(headers, openaiBody), { headers, messages: loopMessages, tools: openaiBody.tools, reply }));
+  watch();
   const replyModel = responseModel || parsed.model;
   // An offloaded side request is not this session's own conversation.
   if (!onUnavailable) {
@@ -618,6 +622,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
       return json(res, result.status, result.json);
     }
     const loop = checkResponseLoop(loopMessages, result.json, config.settings);
+    watch(loop.blocked ? {} : result.json);
     if (loop.blocked && onUnavailable) return fallBack();
     if (loop.blocked) {
       noteStall(laneKey(parsed, headers));
@@ -672,6 +677,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(loopMessages, assembled, config.settings);
+  watch(loop.blocked ? {} : assembled);
   if (loop.blocked && onUnavailable) return fallBack();
   if (loop.blocked) {
     noteStall(laneKey(parsed, headers));
@@ -817,6 +823,8 @@ async function handleResponses(req, res, config) {
     return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
   }
 
+  const watch = (reply) => watchAgent(fleetIdentity(req.headers, { messages: openaiBody.messages, prompt_cache_key: parsed.prompt_cache_key }), { headers: req.headers, messages: loopMessages, tools: openaiBody.tools, reply });
+  watch();
   const ledger = observeSessionLedger(openaiBody.messages, config, ledgerMeta(req, parsed));
   openaiBody = injectLedger(openaiBody, ledger, { enabled: config.settings?.sessionLedgerInject === true });
   let result;
@@ -848,6 +856,7 @@ async function handleResponses(req, res, config) {
       return json(res, result.status, result.json);
     }
     const loop = checkResponseLoop(loopMessages, result.json, loopSettings);
+    watch(loop.blocked ? {} : result.json);
     if (loop.blocked) {
       noteStall(laneKey(parsed, req.headers));
       recordLoopBlock(loadState());
@@ -883,6 +892,7 @@ async function handleResponses(req, res, config) {
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(loopMessages, assembled, loopSettings);
+  watch(loop.blocked ? {} : assembled);
   if (loop.blocked) {
     noteStall(laneKey(parsed, req.headers));
     recordLoopBlock(loadState());
@@ -1040,7 +1050,7 @@ async function handleProxyRequest(req, res, config, keepWarm) {
       if (req.method === "GET" && pathname === "/api/now") {
         const keyed = config.runtime.proxyApiKey && keysMatch(extractKey(req), config.runtime.proxyApiKey);
         if (!keyed && !isDirectLoopback(req, config)) return json(res, 403, { error: { message: "This view is local-only" } });
-        return json(res, 200, { cards: readNow({ fleet: fleetRows() }).map((card) => ({ ...card, text: cardText(card) })) });
+        return json(res, 200, { cards: readNow({ fleet: fleetRows(), watched: watchedAgents() }).map((card) => ({ ...card, text: cardText(card) })) });
       }
       if (req.method === "GET" && pathname === "/api/balances") {
         return json(res, 200, await readOpenRouterBalance(config));

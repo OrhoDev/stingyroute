@@ -65,7 +65,7 @@ const rel = (root, file) => {
 };
 
 // The cards to show, the ones that need the user first. `fleet` is what the proxy saw, if it runs.
-export function nowCards({ entries = [], explained = [], checked = [], copied = () => false, fleet = [], now }) {
+export function nowCards({ entries = [], explained = [], checked = [], copied = () => false, fleet = [], watched = [], now }) {
   const cards = [];
   const known = new Set();
   for (const entry of entries) {
@@ -98,7 +98,22 @@ export function nowCards({ entries = [], explained = [], checked = [], copied = 
       undo: copied(entry),
     });
   }
-  // Agents without hooks are known only by their requests.
+  // Agents without hooks, as far as their requests show it.
+  for (const entry of watched) {
+    if (known.has(entry.session)) continue;
+    known.add(entry.session);
+    const quietFor = now - entry.at;
+    if (quietFor > (entry.state === "done" ? SHOW_DONE_MS : GONE_MS)) continue;
+    const turns = fleet.filter((row) => row.session === entry.session);
+    const quiet = entry.state === "working" && quietFor > QUIET_MS;
+    cards.push({
+      id: entry.session.slice(0, 8), project: path.basename(entry.root.replace(/\\/g, "/")), agent: entry.agent || agentName(turns[0]?.client),
+      state: quiet ? "quiet" : entry.state, why: "", sinceMs: Math.max(0, entry.state === "working" && !quiet ? now - entry.startedAt : quietFor),
+      agreed: "", earlier: "", files: list(entry.files).map((file) => rel(entry.root, file)), extra: [], tested: entry.tested, check: entry.check,
+      changed: Boolean(entry.files.length || entry.unnamed), spentUsd: turns.reduce((sum, row) => sum + (Number(row.costUsd) || 0), 0), undo: false,
+    });
+  }
+  // The rest is known only by the number of requests.
   const others = new Map();
   for (const row of fleet) {
     if (!row.active || known.has(row.session)) continue;
@@ -139,7 +154,7 @@ export function cardText(card) {
   if (card.files.length) lines.push(["Changed", `${card.files.length} file${card.files.length === 1 ? "" : "s"}: ${some(card.files)}`]);
   else if (card.changed) lines.push(["Changed", "files, by a command that did not say which"]);
   if (card.extra.length) lines.push(["Not in the plan", some(card.extra)]);
-  if (card.tested) lines.push(["Tested", { no: "not since the last change", yes: `yes, ${card.check} passed after the last change`, failed: `the last check FAILED (${card.check})` }[card.tested]]);
+  if (card.tested) lines.push(["Tested", { no: "not since the last change", yes: `yes, ${card.check} passed after the last change`, ran: `${card.check} ran after the last change, and showed no failure`, failed: `the last check FAILED (${card.check})` }[card.tested]]);
   if (card.requests) lines.push(["Requests", String(card.requests)]);
   if (card.spentUsd > 0) lines.push(["Spent", `about $${card.spentUsd < 0.01 ? card.spentUsd.toFixed(4) : card.spentUsd.toFixed(2)} since the proxy started`]);
   if (card.undo && card.changed) lines.push(["To go back", 'say "undo that" to the agent, or run "stingyroute undo" in the project folder']);

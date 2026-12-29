@@ -11,7 +11,7 @@ export const DEFAULT_COLD_AFTER_MS = 60 * 60 * 1000;
 const SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 // These requests share a session id with the real conversation but not its history.
 const SIDE_CLASSES = new Set(["auxiliary", "compaction"]);
-const WRITE_NAME = /edit|write|patch|replace|create|delete|insert|append|move|rename/i;
+export const WRITE_NAME = /edit|write|patch|replace|create|delete|insert|append|move|rename/i;
 const ERROR_LINE = /^\s*(?:\S+:\d+(?::\d+)?:?\s+)?(?:error\b|fatal:|panic:|[A-Za-z]*Error\b|Exception\b|FAIL(?:ED)?\b|not ok\b|✖|✗)/;
 
 const sessions = new Map();
@@ -51,18 +51,18 @@ function getEntry(key, now) {
 }
 
 // Environment lines that clients put in the system prompt or first messages.
-function readEnvironment(entry, view) {
+export function readEnvironment(entry, view) {
   for (const msg of view) {
     if (msg?.role === "tool" || msg?.role === "assistant") continue;
     const text = messageText(msg?.content);
-    const cwd = /(?:^|\n)[ \t-]*(?:Primary working directory|Working directory|cwd):[ \t]*([^\n<]+)|<cwd>([^<\n]+)<\/cwd>/i.exec(text);
+    const cwd = /(?:^|\n)[ \t-]*(?:Primary working directory|(?:Current )?Working directory|cwd):[ \t]*([^\n<]+)|<cwd>([^<\n]+)<\/cwd>/i.exec(text);
     if (cwd && !entry.cwd) entry.cwd = clip(cwd[1] || cwd[2], 200);
     const branch = /(?:^|\n)Current branch:[ \t]*([^\s<]+)/.exec(text);
     if (branch && !entry.branch) entry.branch = clip(branch[1], 100);
   }
 }
 
-function exitCode(text) {
+export function exitCode(text) {
   const match = /(?:^|\n)\s*(?:Exit code:?|Process exited with code)\s+(\d+)/i.exec(text.slice(0, 600)) || /"exit_code"\s*:\s*(\d+)/.exec(text);
   return match ? Number(match[1]) : null;
 }
