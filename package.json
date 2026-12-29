@@ -9,6 +9,7 @@
   "scripts": {
     "test": "node --test",
     "bench": "node ./bench/run.js",
+    "accidents": "node ./bench/accidents.js",
     "start": "node ./bin/stingyroute.js start"
   },
   "engines": {
