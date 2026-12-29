@@ -73,12 +73,26 @@ describe("the answer", () => {
     assert.notEqual(question(RM, [user(asked), user("yes")]), "", "only the assistant's own message counts as the question");
   });
   it("takes a plain yes only", () => {
-    for (const yes of ["yes", "Yes!", "ok", "go ahead", "Sure, do it", "<feedback>\nyes\n</feedback>", "yes\n<environment_details>\n# No files open\n</environment_details>", [{ type: "text", text: "y" }]]) assert.equal(saysYes(yes), true, JSON.stringify(yes));
+    for (const yes of ["yes", "Yes!", "ok", "go ahead", "Sure, do it", "\"yes, go ahead\"", "<feedback>\nyes\n</feedback>", "yes\n<environment_details>\n# No files open\n</environment_details>", [{ type: "text", text: "y" }]]) assert.equal(saysYes(yes), true, JSON.stringify(yes));
     for (const no of ["no", "", "yes but only dist", "ok, don’t", "yes, except docs", "okay wait", "yesterday's version", "[ERROR] You did not use a tool in your previous response! Please retry", "why?"]) assert.equal(saysYes(no), false, no);
   });
   it("is off by default and has to be true or false", () => {
     assert.equal(DEFAULT_SETTINGS.askInChat, false);
     assert.throws(() => validateConfig({ profiles: { auto: { waterfall: [] } }, providers: [], settings: { ...DEFAULT_SETTINGS, askInChat: "yes" } }), /askInChat/);
+  });
+});
+
+// Apart from the proxy, because it stands still while these commands run.
+describe("the command", () => {
+  it("is turned on and off from the terminal", () => {
+    const home = path.join(dir, "cli-home");
+    const run = (...args) => spawnSync(process.execPath, [path.join(import.meta.dirname, "..", "bin", "stingyroute.js"), "explain", "agents", ...args], { encoding: "utf8", cwd: dir, env: { ...process.env, STINGYROUTE_HOME: home, STINGYROUTE_NO_UPDATE_CHECK: "1", PORT: "18993" } });
+    assert.match(run().stdout, /are off/);
+    assert.match(run("on").stdout, /nobody watching stops/);
+    assert.match(run().stdout, /are on/);
+    run("off");
+    assert.match(run().stdout, /are off/);
+    assert.match(run("maybe").stderr, /explain agents on\|off/);
   });
 });
 
@@ -180,16 +194,6 @@ describe("through the proxy", () => {
     settings.explainFirst = false;
     assert.equal(await ask("hooked"), true, "the plugin does not ask then");
     fs.rmSync(file);
-  });
-  it("is turned on and off from the terminal", () => {
-    const home = path.join(dir, "cli-home");
-    const run = (...args) => spawnSync(process.execPath, [path.join(import.meta.dirname, "..", "bin", "stingyroute.js"), "explain", "agents", ...args], { encoding: "utf8", cwd: dir, env: { ...process.env, STINGYROUTE_HOME: home, STINGYROUTE_NO_UPDATE_CHECK: "1", PORT: "18993" } });
-    assert.match(run().stdout, /are off/);
-    assert.match(run("on").stdout, /nobody watching stops/);
-    assert.match(run().stdout, /are on/);
-    run("off");
-    assert.match(run().stdout, /are off/);
-    assert.match(run("maybe").stderr, /explain agents on\|off/);
   });
   it("changes nothing while it is off", async () => {
     settings.askInChat = false;

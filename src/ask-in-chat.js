@@ -60,7 +60,7 @@ function concern(call, cwd) {
 const YES = /^(?:yes|yep|yeah|y|ok|okay|sure|go ahead|do it|go for it|approved?|allow(?: it)?)\b/i;
 const LIMITS_IT = /\b(?:no|not|never|don'?t|stop|wait|instead|but|except|first|only|unless|without|cancel)\b/i;
 // Clients wrap what the user typed, and add notes of their own.
-const typed = (content) => messageText(content).replace(/<(environment_details|system-reminder|context)\b[\s\S]*?(?:<\/\1>|$)/gi, " ").replace(/<\/?[\w-]+[^>]*>/g, " ").replace(/[’`]/g, "'").trim();
+const typed = (content) => messageText(content).replace(/<(environment_details|system-reminder|context)\b[\s\S]*?(?:<\/\1>|$)/gi, " ").replace(/<\/?[\w-]+[^>]*>/g, " ").replace(/[’`]/g, "'").replace(/^[\s"']+|[\s"']+$/g, "");
 export const saysYes = (content) => {
   const text = typed(content);
   return text.length <= 200 && YES.test(text) && !LIMITS_IT.test(text);

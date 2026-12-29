@@ -34,6 +34,10 @@ describe("reading an agent's work from its requests", () => {
     assert.equal(work(edit(), step("run_shell_command", { command: "npm test" }, "Exit code: 1")).tested, "failed");
     assert.equal(work(edit(), step("bash", { command: "npm test" }, "12 passed"), edit("src/b.js")).tested, "no", "changed again after the test");
   });
+  it("does not count a test run without any tests", () => {
+    for (const output of ["ℹ tests 0\nℹ pass 0\nℹ fail 0", "TAP version 13\n1..0\n# tests 0\n# pass 0", "No tests found, exiting with code 0", "collected 0 items\n\n=== no tests ran in 0.01s ===", "  0 passing (1ms)", "No test files found, exiting with code 0", "running 0 tests\n\ntest result: ok. 0 passed; 0 failed"]) assert.equal(work(edit(), step("bash", { command: "npm test" }, output)).tested, "no", output);
+    for (const output of ["ℹ tests 10\nℹ pass 10\nℹ fail 0", "10 passing (1ms)", "running 0 tests\ntest result: ok. 0 passed\nrunning 3 tests\ntest result: ok. 3 passed"]) assert.equal(work(edit(), step("bash", { command: "npm test" }, output)).tested, "ran", output);
+  });
   it("knows patches, several names for the same tool, and commands that write", () => {
     assert.deepEqual(work(step("apply_patch", { input: "*** Begin Patch\n*** Update File: a.js\n*** Add File: b.js\n*** End Patch" })).files, ["a.js", "b.js"]);
     assert.deepEqual(work(step("developer__text_editor", { command: "write", path: "a.js" }), step("mcp__fs__edit_file", { path: "b.js" })).files, ["a.js", "b.js"]);
