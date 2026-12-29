@@ -214,6 +214,8 @@ async function money() {
     };
   } finally {
     await close(provider);
+    // Otherwise it is saved once more when this program ends.
+    resetMemoryForTests();
     fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 50 });
   }
 }
