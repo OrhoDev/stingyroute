@@ -305,16 +305,17 @@ function noteLoopResult(payload) {
   const text = blind ? "" : JSON.stringify(answer);
   const short = (value) => crypto.createHash("sha256").update(value).digest("hex").slice(0, 16);
   const result = short(text);
+  // How long a run took says nothing about progress. Test runners print it as "1.2 ms" or as "duration_ms 1.2".
+  const settled = short(text.replace(/\\[nrt]/g, " ").replace(/\bduration(?:_ms)?\b[\s:=]*\d+(?:\.\d+)?|\b\d+(?:\.\d+)?\s?(?:ms|s|sec|seconds?|m|min|minutes?)\b/g, ""));
   const scope = loopScope(payload);
   updateStore("hook-loops.json", (entries) => {
     const last = entries.findLast((entry) => String(entry.scope || "") === scope);
     if (last?.hash !== hash || !near(last.place, screen?.at)) return entries;
-    if (last.count > 1 && last.previous && last.previous !== result) last.count = 1;
+    if (last.count > 1 && last.previous && last.previous !== settled) last.count = 1;
     last.result = result;
     if (blind) last.blind = true;
     else delete last.blind;
-    // How long a run took says nothing about progress.
-    last.settled = short(text.replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|sec|seconds?|m|min|minutes?)\b/g, ""));
+    last.settled = settled;
     return entries;
   });
 }
@@ -376,7 +377,7 @@ export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.no
     const turns = takingTurns(entries.filter((entry) => String(entry.scope || "") === scope), call, threshold);
     // Without a sign of what an action did, a few repeats are ordinary work, such as scrolling.
     const limit = screen && (count === 1 || last.blind || !last.result) ? Math.max(BLIND_REPEATS, threshold) : threshold;
-    entries.push({ ...call, count, at: now, scope, ...(count > 1 && last.result ? { previous: last.result } : {}) });
+    entries.push({ ...call, count, at: now, scope, ...(count > 1 && last.settled ? { previous: last.settled } : {}) });
     atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
     if (count < limit && turns) return { blocked: true, count: turns, turns: true };
     return { blocked: count >= limit, count };

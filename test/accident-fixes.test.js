@@ -76,6 +76,25 @@ describe("harmless commands", () => {
   });
 });
 
+// Real output of "npm test" with Node's own test runner: only the times differ between runs.
+describe("the same command again, with other times in its output", () => {
+  const hook = (event, payload) => handleHookEvent({ target: "claude", event, payload: { cwd: home, ...payload }, config: { settings: { ...DEFAULT_SETTINGS } }, persistMetrics: false });
+  const run = (session, output) => Array.from({ length: 6 }, (_, i) => {
+    const payload = { session_id: session, tool_name: "Bash", tool_input: { command: "npm test" } };
+    const before = hook("pre-tool", payload);
+    hook("post-tool", { ...payload, tool_response: { stdout: output(i), stderr: "" } });
+    return JSON.stringify(before.stdout).includes("BLOCKED by StingyRoute");
+  }).indexOf(true);
+  it("stops at the third time", () => {
+    assert.equal(run("times-node", (i) => `✔ the shop has a title (${i + 1}.7906ms)\nℹ tests 1\nℹ pass 1\nℹ fail 0\nℹ duration_ms ${218 + i}.5${i}2`), 2);
+    assert.equal(run("times-tap", (i) => `not ok 1 - title\n  ---\n  duration_ms: ${i}.25\n  ...\n# fail 1\n# duration_ms ${90 + i}.1`), 2);
+    assert.equal(run("times-jest", (i) => `1 failed\n${i}.41 s\nduration ${i}`), 2);
+  });
+  it("goes on while something else in the output changes", () => {
+    assert.equal(run("times-progress", (i) => `ℹ pass ${i}\nℹ fail ${9 - i}\nℹ duration_ms 200.${i}`), -1);
+  });
+});
+
 describe("two calls that take turns", () => {
   beforeEach(() => fs.rmSync(path.join(home, "hook-loops.json"), { force: true }));
   const config = { settings: { ...DEFAULT_SETTINGS } };
