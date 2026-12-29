@@ -20,6 +20,12 @@ const CHECKS = [
   ["a run of the code", /^(?:(?:node|bun|python3?|ruby|php|java|deno\s+run|go\s+run|cargo\s+run|dotnet\s+run)\s+(?!-(?:[vVhecp]|-version|-help|-eval|-print)?(?:\s|$))[^\s<]|curl\b.*(?:localhost|127\.0\.0\.1))/],
 ];
 const BROWSER = /^mcp__.*(?:chrome|playwright|puppeteer|browser|preview)/i;
+// These handle tabs and windows, and show nothing of a page.
+const NO_PAGE = /(?:^|_)(?:tabs?|close|install|resize|resize_window|(?:list_connected|select|switch)_browsers?)(?:_|$)/i;
+// The start of an answer from a browser that was not reached, or that could not open the page.
+const NO_BROWSER = /^\W*(?:Error\s+)?(?:Error: |(?:Browser|Chrome)(?: extension)? (?:is )?not (?:connected|installed|running)|(?:No|Multiple) (?:Chrome|browser)|.{0,80}ERR_CONNECTION_)/i;
+const answerText = (answer) => (typeof answer === "string" ? answer : [answer?.content ?? answer].flat().map((part) => part?.text ?? "").join("\n"));
+const reachedPage = (tool, response, failed) => !failed && !NO_PAGE.test(tool.split("__").at(-1)) && !NO_BROWSER.test(answerText(response));
 // "npm test | tail" succeeds even when the tests fail, so the output counts as well.
 const FAILED = /\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?|errors?)\b|^(?:#|ℹ)\s*fail\s+[1-9]|\bfail(?:ed|ures?)?[:=]\s*[1-9]|^FAIL(?:ED)?\b|^\s*✖|^not ok\b|\berror TS\d+|\bnpm ERR!|^Traceback \(most recent|^\w*Error: /im;
 
@@ -48,7 +54,7 @@ export function noteCall(entries, { session, prompt, tool, input, response, fail
     const unnamed = !changed.length && writes && !diff;
     if (changed.length || unnamed) next = { ...next, files: [...new Set([...next.files, ...changed])].slice(0, 500), unnamed: next.unnamed || unnamed, check: null };
   }
-  const check = checkOf(tool, input);
+  const check = BROWSER.test(tool) && !reachedPage(tool, response, failed) ? null : checkOf(tool, input);
   if (check) next = { ...next, check: { kind: check.kind, what: check.what.replace(/\s+/g, " ").trim().slice(0, 60), ok: !failed && !FAILED.test(outputOf(response)), at: now } };
   if (next === old) return entries;
   return [...entries.filter((entry) => entry !== old && now - entry.at <= KEEP_MS), { ...next, at: now }].slice(-KEEP);
