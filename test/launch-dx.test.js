@@ -285,8 +285,8 @@ describe("receipt", () => {
 
 describe("public docs folder", () => {
   it("serves only public pages, with no em dashes", () => {
-    assert.deepEqual(fs.readdirSync(path.join(ROOT, "docs")).sort(), [".nojekyll", "docs.html", "index.html", "install.ps1", "install.sh", "install.txt", "llms.txt", "robots.txt", "sitemap.xml"]);
-    for (const file of ["README.md", "docs/index.html", "docs/docs.html", "docs/install.txt", "docs/llms.txt"]) {
+    assert.deepEqual(fs.readdirSync(path.join(ROOT, "docs")).sort(), [".nojekyll", "accidents.html", "docs.html", "index.html", "install.ps1", "install.sh", "install.txt", "llms.txt", "robots.txt", "sitemap.xml"]);
+    for (const file of ["README.md", "docs/index.html", "docs/accidents.html", "docs/docs.html", "docs/install.txt", "docs/llms.txt"]) {
       assert.ok(!fs.readFileSync(path.join(ROOT, file), "utf8").includes("\u2014"), file);
     }
   });

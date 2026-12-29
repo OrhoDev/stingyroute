@@ -83,7 +83,7 @@ export async function easySetup({ env = process.env, log = console.log, ask = nu
   let explains = config.settings?.explainFirst === true;
   const offer = (restart || claude.ready || codexReady) && !explains && !explainFirstChosen();
   if (offer && ask) {
-    const on = await ask(`\nShould ${claude.found ? "Claude" : "Codex"} tell you in plain words what it will change, and wait for your OK, before it changes files? [Y/n] `);
+    const on = await ask(`\nTurn on the safety net? (recommended)\n  - ${claude.found ? "Claude" : "Codex"} tells you in plain words what it will change, and waits for your OK.\n  - StingyRoute keeps a copy of your files first, so you can say "undo that".\n[Y/n] `);
     if (attempt(() => setExplainFirst(on))) explains = on;
   }
 
@@ -113,8 +113,8 @@ export async function easySetup({ env = process.env, log = console.log, ask = nu
   if (codexAdded) {
     log('  - Codex: start it as usual. The first time, type "/hooks" and trust the StingyRoute hooks. Codex asks for that again after an update.');
   } else if (codexReady) log("  - Codex: use it as usual.");
-  if (explains && (restart || claude.ready || codexReady)) log(`  - ${claude.found && codexReady ? "Claude and Codex ask" : claude.found ? "Claude asks" : "Codex asks"} you before changing files. Turn that off with: ${SELF} explain off`);
-  else if (offer && !ask) log(`  - Optional: ${claude.found ? "Claude" : "Codex"} can say in plain words what it will change, and wait for your OK. Turn that on with: ${SELF} explain on`);
+  if (explains && (restart || claude.ready || codexReady)) log(`  - ${claude.found && codexReady ? "Claude and Codex ask" : claude.found ? "Claude asks" : "Codex asks"} you before changing files. If something goes wrong, say "undo that". Turn this off with: ${SELF} explain off`);
+  else if (offer && !ask) log(`  - Recommended, ask the user first: ${claude.found ? "Claude" : "Codex"} says in plain words what it will change and waits for an OK, and changes can be undone. Turn that on with: ${SELF} explain on`);
   if (background) log(`  - API keys: StingyRoute runs in the background. Point your agent at http://127.0.0.1:${config.runtime.port}. Turn that off with: ${SELF} background off`);
   else if (proxied) log(`  - API keys: run "${SELF} start", then point your agent at http://127.0.0.1:${config.runtime.port}`);
   if (!ready && !failed && !claude.note) log(`\nNothing to set up yet. For agents on free providers or API keys, run: ${SELF} connect`);
