@@ -112,14 +112,64 @@ function toolRisk(text) {
 }
 const BUILD_FOLDERS = /^(?:\.\/)?(?:[\w.-]+\/)*(?:node_modules|dist|build|coverage|\.next|\.cache|__pycache__)\/?$/;
 
+// Clearing what a build made, and looking for or printing a word, is everyday work, so those parts of a command are left
+// out. When a command cannot be split with certainty, or its text may be handed on and run, nothing is left out.
+const PIECE = /(?:"[^"\\\n]*(?:\\[^"\n][^"\\\n]*)*"|'[^'\n]*'|\\(?![;&|\n"'])|[^;&|\n"'\\(){}])+|[;&|\n]+/g;
+const LOOKS = /^\s*(?:grep|rg|echo|printf|cat|git\s+(?:commit|log|grep|show|diff))\s/;
+const ONLY_SHOWS = /^\s*(?:grep|rg|cat|head|tail|wc|sort|uniq|cut|less)\b/;
+function withoutHarmless(command) {
+  const text = command.replace(/\s2>\s*(?:&1|\/dev\/null)(?=[\s;&|]|$)/g, "");
+  const pieces = text.match(PIECE) || [];
+  if (pieces.join("") !== text || pieces.some((piece) => /^\s*(?:for|while|until|if|case|select|do|then|else)\b/.test(piece))) return command;
+  const separates = (piece) => /^[;&|\n]/.test(piece);
+  const handedOn = (at) => {
+    for (let i = at + 1; i < pieces.length && /^\|(?!\|)/.test(pieces[i]); i += 2) if (!ONLY_SHOWS.test(pieces[i + 1] || "")) return true;
+    return false;
+  };
+  const harmless = (piece, at) => {
+    const cleared = /^\s*rm\s+(?:-\w+\s+)+([^<>$`]+)$/.exec(piece);
+    if (cleared) return cleared[1].trim().split(/\s+/).every((target) => BUILD_FOLDERS.test(target));
+    const bare = piece.replace(/"[^"]*"|'[^']*'/g, "");
+    return LOOKS.test(piece) && !/[<>]/.test(bare) && !/`|\$\(/.test(piece) && !handedOn(at);
+  };
+  return pieces.map((piece, at) => (!separates(piece) && harmless(piece, at) ? " " : piece)).join("");
+}
+
 export function riskOf(command) {
   const text = String(command || "");
-  const found = RISKY.find(([pattern]) => pattern.test(text));
-  if (!found) return toolRisk(text);
-  // Clearing what a build made is everyday work.
-  const only = /^\s*rm\s+((?:-\w+\s+)+)([^|;&<>$`\n]+)$/.exec(text);
-  if (only && only[2].trim().split(/\s+/).every((target) => BUILD_FOLDERS.test(target))) return "";
-  return found[1];
+  const left = withoutHarmless(text);
+  return RISKY.find(([pattern]) => pattern.test(left))?.[1] || toolRisk(text);
+}
+
+// The same for a connector. SQL counts only when it is the whole value, so a search for "how to drop a table" does not,
+// and neither does text inside the SQL.
+const SQL_RISKS = [
+  [/^(?:DROP\s+(?:TABLE|DATABASE|SCHEMA)\b|TRUNCATE\b|ALTER\s+TABLE\b.*\bDROP\s+COLUMN\b|DELETE\s+FROM\b(?!.*\bWHERE\b))/is, "deletes data from a database"],
+  [/^UPDATE\b(?=.*\bSET\b)(?!.*\bWHERE\b)/is, "changes every row of a database table"],
+];
+const ONLY_LOOKS_UP = /(?:^|_)(?:search|find|docs?|explain|validate|format|lint)(?:_|$)/;
+const REMOVES_WHOLE = /(?:^|_)(?:delete|drop|destroy|remove|wipe|truncate|reset|purge)_(?:\w+_)?(?:project|database|db|branch|table|collection|schema|bucket|instance|cluster|volume|service|app|site|repo|repository)s?$/;
+const HOLDS_SQL = /sql|query|queries|statement|command|script|migration/i;
+// The texts of a call that are meant to be run, and not, for example, the text of a message.
+const toRun = (value, runs = false, depth = 0) => {
+  if (typeof value === "string") return runs ? [value] : [];
+  if (!value || typeof value !== "object" || depth > 4) return [];
+  return Object.entries(value).flatMap(([key, item]) => toRun(item, runs || HOLDS_SQL.test(key), depth + 1));
+};
+export function connectorRisk(tool, input) {
+  if (!/^mcp__/.test(tool) || /^mcp__.*stingyroute/i.test(tool)) return "";
+  const action = tool.split("__").at(-1).replace(/([a-z])([A-Z])/g, "$1_$2").replace(/-/g, "_").toLowerCase();
+  if (ONLY_LOOKS_UP.test(action)) return "";
+  if (REMOVES_WHOLE.test(action)) return REMOVES;
+  if (/(?:^|_)delete_many$/.test(action) && !Object.keys(input?.filter || {}).length) return SQL_RISKS[0][1];
+  for (const text of toRun(input)) {
+    const bare = text.replace(/'(?:[^']|'')*'/g, "''").replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, " ");
+    for (const statement of bare.split(";")) {
+      const found = SQL_RISKS.find(([pattern]) => pattern.test(statement.trim()));
+      if (found) return found[1];
+    }
+  }
+  return "";
 }
 
 const UNQUOTED = /^["']|["']$/g;
@@ -127,7 +177,7 @@ const UNQUOTED = /^["']|["']$/g;
 // Whether a shell command writes to the project. It only has to notice the usual ways, because Claude Code also lists
 // what a command changed after it ran.
 export function shellWrites(command, cwd) {
-  const text = String(command || "");
+  const text = withoutHarmless(String(command || ""));
   // What a program is given as text is not shell, apart from the file it is sent to.
   const targets = [];
   const bare = text
@@ -190,6 +240,8 @@ export function beforeCall(all, { session, prompt, tool, input, cwd, now }) {
     if (agreed || !shellWrites(input?.command, cwd)) return pass;
     return unexplained("It wants to run a command that changes files", input.command);
   }
+  const lost = connectorRisk(tool, input);
+  if (lost) return { entries, verdict: ask(`Hard to undo: this ${lost}.\n\n${plain(tool.replace(/^mcp__/, "").replace(/__/g, ": "), 80)}: ${plain(toRun(input).join(" ") || JSON.stringify(input ?? {}), 300)}`) };
   const target = input?.file_path || input?.notebook_path;
   if (!FILE_TOOLS.has(tool) || typeof target !== "string") return pass;
   const file = fullPath(target, cwd);
@@ -277,8 +329,8 @@ export function holdBack(all, { session, prompt, tool, input, cwd, now }) {
     if (agreed && files.length && !extra.length) return { entries, reason: "" };
     return hold(agreed && extra.length ? `the user has not agreed to a change of ${extra.slice(0, LIST_MAX).map((file) => shown(file, cwd)).join(", ")}. Explain again, with all files.` : "the user wants to know what will change before you change files.");
   }
-  if (!SHELL_TOOLS.has(tool)) return { entries, reason: "" };
-  const risk = riskOf(command);
+  const risk = SHELL_TOOLS.has(tool) ? riskOf(command) : connectorRisk(tool, input);
+  if (!risk && !SHELL_TOOLS.has(tool)) return { entries, reason: "" };
   if (risk && !(old.title && old.hard && mine)) return hold(`this command ${risk}, which is hard to undo. Say so in the changes, and set undo to "hard".`);
   if (risk || agreed || !shellWrites(command, cwd)) return { entries, reason: "" };
   return hold("the user wants to know what will change before you change files.");

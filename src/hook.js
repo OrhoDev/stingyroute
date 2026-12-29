@@ -232,7 +232,8 @@ function canonicalInput(value) {
   }
 }
 
-function loopReason(count) {
+function loopReason({ count, turns }) {
+  if (turns) return `BLOCKED by StingyRoute: the same two tool calls took turns ${count} times and nothing changed. Change approach.`;
   return `BLOCKED by StingyRoute: identical tool call repeated ${count} times. Change approach.`;
 }
 
@@ -295,13 +296,17 @@ function noteLoopResult(payload) {
   const call = identifyHookCall("claude", payload);
   if (!call) return;
   const hash = loopHash(call.name, call.input);
-  const result = crypto.createHash("sha256").update(JSON.stringify(payload.tool_response ?? payload.tool_output ?? null)).digest("hex").slice(0, 16);
+  const text = JSON.stringify(payload.tool_response ?? payload.tool_output ?? payload.error ?? null);
+  const short = (value) => crypto.createHash("sha256").update(value).digest("hex").slice(0, 16);
+  const result = short(text);
   const scope = loopScope(payload);
   updateStore("hook-loops.json", (entries) => {
     const last = entries.findLast((entry) => String(entry.scope || "") === scope);
     if (last?.hash !== hash) return entries;
     if (last.count > 1 && last.previous && last.previous !== result) last.count = 1;
     last.result = result;
+    // How long a run took says nothing about progress.
+    last.settled = short(text.replace(/\b\d+(?:\.\d+)?\s?(?:ms|s|sec|seconds?|m|min|minutes?)\b/g, ""));
     return entries;
   });
 }
@@ -333,6 +338,14 @@ export function loopScope(payload = {}) {
   return body.agent_id ? `${scope}\n${body.agent_id}` : scope;
 }
 
+// Two calls that take turns, each with the same result every time. Returns how often this one would now have run, or 0.
+function takingTurns(entries, hash, threshold) {
+  const rounds = Math.max(3, threshold);
+  const past = entries.slice(-2 * (rounds - 1));
+  if (past.length < 2 * (rounds - 1) || past[0].hash !== hash || past[1].hash === hash) return 0;
+  return past.every((entry, i) => entry.settled && entry.hash === past[i % 2].hash && entry.settled === past[i % 2].settled) ? rounds : 0;
+}
+
 export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.now(), scope = "") {
   ensureHome();
   const file = hookHomeFile("hook-loops.json");
@@ -349,8 +362,10 @@ export function recordHookLoop(toolName, toolInput, settings = {}, now = Date.no
     const last = entries.findLast((entry) => String(entry.scope || "") === scope);
     let count = 1;
     if (last && last.hash === hash) count = Number(last.count || 0) + 1;
+    const turns = takingTurns(entries.filter((entry) => String(entry.scope || "") === scope), hash, threshold);
     entries.push({ hash, count, at: now, scope, ...(count > 1 && last.result ? { previous: last.result } : {}) });
     atomicWriteJson(file, { entries: entries.slice(-LOOP_MAX) });
+    if (count < threshold && turns) return { blocked: true, count: turns, turns: true };
     return { blocked: count >= threshold, count };
   });
 }
@@ -943,13 +958,16 @@ export function handleHookEvent({ target, event, payload, config = loadHookConfi
       if (problem) return { stdout: { ...(popup || allowed), systemMessage: problem }, exitCode: 0 };
       return { stdout: refused || held ? denyPayload(target, refused || held) : popup || allowed, exitCode: 0 };
     }
-    const denied = denyPayload(target, loopReason(loop.count));
+    const denied = denyPayload(target, loopReason(loop));
     if (target === "gemini-cli") return denied;
     return { stdout: denied, exitCode: 0 };
   }
   if (event === "session-start" && target === "codex") return config.settings?.explainFirst === true && canAsk(payload) ? startCodex(payload) : { stdout: {}, exitCode: 0 };
   if (event === "tool-failed") {
-    if (target === "claude") noteChecked(payload, true);
+    if (target === "claude") {
+      noteLoopResult(payload);
+      noteChecked(payload, true);
+    }
     return { stdout: {}, exitCode: 0 };
   }
   if (event === "subagent-stop") {
