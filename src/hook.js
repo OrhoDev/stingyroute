@@ -8,7 +8,8 @@ import { DEFAULT_SETTINGS, atomicWriteJson, ensureHome, loadConfig, stingyHome }
 import { classifyContentKind, optimizeText, sortKeysDeep, estimateTokensFromText, redactSecrets } from "./optimizer.js";
 import { writeBlob } from "./blobs.js";
 import { filterCliOutput } from "./cli-filters.js";
-import { forgetRead, forgetSession, observeRead, readTarget } from "./reread.js";
+import { SNAPSHOT_TEXT, filterDomText, outlinePage } from "./dom-filter.js";
+import { forgetRead, forgetSession, observeRead, readTarget, screenTarget } from "./reread.js";
 import { countSubagentStart, countToolCall, endedNote, finishSubagent, subagentLimit, untoldEnds } from "./subagent-limits.js";
 import { checkedMessage, noteCall, withChanged } from "./checked.js";
 import { findProgram } from "./find-binary.js";
@@ -16,7 +17,7 @@ import { exposedSecret, forAgent, forUser, isEnvFile, secretIn } from "./secret-
 import { changedBy, noteNow, nowCards } from "./now.js";
 import { changedSince, copyBefore, hasCopy } from "./undo.js";
 import { EXPLAIN_TOOL, SESSION_NOTE, afterCall, askingNote, beforeCall, canAsk, canChange, holdBack, isUsers, patchFiles, refOf, shellWrites } from "./explain-first.js";
-import { BLIND_REPEATS, near, screenAction, showsScreen } from "./screen-actions.js";
+import { BLIND_REPEATS, BROWSER_TOOL, near, screenAction, showsScreen } from "./screen-actions.js";
 import { updateNotice } from "./update-check.js";
 import { noteLongChat, resumeNotice, transcriptTokens } from "./long-chat.js";
 
@@ -388,9 +389,26 @@ function meaningful(rawChars, savedChars, redacted) {
   return rawChars > 0 && savedChars / rawChars >= 0.05;
 }
 
+// A web page as a browser tool gives it. Cutting out its middle would hide the button the agent is looking for, so a page
+// loses clutter instead, and a long one its long texts too. HTML loses its scripts and styles, and can still be cut.
+function optimizePage(text, toolName, config, blobDir) {
+  if (!BROWSER_TOOL.test(toolName)) return null;
+  const clean = redactSecrets(text);
+  const filtered = filterDomText(clean);
+  if (!SNAPSHOT_TEXT.test(clean) && filtered === clean) return null;
+  const max = config.settings?.singleToolMaxChars ?? 12000;
+  const outline = max > 0 && filtered.length > max ? outlinePage(clean) : null;
+  const short = outline && outline.length < filtered.length * 0.9
+    ? `${outline}\n[StingyRoute left out empty levels and the ends of long texts. Every button, link and field is here. Full page: blob:${writeBlob(clean, blobDir)}; use read_blob to inspect]`
+    : filtered;
+  return { text: short, whole: SNAPSHOT_TEXT.test(clean), redacted: clean !== text };
+}
+
 function optimizeString(text, toolName, config, command = "") {
   const blobDir = config.runtime?.blobSpilloverDir || path.join(stingyHome(), "blobs");
-  const filtered = config.settings?.cliFilters === false ? null : filterCliOutput(text, { toolName, command });
+  const page = optimizePage(text, toolName, config, blobDir);
+  if (page?.whole) return { text: page.text, redacted: page.redacted, rawChars: text.length, savedChars: Math.max(0, text.length - page.text.length) };
+  const filtered = page ? { text: page.text, lossy: true } : config.settings?.cliFilters === false ? null : filterCliOutput(text, { toolName, command });
   let input = filtered ? filtered.text : text;
   if (filtered?.lossy) input += `\n[StingyRoute compacted this output; full raw output saved: blob:${writeBlob(redactSecrets(text), blobDir)}]`;
   const optimized = optimizeText(input, {
@@ -645,6 +663,30 @@ function slimValue(value, toolName, config, stats, command = "") {
   return next;
 }
 
+// A screenshot that is the same as the one before it. The words around it stay.
+function sameScreen(payload, config) {
+  const raw = payload.tool_response;
+  if (config.settings?.rereadReferences === false || !BROWSER_TOOL.test(payload.tool_name || "") || !Array.isArray(raw)) return null;
+  const images = raw.filter((part) => part?.type === "image");
+  const target = screenTarget(payload, images);
+  if (!target) return null;
+  let same;
+  try {
+    same = updateRereads((entries) => observeRead(entries, target));
+  } catch {
+    return null;
+  }
+  if (!same) return null;
+  const note = { type: "text", text: "[StingyRoute: the screen is exactly the same as in your previous screenshot, so nothing visible has changed. Take another screenshot to see it in full.]" };
+  let noted = false;
+  return raw.flatMap((part) => {
+    if (part?.type !== "image") return [part];
+    if (noted) return [];
+    noted = true;
+    return [note];
+  });
+}
+
 function claudeOutput(payload, config) {
   const toolName = payload.tool_name || payload.toolName || "";
   const raw = payload.tool_response ?? payload.tool_output;
@@ -654,7 +696,9 @@ function claudeOutput(payload, config) {
   // File contents stay exact. A placeholder in place of a key could be written back over the real one.
   if (/^(Read|NotebookRead|Edit|MultiEdit|Write|NotebookEdit)$/.test(toolName)) return {};
   const stats = { rawChars: 0, savedChars: 0, redacted: false };
-  const cleaned = slimValue(raw, toolName, config, stats, commandOf(payload.tool_input));
+  const unchanged = sameScreen(payload, config);
+  const cleaned = slimValue(unchanged || raw, toolName, config, stats, commandOf(payload.tool_input));
+  if (unchanged) return { hookSpecificOutput: { hookEventName: "PostToolUse", updatedToolOutput: cleaned }, _stats: stats };
   // Claude Code already saved this output to a file and sends only a short preview, so trimming saves nothing.
   if (raw.persistedOutputPath) stats.savedChars = 0;
   if (!meaningful(stats.rawChars, stats.savedChars, stats.redacted)) return {};

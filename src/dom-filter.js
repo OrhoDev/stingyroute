@@ -11,6 +11,9 @@ const REF = / ?\[ref[=_]\w+\]/g;
 const MIN_REPEAT = 3;
 const MIN_TREE_LINES = 20;
 
+// Text in which every ref is a target for the next action, in Playwright's or Anthropic's way of writing it.
+export const SNAPSHOT_TEXT = /\[ref(?:=[A-Za-z0-9]+|_\d+)\]|["']ref["']?\s*:\s*["'](?:ref_\d+|[a-z]*\d*e\d+)["']|Snapshot changes since r\d+|^\s*#{0,6}\s*Snapshot r\d+|^### Snapshot\b/m;
+
 const indentOf = (line) => line.length - line.trimStart().length;
 
 export function looksLikeTree(text) {
@@ -62,4 +65,37 @@ export function filterDomText(text) {
   if (/Snapshot changes since r\d+/.test(text)) return text;
   if (/^\s*(?:<!doctype\s+html|<html[\s>])/i.test(text)) return filterHtml(text);
   return looksLikeTree(text) ? filterTree(text) : text;
+}
+
+const LONG_TEXT = 200;
+// "- listitem [ref=e4]:" once its ref is gone: a level of the page that says nothing by itself.
+const BARE = /^(?:- )?[a-z]+:?$/;
+
+// A long page tree with everything that can be used and read at a glance: every line that may be clicked or filled in
+// stays as it is, headings and names stay, levels without a name go, and long text is shortened. Null when the text is
+// not a tree, or is a list of changes, which only reads correctly whole.
+export function outlinePage(text) {
+  if (/Snapshot changes since r\d+/.test(text) || !looksLikeTree(text)) return null;
+  const open = [];
+  const out = [];
+  for (const line of text.split("\n")) {
+    if (!TREE_LINE.test(line)) {
+      out.push(line);
+      continue;
+    }
+    const indent = indentOf(line);
+    while (open.length && open.at(-1).indent >= indent) open.pop();
+    let shown = line.trim();
+    if (!INTERACTIVE.test(line) && !/\[(?:active|focused|selected|checked|expanded)/.test(line)) {
+      shown = shown.replace(REF, "");
+      if (shown.length > LONG_TEXT) shown = `${shown.slice(0, LONG_TEXT)}...`;
+      if (BARE.test(shown)) {
+        open.push({ indent, shown: false });
+        continue;
+      }
+    }
+    out.push(" ".repeat(open.filter((level) => level.shown).length) + shown);
+    open.push({ indent, shown: true });
+  }
+  return out.join("\n");
 }

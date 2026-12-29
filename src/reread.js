@@ -63,6 +63,14 @@ export function readTarget(payload) {
   };
 }
 
+// The same for a screenshot. Only the latest one of a conversation is kept in mind, whatever tool took it.
+export function screenTarget(payload, images) {
+  const transcript = String(payload?.transcript_path || "");
+  const sessionId = String(payload?.session_id || "");
+  if (!sessionId || !transcript || !images.length) return null;
+  return { session: digest(JSON.stringify([sessionId, payload.agent_id || ""])), scope: digest(sessionId), key: "screen", hash: digest(JSON.stringify(images)), transcript };
+}
+
 // Updates `entries` in place and returns { entries, reference }. A reference is only served once in a row:
 // reading the same file yet again returns the full text, in case the earlier copy left the context.
 export function observeRead(stored, target, now = Date.now()) {
