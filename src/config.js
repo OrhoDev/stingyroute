@@ -233,6 +233,8 @@ export const DEFAULT_SETTINGS = {
   longChatWarning: 150_000,
   // Claude Code shows a popup that says in plain words what will change, before the first edit of each request.
   explainFirst: false,
+  // Agents that use the proxy ask in their chat before something that is hard to undo. An agent nobody watches stops there.
+  askInChat: false,
   runtimes: Object.freeze({ wakeIdleMinutes: DEFAULT_WAKE_IDLE_MINUTES }),
   cacheKeepWarm: DEFAULT_CACHE_KEEP_WARM,
   cacheAwareRouting: DEFAULT_CACHE_AWARE_ROUTING,
@@ -552,12 +554,13 @@ export function enableSubscriptionPassthrough(kind, options) {
   return editSettingsFile((settings) => ({ subscriptionPassthrough: { ...settings?.subscriptionPassthrough, [kind]: true } }), options);
 }
 
+export const setAskInChat = (on, options) => editSettingsFile(() => ({ askInChat: on }), options);
 export const setExplainFirst = (on, options) => editSettingsFile(() => ({ explainFirst: on }), options);
 
 // Whether the user has already said yes or no to "explain first".
-export function explainFirstChosen({ cwd = process.cwd(), local = false } = {}) {
+export function explainFirstChosen({ cwd = process.cwd(), local = false, name = "explainFirst" } = {}) {
   const file = firstExisting(providersCandidates(cwd, local));
-  return Boolean(file) && typeof parseJsonText(readUtf8File(file), "damaged providers.json").settings?.explainFirst === "boolean";
+  return Boolean(file) && typeof parseJsonText(readUtf8File(file), "damaged providers.json").settings?.[name] === "boolean";
 }
 
 function editSettingsFile(change, { cwd = process.cwd(), local = false } = {}) {
@@ -726,6 +729,8 @@ export function validateConfig(raw) {
   settings.longChatWarning = nonNegative(settings.longChatWarning ?? DEFAULT_SETTINGS.longChatWarning, "settings.longChatWarning");
   settings.explainFirst ??= DEFAULT_SETTINGS.explainFirst;
   if (typeof settings.explainFirst !== "boolean") throw new Error("settings.explainFirst must be true or false");
+  settings.askInChat ??= DEFAULT_SETTINGS.askInChat;
+  if (typeof settings.askInChat !== "boolean") throw new Error("settings.askInChat must be true or false");
   settings.runtimes = normalizeRuntimes(settings.runtimes);
   settings.cacheKeepWarm = normalizeCacheKeepWarm(settings.cacheKeepWarm);
   settings.cacheAwareRouting = normalizeCacheAwareRouting(settings.cacheAwareRouting);
@@ -1056,6 +1061,8 @@ export function mergeEditableConfig(live, payload) {
   settings.longChatWarning = nonNegative(settings.longChatWarning ?? DEFAULT_SETTINGS.longChatWarning, "settings.longChatWarning");
   settings.explainFirst ??= DEFAULT_SETTINGS.explainFirst;
   if (typeof settings.explainFirst !== "boolean") throw new Error("settings.explainFirst must be true or false");
+  settings.askInChat ??= DEFAULT_SETTINGS.askInChat;
+  if (typeof settings.askInChat !== "boolean") throw new Error("settings.askInChat must be true or false");
   settings.runtimes = normalizeRuntimes({
     ...live.settings?.runtimes,
     ...plainObject(payload.settings?.runtimes, "settings.runtimes"),

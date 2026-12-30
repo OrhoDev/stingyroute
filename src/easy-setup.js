@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { backgroundChosen, backgroundOn, noteBackgroundChoice, saveEnvKeys, turnBackgroundOn } from "./background.js";
-import { detectProviderKeys, explainFirstChosen, loadConfig, resolveApiKey, setExplainFirst } from "./config.js";
+import { detectProviderKeys, explainFirstChosen, loadConfig, resolveApiKey, setAskInChat, setExplainFirst } from "./config.js";
 import { findBinary, missingInWsl } from "./find-binary.js";
 import { SELF, codexPluginState, hasManualCodexHooks, hasManualHooks, pluginState, setupClaude, setupCodex } from "./setup-cli.js";
 
@@ -90,6 +90,12 @@ export async function easySetup({ env = process.env, log = console.log, ask = nu
   // Only agents with API keys need the proxy, so nobody else is asked. An existing startup item is brought up to date.
   let background = backgroundOn({ env, ...startup });
   const proxied = keys.length || providers.length;
+  // Off unless the user types yes, because an agent that nobody watches would stop at the question.
+  let chatAsks = config.settings?.askInChat === true;
+  if (proxied && ask && !chatAsks && !explainFirstChosen({ name: "askInChat" })) {
+    const on = await ask("\nShould your other agents, the ones with API keys, ask in their chat before something that is hard to undo, such as deleting a folder? An agent that runs with nobody watching would stop at that question. [y/N] ", false);
+    if (attempt(() => setAskInChat(on))) chatAsks = on;
+  }
   if (proxied && ask && !background && !backgroundChosen()) {
     if (await ask("\nShould StingyRoute run in the background and start with your computer, so agents with API keys can always reach it? This keeps your API keys in its folder on this computer. [Y/n] ")) background = "new";
     else attempt(() => noteBackgroundChoice(false));
@@ -117,6 +123,7 @@ export async function easySetup({ env = process.env, log = console.log, ask = nu
   else if (offer && !ask) log(`  - Recommended, ask the user first: ${claude.found ? "Claude" : "Codex"} says in plain words what it will change and waits for an OK, and changes can be undone. Turn that on with: ${SELF} explain on`);
   if (background) log(`  - API keys: StingyRoute runs in the background. Point your agent at http://127.0.0.1:${config.runtime.port}. Turn that off with: ${SELF} background off`);
   else if (proxied) log(`  - API keys: run "${SELF} start", then point your agent at http://127.0.0.1:${config.runtime.port}`);
+  if (chatAsks && proxied) log(`  - Other agents ask in their chat before something hard to undo. Answer yes to go ahead. Turn this off with: ${SELF} explain agents off`);
   if (!ready && !failed && !claude.note) log(`\nNothing to set up yet. For agents on free providers or API keys, run: ${SELF} connect`);
   return ready && !failed;
 }

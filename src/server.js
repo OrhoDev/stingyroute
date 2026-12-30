@@ -19,8 +19,11 @@ import { anthropicRequestToOpenAI, openaiResponseToAnthropic, openaiJsonToAnthro
 import { CODEX_WAIT_TOOLS, responsesRequestToChat, responsesToolMap, chatResponseToResponses, streamChatToResponsesSse, responsesFailedSse } from "./adapters/responses-front.js";
 import { parseUsage, normalizeOpenAISse } from "./adapters/openai.js";
 import { isOpenRouterUrl } from "./adapters/http.js";
-import { handleHookEvent, readHookState, readNow, subagentStops } from "./hook.js";
+import { handleHookEvent, hooksAsk, readHookState, readNow, subagentStops } from "./hook.js";
 import { cardText } from "./now.js";
+import { watchAgent, watchedAgents } from "./agent-watch.js";
+import { questionFor, withHeldBlocks, withHeldCalls } from "./ask-in-chat.js";
+import { copyFirst } from "./agent-copy.js";
 import { hostIsLocal, remoteIsLoopback, hasForwardingHeaders, bindIsLoopback, keysMatch, isDirectLoopback } from "./net-guard.js";
 import { laneKey, noteStall } from "./affinity.js";
 import { confirmedLoop, claudeSubEnabled, claudeSubRoute, handleClaudeSub, offloadHeaders, hintHeaders } from "./passthrough-claude.js";
@@ -29,7 +32,7 @@ import { handleNativeResponses, planNativeResponses } from "./native-responses.j
 import { observeCompaction, observeSessionLedger, spliceJson } from "./passthrough-common.js";
 import { injectLedger, ledgerSnapshot } from "./ledger.js";
 import { redactLogText } from "./redact.js";
-import { fleetRows, prefixTax } from "./fleet.js";
+import { fleetIdentity, fleetRows, prefixTax } from "./fleet.js";
 import { noteClientRequest, noteUpstreamRequest, runWithDiagnostics } from "./mcp-bloat.js";
 import { savingsSummary, shadowBasis } from "./pricing.js";
 import { autoOffloadActive, computePace } from "./pace.js";
@@ -429,6 +432,26 @@ function sessionIdOf(headers, body) {
   return typeof id === "string" ? id : "";
 }
 
+const withHeld = (body) => {
+  const messages = withHeldCalls(body.messages);
+  return messages === body.messages ? body : { ...body, messages };
+};
+
+// The question for the user that goes out in place of a risky reply, or "". A failure here must not let the call through.
+function askInChat(config, identity, messages, reply, cwd = "") {
+  if (config.settings?.askInChat !== true) return "";
+  const session = identity?.session || "";
+  const question = questionFor({ session: `${session}|${identity?.agentId || ""}`, messages, reply, cwd });
+  return question && !hooksAsk(session, config.settings) ? question : "";
+}
+
+// Copies the project before the first change of a request, so that it can be undone. An agent on another computer names
+// folders that mean nothing here.
+async function copyBeforeChange(req, config, entry, reply) {
+  if (config.settings?.askInChat !== true || !entry || !isDirectLoopback(req, config) || hooksAsk(entry.session, config.settings)) return;
+  await copyFirst(entry, reply);
+}
+
 function sendBlocked(res, model, message, { anthropic, stream }) {
   if (stream) {
     res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
@@ -567,6 +590,10 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     return sendBlocked(res, openaiBody.model, history.message, { anthropic, stream });
   }
 
+  // An offloaded side request belongs to a session that is watched elsewhere.
+  const identity = onUnavailable ? null : fleetIdentity(headers, openaiBody);
+  const watch = (reply, asks) => watchAgent(identity, { headers, messages: loopMessages, tools: openaiBody.tools, reply, asks });
+  const started = watch();
   const replyModel = responseModel || parsed.model;
   // An offloaded side request is not this session's own conversation.
   if (!onUnavailable) {
@@ -583,7 +610,7 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   try {
   try {
     const inbound = anthropic && !onUnavailable ? "anthropic" : "";
-    const args = { config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound, keepWarm, unsupported, live };
+    const args = { config, body: withHeld(openaiBody), headers, log: stream ? null : logLine, signal: abort.signal, clientBody: anthropic ? withHeldBlocks(parsed) : parsed, inbound, keepWarm, unsupported, live };
     // An offloaded subscription turn (onUnavailable) is not API-key traffic, and already has its own target.
     result = await routeWithLanePolicies(args, onUnavailable ? {} : req.headers);
   } catch (err) {
@@ -619,6 +646,10 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
     }
     const loop = checkResponseLoop(loopMessages, result.json, config.settings);
     if (loop.blocked && onUnavailable) return fallBack();
+    const question = loop.blocked || onUnavailable ? "" : askInChat(config, identity, loopMessages, result.json, started?.root);
+    watch(loop.blocked ? {} : result.json, Boolean(question));
+    if (question) return sendBlocked(res, replyModel, question, { anthropic, stream });
+    if (!loop.blocked) await copyBeforeChange(req, config, started, result.json);
     if (loop.blocked) {
       noteStall(laneKey(parsed, headers));
       recordLoopBlock(loadState());
@@ -673,6 +704,10 @@ async function handleChat(req, res, config, { anthropic, parsed: preParsed, head
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(loopMessages, assembled, config.settings);
   if (loop.blocked && onUnavailable) return fallBack();
+  const question = loop.blocked || onUnavailable ? "" : askInChat(config, identity, loopMessages, assembled, started?.root);
+  watch(loop.blocked ? {} : assembled, Boolean(question));
+  if (question) return live?.started ? live.block(question) : sendBlocked(res, replyModel, question, { anthropic, stream });
+  if (!loop.blocked) await copyBeforeChange(req, config, started, assembled);
   if (loop.blocked) {
     noteStall(laneKey(parsed, headers));
     recordLoopBlock(loadState());
@@ -817,13 +852,22 @@ async function handleResponses(req, res, config) {
     return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
   }
 
+  const identity = fleetIdentity(req.headers, { messages: openaiBody.messages, prompt_cache_key: parsed.prompt_cache_key });
+  const watch = (reply, asks) => watchAgent(identity, { headers: req.headers, messages: loopMessages, tools: openaiBody.tools, reply, asks });
+  const sendQuestion = (question) => {
+    const blocked = openaiBlockedJson(openaiBody.model, question);
+    if (!stream) return json(res, 200, chatResponseToResponses(blocked, parsed.model || openaiBody.model));
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache" });
+    res.end(streamChatToResponsesSse(blocked, parsed.model || openaiBody.model));
+  };
+  const started = watch();
   const ledger = observeSessionLedger(openaiBody.messages, config, ledgerMeta(req, parsed));
   openaiBody = injectLedger(openaiBody, ledger, { enabled: config.settings?.sessionLedgerInject === true });
   let result;
   try {
   // The chat body has no prompt_cache_key, so hand it on for the session view.
   const headers = typeof parsed.prompt_cache_key === "string" ? { ...req.headers, "x-stingy-conversation": parsed.prompt_cache_key } : req.headers;
-  result = await routeWithLanePolicies({ config, body: openaiBody, headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound: "responses" }, req.headers);
+  result = await routeWithLanePolicies({ config, body: withHeld(openaiBody), headers, log: stream ? null : logLine, signal: abort.signal, clientBody: parsed, inbound: "responses" }, req.headers);
   // routeChat records spend for any upstream attempt, including client aborts.
   // A fully buffered stream is only accounted below, so account it here if the client already left.
   if (abort.signal.aborted) {
@@ -848,6 +892,10 @@ async function handleResponses(req, res, config) {
       return json(res, result.status, result.json);
     }
     const loop = checkResponseLoop(loopMessages, result.json, loopSettings);
+    const question = loop.blocked ? "" : askInChat(config, identity, loopMessages, result.json, started?.root);
+    watch(loop.blocked ? {} : result.json, Boolean(question));
+    if (question) return sendQuestion(question);
+    if (!loop.blocked) await copyBeforeChange(req, config, started, result.json);
     if (loop.blocked) {
       noteStall(laneKey(parsed, req.headers));
       recordLoopBlock(loadState());
@@ -883,6 +931,10 @@ async function handleResponses(req, res, config) {
   if (assembled.id) usage.id = assembled.id;
   finalizeStreamAccounting({ config, result, usage, log: logLine });
   const loop = checkResponseLoop(loopMessages, assembled, loopSettings);
+  const question = loop.blocked ? "" : askInChat(config, identity, loopMessages, assembled, started?.root);
+  watch(loop.blocked ? {} : assembled, Boolean(question));
+  if (question) return sendQuestion(question);
+  if (!loop.blocked) await copyBeforeChange(req, config, started, assembled);
   if (loop.blocked) {
     noteStall(laneKey(parsed, req.headers));
     recordLoopBlock(loadState());
@@ -1040,7 +1092,7 @@ async function handleProxyRequest(req, res, config, keepWarm) {
       if (req.method === "GET" && pathname === "/api/now") {
         const keyed = config.runtime.proxyApiKey && keysMatch(extractKey(req), config.runtime.proxyApiKey);
         if (!keyed && !isDirectLoopback(req, config)) return json(res, 403, { error: { message: "This view is local-only" } });
-        return json(res, 200, { cards: readNow({ fleet: fleetRows() }).map((card) => ({ ...card, text: cardText(card) })) });
+        return json(res, 200, { cards: readNow({ fleet: fleetRows(), watched: watchedAgents() }).map((card) => ({ ...card, text: cardText(card) })) });
       }
       if (req.method === "GET" && pathname === "/api/balances") {
         return json(res, 200, await readOpenRouterBalance(config));

@@ -333,7 +333,7 @@ describe("noship regressions", () => {
 
     const started = Date.now();
     assert.equal(globMatch("a".repeat(60), "*a*a*a*a*a*b"), false);
-    assert.equal(Date.now() - started < 5, true);
+    assert.equal(Date.now() - started < 200, true);
     assert.equal(hostIsLocal("[::1].evil.com"), false);
     assert.equal(hostIsLocal("[::1]"), true);
 

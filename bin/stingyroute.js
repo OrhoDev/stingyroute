@@ -123,6 +123,7 @@ Usage (bring your own API keys):
                                             --subagents 0.50 limits its spend with API keys,
                                             --max-subagents 20 how many one session may start
   stingyroute explain on|off                Claude Code says in plain words what will change, before it changes files.
+  stingyroute explain agents on|off         Agents that use the proxy ask in their chat before something hard to undo.
   stingyroute background on|off             Run in the background and start with your computer.
   stingyroute now                           Show what your agents are doing, and which ones need you.
   stingyroute undo [list | <number>]        Put a project back to how it was before the agent changed it.

@@ -310,12 +310,13 @@ function noProviderNotice(config, env) {
     : `No provider in providers.json is turned on and has a key. Run "${SELF} connect" for free providers, or "${SELF} init" for your own keys.`;
 }
 
-export async function confirm(question) {
+export async function confirm(question, enterIsYes = true) {
   const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
   try {
     // Ctrl+C or a closed terminal counts as no.
     const closed = new Promise((resolve) => rl.once("close", () => resolve("n")));
-    return /^(y|yes|)$/i.test(String(await Promise.race([rl.question(question), closed])).trim());
+    const answer = String(await Promise.race([rl.question(question), closed])).trim();
+    return answer ? /^y(es)?$/i.test(answer) : enterIsYes;
   } finally {
     rl.close();
   }

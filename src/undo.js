@@ -392,7 +392,7 @@ export const describeResult = ({ restored, removed, failed }) => `Done. ${restor
 
 export async function runUndoCli(args, { cwd = process.cwd(), log = console.log, ask = null } = {}) {
   const root = findProject(cwd);
-  if (!root) throw new Error('There is no safety copy for this folder. StingyRoute makes them in Claude Code and Codex while "stingyroute explain on" is set.');
+  if (!root) throw new Error('There is no safety copy for this folder. StingyRoute makes them in Claude Code and Codex while "stingyroute explain on" is set, and for agents that use the proxy while "stingyroute explain agents on" is set.');
   const copies = listCopies(root);
   const want = args._[1];
   if (want === "list") {

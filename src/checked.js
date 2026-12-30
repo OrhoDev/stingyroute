@@ -29,6 +29,11 @@ const reachedPage = (tool, response, failed) => !failed && !NO_PAGE.test(tool.sp
 // "npm test | tail" succeeds even when the tests fail, so the output counts as well.
 const FAILED = /\b[1-9]\d*\s+(?:tests?\s+)?(?:failed|failing|failures?|errors?)\b|^(?:#|ℹ)\s*fail\s+[1-9]|\bfail(?:ed|ures?)?[:=]\s*[1-9]|^FAIL(?:ED)?\b|^\s*✖|^not ok\b|\berror TS\d+|\bnpm ERR!|^Traceback \(most recent|^\w*Error: /im;
 
+// A test command that found no tests shows nothing. One run may have several parts, so any test that passed counts.
+const NO_TESTS = /^(?:#|ℹ)\s*tests 0\s*$|\bno tests? (?:files? )?(?:found|ran|to run)\b|\bcollected 0 items\b|\brunning 0 tests\b|^\s*0 passing\b/im;
+const SOME_PASSED = /\b[1-9]\d*\s+(?:tests?\s+)?pass(?:ed|ing)\b|^(?:#|ℹ)\s*pass\s+[1-9]/im;
+const ranNothing = (kind, output) => kind === "tests" && NO_TESTS.test(output) && !SOME_PASSED.test(output) && !FAILED.test(output);
+
 export function checkOf(tool, input) {
   if (BROWSER.test(tool)) return { kind: "a look in the browser", what: "" };
   if (!SHELL_TOOLS.has(tool)) return null;
@@ -55,7 +60,7 @@ export function noteCall(entries, { session, prompt, tool, input, response, fail
     if (changed.length || unnamed) next = { ...next, files: [...new Set([...next.files, ...changed])].slice(0, 500), unnamed: next.unnamed || unnamed, check: null };
   }
   const check = BROWSER.test(tool) && !reachedPage(tool, response, failed) ? null : checkOf(tool, input);
-  if (check) next = { ...next, check: { kind: check.kind, what: check.what.replace(/\s+/g, " ").trim().slice(0, 60), ok: !failed && !FAILED.test(outputOf(response)), at: now } };
+  if (check && !ranNothing(check.kind, outputOf(response))) next = { ...next, check: { kind: check.kind, what: check.what.replace(/\s+/g, " ").trim().slice(0, 60), ok: !failed && !FAILED.test(outputOf(response)), at: now } };
   if (next === old) return entries;
   return [...entries.filter((entry) => entry !== old && now - entry.at <= KEEP_MS), { ...next, at: now }].slice(-KEEP);
 }
