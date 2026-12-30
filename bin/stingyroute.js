@@ -94,8 +94,28 @@ function parseArgs(argv) {
   return args;
 }
 
+const { version } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+const HEADLINE = `StingyRoute ${version}: a safety net for building with AI
+See what will change. Know if it was tested. Undo it if it's wrong.`;
+
 function printHelp() {
-  console.log(`StingyRoute: local spend control, prompt-cache debugging, and computer-use optimization for coding agents
+  console.log(`${HEADLINE}
+
+  stingyroute                               Set it up, or update it. Shows the plan and asks first.
+  stingyroute now                           See what your agents are doing, and which ones need you.
+  stingyroute undo                          Put a project back to how it was before the agent changed it.
+  stingyroute explain on|off                Claude Code and Codex say what will change, and ask first.
+  stingyroute explain agents on|off         Other agents ask before something hard to undo, and get undo.
+  stingyroute usage                         See where your Claude plan went.
+  stingyroute budget                        See today's spend with API keys, or set a daily limit.
+  stingyroute doctor                        Check your setup when something does not work.
+
+All commands: stingyroute help all
+`);
+}
+
+function printAllCommands() {
+  console.log(`${HEADLINE}
 
 Start here:
   stingyroute setup                         Find Claude Code, Codex and API keys, then set them up after one yes.
@@ -127,6 +147,7 @@ Usage (bring your own API keys):
   stingyroute background on|off             Run in the background and start with your computer.
   stingyroute now                           Show what your agents are doing, and which ones need you.
   stingyroute undo [list | <number>]        Put a project back to how it was before the agent changed it.
+  stingyroute --version                     Show which version this is.
   stingyroute stats
   stingyroute [--port 8787] receipt         Screenshot-friendly spend receipt from the running proxy
   stingyroute [--port 8787] doctor
@@ -666,6 +687,8 @@ if (invokedDirectly()) {
     else if (command === "hook") await exitWhenWritten(await runHookCli(args));
     else if (command === "mcp") await exitWhenWritten(await runMcpCli(args));
     else if (command === "clip") await exitWhenWritten(await runClipCli(args));
+    else if (["--version", "-v", "version"].includes(command)) console.log(version);
+    else if (args._[1] === "all") printAllCommands();
     else printHelp();
   } catch (err) {
     console.error(err.message || err);

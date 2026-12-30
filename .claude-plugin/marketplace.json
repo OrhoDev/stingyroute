@@ -6,7 +6,7 @@
     {
       "name": "stingyroute",
       "source": "./",
-      "description": "Trims bulky tool output and stops repeated tool calls in Claude Code. Works with a Claude subscription or an API key. Claude Code keeps talking straight to Anthropic."
+      "description": "A safety net for building with AI. See what will change, know if it was tested, and undo it if it's wrong. Also trims bulky tool output and stops repeated tool calls. Works with a Claude subscription or an API key. Claude Code keeps talking straight to Anthropic."
     }
   ]
 }

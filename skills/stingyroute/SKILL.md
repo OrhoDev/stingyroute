@@ -1,11 +1,11 @@
 ---
 name: stingyroute
-description: Install, configure, troubleshoot, or use StingyRoute, a local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Use when the user wants to connect a coding agent (Claude Code, Codex CLI, Gemini CLI, Cursor / Grok Build, OpenBot, Cline, OpenClaw, Goose, Pi, OpenCode, Aider) through StingyRoute with their own API keys, set daily budgets, find out why a prompt cache missed, connect its hooks or stdio MCP server, or debug a StingyRoute setup.
+description: Install, configure, troubleshoot, or use StingyRoute, a safety net for coding agents (asks before risky changes, shows whether they were tested, undoes them) and a local proxy with budgets. Use when the user wants to undo what an agent changed, be asked before changes, connect a coding agent (Claude Code, Codex CLI, Gemini CLI, Cursor / Grok Build, OpenBot, Cline, OpenClaw, Goose, Pi, OpenCode, Aider) through StingyRoute with their own API keys, set daily budgets, find out why a prompt cache missed, connect its hooks or stdio MCP server, or debug a StingyRoute setup.
 ---
 
 # StingyRoute
 
-StingyRoute is a zero-dependency local proxy between a coding agent and the model providers the user already pays for. It trims bulky tool output without changing anything the provider has already cached, passes Claude Code auto-mode checks through untouched, and stops runaway agents per lane. It runs on `http://127.0.0.1:8787` by default. Full reference: `docs/docs.html` in the StingyRoute repository, or https://github.com/OrhoDev/stingyroute/blob/main/docs/docs.html
+StingyRoute is a safety net for coding agents: a plugin for Claude Code and Codex, and a zero-dependency local proxy for other agents. `stingyroute now` shows what agents are doing, `stingyroute undo` puts a project back, `stingyroute explain on` makes Claude Code and Codex ask before changes, and `stingyroute explain agents on` does so for risky steps of agents that use the proxy. The proxy sits between an agent and the model providers the user already pays for. It trims bulky tool output without changing anything the provider has already cached, passes Claude Code auto-mode checks through untouched, and stops runaway agents per lane. It runs on `http://127.0.0.1:8787` by default. Full reference: `docs/docs.html` in the StingyRoute repository, or https://github.com/OrhoDev/stingyroute/blob/main/docs/docs.html
 
 ## 1. Preflight
 

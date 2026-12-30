@@ -151,10 +151,23 @@ describe("setup freefall and browser-use", () => {
     assert.match(browser.stdout, /^ANTHROPIC_BASE_URL=http:\/\/127\.0\.0\.1:9100$/m);
     assert.match(browser.stdout, /^PROXY_API_KEY=/m);
     assert.match(browser.stdout, /non-retryable/);
-    const help = await run(["help"], env);
+    const help = await run(["help", "all"], env);
     assert.match(help.stdout, /freefall or browser-use/);
     assert.match(help.stdout, /receipt/);
     for (const text of [freefall.stdout, browser.stdout, help.stdout]) ascii(text);
+  });
+
+  it("shows its version, a short help, and every command on request", async () => {
+    const env = cleanEnv({ STINGYROUTE_HOME: home });
+    const { version } = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+    for (const word of ["--version", "-v", "version"]) assert.equal((await run([word], env)).stdout, `${version}\n`);
+    for (const words of [[], ["help"], ["--help"]]) {
+      const { stdout } = await run(words, env);
+      assert.match(stdout, /^StingyRoute [\d.]+: a safety net/);
+      assert.match(stdout, /stingyroute undo/);
+      assert.match(stdout, /stingyroute help all/);
+      assert.ok(stdout.split("\n").length < 20);
+    }
   });
 
   it("prints a browser-use 1.0 snippet without default_headers, and keeps the 0.x settings apart", () => {

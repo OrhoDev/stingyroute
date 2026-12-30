@@ -51,13 +51,16 @@ function copyInOtherProcess(what) {
 // `entry` is what watchAgent() returned for this very request, because another chat may look like the same session.
 export async function copyFirst(entry, reply) {
   if (!entry || !extractResponseToolCalls(reply).some((call) => !ONLY_READS.test(nameOf(call)))) return;
-  if (!isLocalFolder(entry.root)) return;
+  const tell = (problem) => {
+    const now = watched(entry.session);
+    if (now?.prompt === entry.prompt) now.noUndo = problem;
+  };
+  if (!entry.root) return tell("This agent did not say which folder it works in.");
+  if (!isLocalFolder(entry.root)) return tell("StingyRoute can't copy the folder this agent works in: it is missing, or not on this computer.");
   const key = `${entry.prompt}\n${entry.root}`;
   if (!jobs.has(key)) {
     jobs.set(key, copyInOtherProcess({ root: entry.root, session: entry.session, prompt: entry.prompt }));
     while (jobs.size > MAX) jobs.delete(jobs.keys().next().value);
   }
-  const problem = await jobs.get(key);
-  const now = watched(entry.session);
-  if (now?.prompt === entry.prompt) now.noUndo = problem;
+  tell(await jobs.get(key));
 }

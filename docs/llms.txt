@@ -1,6 +1,6 @@
 # StingyRoute
 
-> StingyRoute is a standalone, zero-dependency local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents. Works with your own API keys, or a Claude or ChatGPT subscription. It trims bulky tool output without changing anything the provider has already cached, and it passes Claude Code auto-mode checks through untouched.
+> StingyRoute is a safety net for building with AI. See what will change, know if it was tested, and undo it if it's wrong. It is a plugin for Claude Code and Codex, and a zero-dependency local proxy with budgets for other coding agents. Works with your own API keys, or a Claude or ChatGPT subscription. It trims bulky tool output without changing anything the provider has already cached, and it passes Claude Code auto-mode checks through untouched.
 
 - Requires Node.js 20 or newer. There are no npm dependencies.
 - Runs locally at http://127.0.0.1:8787 by default. API keys stay on your machine.

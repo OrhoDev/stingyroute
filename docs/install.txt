@@ -1,8 +1,9 @@
 StingyRoute setup guide
 =======================
 
-StingyRoute is a standalone, zero-dependency local proxy for spend control,
-prompt-cache debugging, and computer-use optimization for coding agents. It works
+StingyRoute is a safety net for building with AI. See what will change, know if it
+was tested, and undo it if it's wrong. It is a plugin for Claude Code and Codex, and a
+local proxy with budgets for other coding agents. It has no dependencies. It works
 with a Claude or ChatGPT subscription or your own API keys. It trims bulky tool output
 without changing anything the provider has already cached, passes Claude Code
 auto-mode checks through untouched, and stops runaway agents with errors each
