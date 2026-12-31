@@ -18,7 +18,7 @@
 All of it is off until the user says yes. Do not decide this for them.
 
 - Claude Code and Codex: `npx stingyroute explain on`. The agent says in plain words what it will change and waits for an OK. It is asked again before risky steps, such as deleting a folder or a database table. Claude Code also shows whether anything was run to check the last change.
-- Agents that use the proxy, such as OpenCode or Cline: `npx stingyroute explain agents on`. They ask in their chat before risky steps. An agent that runs with nobody watching stops at the question. Tested with OpenCode only.
+- Agents that use the proxy, such as OpenCode or Cline: `npx stingyroute explain agents on`. They ask in their chat before risky steps. An agent that runs with nobody watching stops at the question. Tested with OpenCode 1.19.6 and 2.7.0 only.
 - `npx stingyroute undo` in the project folder puts files back to how they were before the last request. It does not cover online databases or anything already published.
 - `npx stingyroute now` shows what each agent is doing, which files it changed, and which one needs the user.
 
