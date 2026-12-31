@@ -50,7 +50,8 @@ beforeEach(() => {
   for (const name of ["bin", "home", "claude"]) fs.mkdirSync(path.join(dir, name));
   fs.writeFileSync(path.join(dir, "bin", "fake.cjs"), FAKE);
   env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(path|port|host|proxy_api_key|wsl_distro_name|fake_.*|.*_api_key)$/i.test(key)));
-  Object.assign(env, { PATH: path.join(dir, "bin"), STINGYROUTE_HOME: path.join(dir, "home"), CLAUDE_CONFIG_DIR: path.join(dir, "claude"), FAKE_OUT: path.join(dir, "out"), APPDATA: path.join(dir, "appdata"), XDG_CONFIG_HOME: path.join(dir, "config"), CODEX_HOME: path.join(dir, "codex") });
+  // macOS keeps startup items in the home folder, where background-real.test.js may have a real one at the same time.
+  Object.assign(env, { HOME: dir, USERPROFILE: dir, PATH: path.join(dir, "bin"), STINGYROUTE_HOME: path.join(dir, "home"), CLAUDE_CONFIG_DIR: path.join(dir, "claude"), FAKE_OUT: path.join(dir, "out"), APPDATA: path.join(dir, "appdata"), XDG_CONFIG_HOME: path.join(dir, "config"), CODEX_HOME: path.join(dir, "codex") });
   saved = Object.fromEntries([...PROVIDER_KEY_NAMES, "STINGYROUTE_HOME"].map((name) => [name, process.env[name]]));
   for (const name of PROVIDER_KEY_NAMES) delete process.env[name];
   process.env.STINGYROUTE_HOME = env.STINGYROUTE_HOME;

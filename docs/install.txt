@@ -67,6 +67,7 @@ This adds a plugin through Codex's own "codex plugin" command. Tell the user to
 start "codex" as usual, type "/hooks" the first time and trust the StingyRoute
 hooks. Never do that for them, and never bypass it. Until then nothing is
 stopped. Codex keeps its own login and talks straight to OpenAI.
+Then ask about the safety net as in A. It works in Codex too, with the same command.
 Undo: codex plugin remove stingyroute@stingyroute
 Only if the user also wants the dashboard and prompt cache: run
 "npx -y stingyroute setup codex", and they start "npx stingyroute codex" instead
@@ -89,6 +90,12 @@ For any other agent the user runs "npx stingyroute start" and leaves it running,
 the agent's base URL becomes http://127.0.0.1:8787 (Anthropic style) or
 http://127.0.0.1:8787/v1 (OpenAI style). Print exact settings with
 "npx stingyroute setup <runtime>", listed in section 4.
+Then ask the user: "Should these agents ask in their chat before something that is hard
+to undo, such as deleting a folder? StingyRoute then also copies your project before
+they change it, so 'npx stingyroute undo' can bring it back. An agent that runs with
+nobody watching would stop at the question." Do not decide this yourself. If they say
+yes, run:
+  npx -y stingyroute explain agents on
 Tell the user about the $0.50 daily paid cap and that the dashboard can change it.
 For several agents, offer each its own limit: "npx stingyroute budget <name> <dollars>",
 with the base URL http://127.0.0.1:8787/a/<name> (add /v1 for OpenAI style).
@@ -230,14 +237,20 @@ What works per tool:
   (npx stingyroute setup claude). Chat and Cowork: MCP tools only
 - GitHub Copilot: modifiedResult rewrite and loop deny
 - Cursor / Grok Build: MCP output rewrite only
-- Codex CLI: PreToolUse loop deny only
+- Codex CLI: PreToolUse loop deny, and the question before changes with "explain on"
 - Antigravity CLI (agy): PreToolUse loop deny only; pair with stingyroute mcp
 - Gemini CLI (legacy): BeforeTool loop deny only
-- OpenCode: use the stdio MCP server
+- OpenCode and other agents with API keys: the proxy (section 4), with "explain agents on"
+  for the safety net. The stdio MCP server works too
 - Web chats (Claude.ai, ChatGPT, Gemini): stingyroute clip
 
 6. Useful commands
 ------------------
+node ./bin/stingyroute.js now       what the agents are doing, and which ones need the user
+node ./bin/stingyroute.js undo      put a project back to how it was before the agent changed it
+node ./bin/stingyroute.js explain on|off          Claude Code and Codex ask before changes
+node ./bin/stingyroute.js explain agents on|off   other agents ask before something risky
+node ./bin/stingyroute.js help all  every command
 node ./bin/stingyroute.js stats     spend, cache, and free-tier summary
 node ./bin/stingyroute.js receipt   short plain-ASCII receipt from the running proxy
 node ./bin/stingyroute.js doctor    port check and live 1-token ping of every enabled provider
