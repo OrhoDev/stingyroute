@@ -223,6 +223,25 @@ When updating code, check the linked official doc or `llms.txt` first. Do not gu
 - Changes that were held back count separately in the loop breaker.
 - Skipped when `CLAUDE_CODE_SESSION_ATTENDED` is `0`, for `sdk-` entry points, and in the `plan` and `dontAsk` modes. State: `<home>/hook-explain.json`, 24 hours.
 
+### Safety copies (`src/undo.js`)
+
+- Made while `settings.explainFirst` is on (Claude Code and Codex), and through the proxy while `settings.askInChat` is on. One copy for each request, before its first change, in `<home>/undo`. The last 30 are kept for up to 14 days.
+- Left out: folders that a tool can make again, files over 20 MB, and projects over 300 MB, over 20,000 files or that take over 10 seconds. The home folder is refused.
+- `stingyroute undo` puts back changed and deleted files and removes new ones. It saves the state before that first, so an undo can be undone.
+
+### Ask in chat (`settings.askInChat`, `src/ask-in-chat.js`, `src/agent-copy.js`)
+
+- Default `false`. For agents without hooks, on `/v1/chat/completions`, `/v1/messages` and the translated `/v1/responses`. Skipped for native Gemini, native Responses, subscription passthrough and computer use, and for sessions where the plugin already asks.
+- A reply with a tool call that matches `RISKY`, a risky connector call or `exposedSecret` is held back. The client gets a normal text reply with the exact call, which ends in `[ask <signs>]`. Each sign is an HMAC of the session and the call, with a key that lives as long as the process, so a model cannot write one itself.
+- A plain yes as the next user message lets exactly that call through. Any later user message cancels it.
+- Toward the model, the question is replaced by its own tool call and a result that says it was held back (`withHeldCalls`, `withHeldBlocks`). Without this, Claude Haiku 5.5 told the user that it had made the question up. Native Anthropic requests with thinking on keep the question as text, because the signed thinking is not stored.
+- Before a reply with a call that may change files goes out, `src/copy-entry.js` copies the project in its own process, for at most 20 seconds. It needs a direct request from this computer and a local folder named in the system prompt. Network paths are never opened. A failed copy never stops the agent, and `stingyroute now` gives the reason.
+
+### What agents are doing (`src/now.js`, `src/agent-watch.js`, `src/checked.js`)
+
+- `stingyroute now` and `GET /api/now`. Hooks write `<home>/hook-now.json`. For agents without hooks, `watchAgent` reads files, commands and exit codes from the requests that pass through the proxy. That is kept in memory for the last 50 sessions, without prompts or replies.
+- Something counts as tested only when a command that tests, builds or runs the code ended after the last change. A test command that ran no tests does not count.
+
 ### Update check (`settings.updateCheck`, `src/update-check.js`)
 
 - Default `true`. The plugin's MCP server and `stingyroute start` in a terminal read `https://registry.npmjs.org/stingyroute/latest` at most once a day and keep the version in `update-check.json`.
