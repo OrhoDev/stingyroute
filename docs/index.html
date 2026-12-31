@@ -102,6 +102,9 @@
     .prompt { margin-top: 8px; }
     .prompt pre { white-space: pre-wrap; overflow-wrap: anywhere; }
     .prompt button { top: 8px; transform: none; background: var(--surface); }
+    figure { margin: 28px 0 0; }
+    figure img { display: block; width: 100%; height: auto; border: 1px solid var(--border); }
+    figcaption { margin-top: 8px; color: var(--text-muted); font-size: 13px; }
     @media (max-width: 520px) {
       .rows { grid-template-columns: minmax(0, 1fr); gap: 4px; }
       .rows span { text-align: left; }
@@ -146,6 +149,11 @@
         <button type="button" aria-label="Copy curl -fsSL https://orhodev.github.io/stingyroute/install.sh | sh">Copy</button>
       </div>
     </div>
+
+    <figure>
+      <a href="demo.gif"><img src="demo.gif" width="1060" height="684" alt="Terminal recording. OpenCode is told to delete the old-theme folder. StingyRoute asks first, the answer is yes, and the folder is deleted. Then stingyroute undo puts it back." /></a>
+      <figcaption>A real recording of OpenCode with Claude Haiku 5.5. A script does the typing, and slow parts are sped up. In OpenCode this is off until you <a href="docs.html#other-agents">turn it on</a>.</figcaption>
+    </figure>
 
     <pre class="ask" aria-label="Example of the question">Claude wants to: Customers can cancel a booking
 

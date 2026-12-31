@@ -13,6 +13,15 @@
   Free and open source &nbsp;·&nbsp; Runs on your own computer &nbsp;·&nbsp; Works with Claude Code and Codex
 </p>
 
+<p align="center">
+  <img src="docs/demo.gif" width="760" alt="Terminal recording. OpenCode is told to delete the old-theme folder. StingyRoute asks first, the answer is yes, and the folder is deleted. Then stingyroute undo puts it back." />
+</p>
+
+<p align="center">
+  <sub>A real recording of OpenCode with Claude Haiku 5.5. A script does the typing, and slow parts are sped up.<br />
+  In OpenCode this is off until you <a href="#advanced-api-keys-budgets-and-other-agents">turn it on</a>.</sub>
+</p>
+
 ```bash
 npx stingyroute
 ```
