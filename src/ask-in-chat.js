@@ -6,6 +6,7 @@ import { connectorRisk, isUsers, riskOf, shellWrites } from "./explain-first.js"
 import { WRITE_NAME } from "./ledger.js";
 import { extractResponseToolCalls, fingerprintToolCall, messageText, parseArgs, pathsOf, shellCommand } from "./loop-guard.js";
 import { isShell, nameOf } from "./agent-watch.js";
+import { callsInScript } from "./script-calls.js";
 import { exposedSecret, forUser } from "./secret-guard.js";
 
 // Signs each question, so that a model cannot write one itself. After a restart of the proxy it is asked again.
@@ -45,8 +46,20 @@ function secretOf(call, name, args, cwd) {
   return null;
 }
 
-// What to tell the user about one call: { why, what }, or null when it may simply run.
-function concern(call, cwd) {
+// What to tell the user about one call: a list of { why, what }, which is empty when it may simply run.
+function concerns(call, cwd) {
+  const { code } = parseArgs(call);
+  const steps = typeof code === "string" && !isShell(nameOf(call)) ? callsInScript(code) : [];
+  if (!steps.length) return [concern(call, cwd)].filter(Boolean);
+  const found = new Map();
+  for (const { path, args } of steps) {
+    const about = concern({ function: { name: path.length > 1 ? `mcp__${path.slice(0, -1).join("_")}__${path.at(-1)}` : path[0], arguments: JSON.stringify(args) } }, cwd, path.join("."));
+    if (about) found.set(`${about.why}\n${about.what}`, { ...about, why: `${about.why} It is one step of a small program, and a yes runs all of it.` });
+  }
+  return [...found.values()];
+}
+
+function concern(call, cwd, shown = "") {
   const name = nameOf(call);
   const args = parseArgs(call);
   const secret = secretOf(call, name, args, cwd);
@@ -54,7 +67,7 @@ function concern(call, cwd) {
   if (secret) return { why: forUser(secret, cwd).split("\n\n").slice(0, 1).join(""), what: "" };
   const full = String(call?.function?.name || call?.name || "");
   const risk = isShell(name) ? riskOf(commandOf(call, args)) : connectorRisk(full.startsWith("mcp__") ? full : `mcp__agent__${full}`, args);
-  return risk ? { why: `This ${risk}.`, what: isShell(name) ? commandOf(call, args) : `${full} ${JSON.stringify(args)}` } : null;
+  return risk ? { why: `This ${risk}.`, what: isShell(name) ? commandOf(call, args) : `${shown || full} ${JSON.stringify(args)}` } : null;
 }
 
 const YES = /^(?:yes|yep|yeah|y|ok|okay|sure|go ahead|do it|go for it|approved?|allow(?: it)?)\b/i;
@@ -133,7 +146,7 @@ export function questionFor({ session, messages, reply, cwd = "" }) {
   const calls = extractResponseToolCalls(reply);
   if (!calls.length) return "";
   const agreed = agreedTo(messages);
-  const held = calls.map((call) => ({ call, sign: signOf(session, call) })).filter(({ sign }) => !agreed.has(sign)).map((item) => ({ ...item, about: concern(item.call, cwd) })).filter(({ about }) => about);
+  const held = calls.map((call) => ({ call, sign: signOf(session, call) })).filter(({ sign }) => !agreed.has(sign)).map((item) => ({ ...item, about: concerns(item.call, cwd) })).filter(({ about }) => about.length);
   if (!held.length) return "";
   const signs = held.map(({ sign }) => sign).join(", ");
   const message = reply.choices[0].message;
@@ -141,7 +154,7 @@ export function questionFor({ session, messages, reply, cwd = "" }) {
     replies.set(signs, message);
     while (replies.size > REPLIES_MAX) replies.delete(replies.keys().next().value);
   }
-  const parts = held.map(({ about: { why, what } }) => {
+  const parts = held.flatMap(({ about }) => about).map(({ why, what }) => {
     const text = plain(what);
     return `${plain(why)}${text ? `\n\n\`\`\`\n${text.slice(0, SHOW_MAX)}\n\`\`\`${text.length > SHOW_MAX ? `\nThis is not all of it: ${text.length - SHOW_MAX} more characters are not shown.` : ""}` : ""}`;
   });

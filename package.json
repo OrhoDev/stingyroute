@@ -1,6 +1,6 @@
 {
   "name": "stingyroute",
-  "version": "1.10.0",
+  "version": "1.10.1",
   "description": "A safety net for building with AI. See what Claude Code or Codex will change, know if it was tested, and undo it if it's wrong. Also a local proxy with budgets for API keys.",
   "type": "module",
   "bin": {
