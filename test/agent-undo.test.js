@@ -135,6 +135,13 @@ describe("undo for agents that use the proxy", () => {
     assert.match(await send(os.homedir()), /write_to_file/);
     assert.match((await card()).find(([label]) => label === "Undo")[1], /^not possible\. .*not a project folder/);
     assert.match(await send(path.join(dir, "missing")), /write_to_file/);
+    assert.match((await card()).find(([label]) => label === "Undo")[1], /missing, or not on this computer/);
+    resetWatch();
+    assert.match(await send(""), /write_to_file/);
+    assert.match((await card()).find(([label]) => label === "Undo")[1], /did not say which folder/);
+    resetWatch();
+    await send("", { reply: call("read_file", { path: "src/a.js" }) });
+    assert.equal((await card()).find(([label]) => label === "Undo"), undefined, "nothing to undo after reading");
   });
   it("never opens a network folder", () => {
     for (const folder of ["\\\\server\\share", "//server/share", "", "shop", undefined]) assert.equal(isLocalFolder(folder), false, String(folder));

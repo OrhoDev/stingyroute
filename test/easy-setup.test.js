@@ -220,6 +220,6 @@ describe("easy setup", () => {
     assert.equal(changes().length, 1);
     assert.match(yes.stdout, /Recommended, ask the user first:[^\n]*explain on/, "a coding agent leaves this choice to the user");
     assert.equal(fs.existsSync(path.join(env.STINGYROUTE_HOME, "providers.json")), false);
-    assert.match(run().stdout, /Usage/, "without a terminal, no command still prints the help");
+    assert.match(run().stdout, /All commands: stingyroute help all/, "without a terminal, no command still prints the help");
   });
 });

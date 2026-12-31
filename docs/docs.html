@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>StingyRoute docs: spend control, prompt-cache debugging, and client setup</title>
+  <title>StingyRoute docs: safety net, undo, budgets, and client setup</title>
   <meta name="description" content="Full StingyRoute documentation: quick start with your own API keys, CLI, daily budgets, client setup, cache-safe optimization, Claude Code auto-mode passthrough, hooks and MCP, tunnel and security, and fixture replay benchmarks." />
   <link rel="canonical" href="https://orhodev.github.io/stingyroute/docs.html" />
   <meta name="robots" content="index, follow" />
   <meta property="og:title" content="StingyRoute docs" />
-  <meta property="og:description" content="Full documentation for StingyRoute, a local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents." />
+  <meta property="og:description" content="Full documentation for StingyRoute, a safety net for building with AI. See what will change, know if it was tested, and undo it if it's wrong." />
   <meta property="og:type" content="website" />
   <meta property="og:url" content="https://orhodev.github.io/stingyroute/docs.html" />
   <meta property="og:site_name" content="StingyRoute" />
   <meta name="twitter:card" content="summary" />
   <meta name="twitter:title" content="StingyRoute docs" />
-  <meta name="twitter:description" content="Full documentation for StingyRoute, a local proxy for spend control, prompt-cache debugging, and computer-use optimization for coding agents." />
+  <meta name="twitter:description" content="Full documentation for StingyRoute, a safety net for building with AI. See what will change, know if it was tested, and undo it if it's wrong." />
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32' width='32' height='32' fill='none'%3E%3Ccircle cx='16' cy='16' r='12.5' fill='%23111419' stroke='%238b949e' stroke-width='1.3'/%3E%3Cpath d='M16 8.5V23.5M19.2 12.2C19.2 10.3 12.8 10.3 12.8 12.8C12.8 15.3 19.2 15.3 19.2 18.8C19.2 21.5 12.8 21.5 12.8 19.6' stroke='%238b949e' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <meta name="theme-color" content="#111419" />
   <style>
@@ -106,7 +106,7 @@
       </nav>
     </header>
 
-    <p class="lead">StingyRoute is a local proxy for spend control and prompt-cache debugging for coding agents, and for <a href="#computer-use">computer-use and browser agents</a>. Use it with your own API keys. It trims bulky tool output without changing anything the provider has already cached, passes Claude Code auto-mode checks through untouched, and stops runaway agents with errors each client treats as final. Your API keys stay on your machine.</p>
+    <p class="lead">StingyRoute is a safety net for building with AI. See what will change, know if it was tested, and undo it if it's wrong. It works as a plugin in Claude Code and Codex. It is also a local proxy for other coding agents and for <a href="#computer-use">computer-use and browser agents</a>, with your own API keys and daily budgets. The proxy trims bulky tool output without changing anything the provider has already cached, passes Claude Code auto-mode checks through untouched, and stops runaway agents with errors each client treats as final. Your API keys stay on your machine.</p>
 
     <p class="label">Contents</p>
     <ul class="toc">
